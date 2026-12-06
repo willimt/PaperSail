@@ -44,6 +44,8 @@ jobs:
             }
           }
           Add-Type -LiteralPath ./scripts/UpdateFeedSigner.cs
+          $integritySrc = (Resolve-Path -LiteralPath ./scripts/InstallerFileIntegrity.cs).Path
+          $oneClickSrc = (Resolve-Path -LiteralPath ./packaging/windows/OneClickSetup.cs).Path
           $csc = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
           if (!(Test-Path -LiteralPath $csc -PathType Leaf)) {
             throw "Expected .NET Framework compiler at $csc"
@@ -52,9 +54,9 @@ jobs:
           try {
             $integrityDll = Join-Path $tmpDir.FullName 'InstallerFileIntegrity.dll'
             $oneClickExe = Join-Path $tmpDir.FullName 'OneClickSetup.exe'
-            & $csc /nologo /target:library /platform:x64 /codepage:65001 "/out:$integrityDll" ./scripts/InstallerFileIntegrity.cs
+            & $csc /nologo /target:library /platform:x64 /codepage:65001 "/out:$integrityDll" $integritySrc
             if ($LASTEXITCODE -ne 0) { throw "InstallerFileIntegrity.cs compile failed ($LASTEXITCODE)." }
-            & $csc /nologo /target:winexe /platform:x64 /codepage:65001 "/out:$oneClickExe" ./packaging/windows/OneClickSetup.cs
+            & $csc /nologo /target:winexe /platform:x64 /codepage:65001 "/out:$oneClickExe" $oneClickSrc
             if ($LASTEXITCODE -ne 0) { throw "OneClickSetup.cs compile failed ($LASTEXITCODE)." }
           } finally {
             Remove-Item -LiteralPath $tmpDir.FullName -Recurse -Force -ErrorAction SilentlyContinue
