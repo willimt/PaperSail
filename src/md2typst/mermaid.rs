@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpStream;
+use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,6 +18,104 @@ use std::os::windows::process::CommandExt;
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+#[cfg(windows)]
+mod win_job {
+    use std::ffi::c_void;
+    use std::ptr;
+
+    const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x2000;
+    const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: u32 = 9;
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct BasicLimitInformation {
+        per_process_user_time_limit: i64,
+        per_job_user_time_limit: i64,
+        limit_flags: u32,
+        minimum_working_set_size: usize,
+        maximum_working_set_size: usize,
+        active_process_limit: u32,
+        affinity: usize,
+        priority_class: u32,
+        scheduling_class: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct IoCounters {
+        read_operation_count: u64,
+        write_operation_count: u64,
+        other_operation_count: u64,
+        read_transfer_count: u64,
+        write_transfer_count: u64,
+        other_transfer_count: u64,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct ExtendedLimitInformation {
+        basic_limit_information: BasicLimitInformation,
+        io_info: IoCounters,
+        process_memory_limit: usize,
+        job_memory_limit: usize,
+        peak_process_memory_used: usize,
+        peak_job_memory_used: usize,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateJobObjectW(lp_job_attributes: *const c_void, lp_name: *const u16) -> *mut c_void;
+        fn SetInformationJobObject(
+            h_job: *mut c_void,
+            info_class: u32,
+            lp_info: *const c_void,
+            cb_info_len: u32,
+        ) -> i32;
+        fn AssignProcessToJobObject(h_job: *mut c_void, h_process: *mut c_void) -> i32;
+        fn CloseHandle(h_object: *mut c_void) -> i32;
+    }
+
+    pub(super) struct JobHandle(*mut c_void);
+    // Win32 HANDLEs can be sent and closed from any thread.
+    unsafe impl Send for JobHandle {}
+
+    impl Drop for JobHandle {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    CloseHandle(self.0);
+                }
+            }
+        }
+    }
+
+    pub(super) fn attach(child: &std::process::Child) -> Option<JobHandle> {
+        use std::os::windows::io::AsRawHandle;
+        unsafe {
+            let job = CreateJobObjectW(ptr::null(), ptr::null());
+            if job.is_null() {
+                return None;
+            }
+            let guard = JobHandle(job);
+            let mut info = ExtendedLimitInformation::default();
+            info.basic_limit_information.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            if SetInformationJobObject(
+                job,
+                JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+                (&raw const info).cast(),
+                std::mem::size_of::<ExtendedLimitInformation>() as u32,
+            ) == 0
+            {
+                return None;
+            }
+            if AssignProcessToJobObject(job, child.as_raw_handle()) == 0 {
+                return None;
+            }
+            Some(guard)
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RenderedMermaid {
@@ -177,7 +275,7 @@ pub fn theme_init_config(theme: MermaidThemeId) -> Value {
     json!({
         "startOnLoad": false,
         "theme": "base",
-        "securityLevel": "loose",
+        "securityLevel": "strict",
         "themeVariables": vars,
         "flowchart": {
             "htmlLabels": true,
@@ -297,6 +395,8 @@ pub fn resolve_browser_candidates(configured: &str) -> Vec<PathBuf> {
 
 struct BrowserGuard {
     child: Child,
+    #[cfg(windows)]
+    _job: Option<win_job::JobHandle>,
     _profile_dir: tempfile::TempDir,
 }
 
@@ -329,6 +429,7 @@ impl ActiveCdpSession {
         mermaid_script: &str,
         scale: u8,
         headless_arg: &str,
+        no_sandbox: bool,
         cancel: &AtomicBool,
     ) -> Result<Self, String> {
         let profile_dir = tempfile::Builder::new()
@@ -340,37 +441,62 @@ impl ActiveCdpSession {
         let mut cmd = Command::new(browser);
         #[cfg(windows)]
         cmd.creation_flags(CREATE_NO_WINDOW);
-        cmd.args([
+        let mut args = vec![
             headless_arg,
             "--disable-gpu",
-            "--no-sandbox",
             "--disable-extensions",
             "--disable-background-networking",
             "--no-first-run",
             "--no-default-browser-check",
             "--remote-debugging-port=0",
             "--remote-debugging-address=127.0.0.1",
-            "--remote-allow-origins=*",
-        ])
-        .arg(format!("--user-data-dir={}", profile_path.display()))
-        .arg("about:blank")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped());
+        ];
+        if no_sandbox {
+            args.push("--no-sandbox");
+        }
+        cmd.args(&args)
+            .arg(format!("--user-data-dir={}", profile_path.display()))
+            .arg("about:blank")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
 
         let mut child = cmd.spawn().map_err(|e| format!("启动浏览器失败: {e}"))?;
+        #[cfg(windows)]
+        let job = win_job::attach(&child);
         let stderr = child
             .stderr
             .take()
             .ok_or_else(|| "无法读取浏览器调试端口输出。".to_string())?;
         let guard = BrowserGuard {
             child,
+            #[cfg(windows)]
+            _job: job,
             _profile_dir: profile_dir,
         };
 
         let port = read_devtools_port(stderr, &profile_path, browser, cancel)?;
         let ws_url = fetch_page_ws_url(port, cancel)?;
-        let (mut socket, _) = tungstenite::connect(&ws_url).map_err(|e| {
+        let ws_addr: SocketAddr = ws_url
+            .strip_prefix("ws://")
+            .and_then(|s| s.split('/').next())
+            .and_then(|host_port| host_port.parse::<SocketAddr>().ok())
+            .unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], port)));
+        let ws_stream =
+            TcpStream::connect_timeout(&ws_addr, Duration::from_secs(5)).map_err(|e| {
+                crate::tr_format!(
+                    "连接 CDP WebSocket 失败: {}",
+                    "Failed to connect to CDP WebSocket: {}",
+                    e
+                )
+            })?;
+        let _ = ws_stream.set_read_timeout(Some(Duration::from_secs(5)));
+        let _ = ws_stream.set_write_timeout(Some(Duration::from_secs(5)));
+        let (mut socket, _) = tungstenite::client(
+            &ws_url,
+            tungstenite::stream::MaybeTlsStream::Plain(ws_stream),
+        )
+        .map_err(|e| {
             crate::tr_format!(
                 "连接 CDP WebSocket 失败: {}",
                 "Failed to connect to CDP WebSocket: {}",
@@ -389,6 +515,24 @@ impl ActiveCdpSession {
             &mut next_id,
             "Page.enable",
             json!({}),
+            cancel,
+            init_timeout,
+        )?;
+        cdp_call(
+            &mut socket,
+            &mut next_id,
+            "Network.enable",
+            json!({}),
+            cancel,
+            init_timeout,
+        )?;
+        cdp_call(
+            &mut socket,
+            &mut next_id,
+            "Network.setBlockedURLs",
+            json!({
+                "urls": ["http://*", "https://*", "ws://*", "wss://*", "ftp://*", "file://*"]
+            }),
             cancel,
             init_timeout,
         )?;
@@ -524,10 +668,17 @@ impl ActiveCdpSession {
             let id_json = serde_json::to_string(&dom_id).map_err(|e| e.to_string())?;
             let expr = format!(
                 r#"(async () => {{
+  const host = document.getElementById('c');
+  const clearStrayMermaidDom = () => {{
+    if (host) host.innerHTML = '';
+    for (const stray of document.querySelectorAll('body > svg[id], body > div[id^="d"]')) {{
+      if (stray.id !== 'c') stray.remove();
+    }}
+  }};
   try {{
+    clearStrayMermaidDom();
     const P = {palette_json};
     const {{ svg }} = await window.mermaid.render({id_json}, {code_json});
-    const host = document.getElementById('c');
     host.innerHTML = svg;
     const el = host.querySelector('svg');
     if (!el) return {{ error: 'missing svg element' }};
@@ -718,17 +869,27 @@ impl ActiveCdpSession {
       const parsedEdges = edges.filter((e) => e.src && e.dst);
       let horizVotes = 0;
       let vertVotes = 0;
+      let signedHorizDelta = 0;
+      let signedVertDelta = 0;
       for (const e of parsedEdges) {{
         const s = nodes.get(e.src);
         const d = nodes.get(e.dst);
-        const dx = Math.abs(d.cx - s.cx);
-        const dy = Math.abs(d.cy - s.cy);
-        if (dx > dy * 1.15) horizVotes++;
-        else vertVotes++;
+        const sdx = d.cx - s.cx;
+        const sdy = d.cy - s.cy;
+        const dx = Math.abs(sdx);
+        const dy = Math.abs(sdy);
+        if (dx > dy * 1.15) {{
+          horizVotes++;
+          signedHorizDelta += sdx;
+        }} else {{
+          vertVotes++;
+          signedVertDelta += sdy;
+        }}
       }}
       const isHorizontal = horizVotes > vertVotes;
+      const isForwardFlow = (!isHorizontal && signedVertDelta >= 0) || (isHorizontal && signedHorizDelta >= 0);
 
-      if (isFlowchart && !hasClusters && parsedEdges.length > 0 && parsedEdges.length === edges.length) {{
+      if (isFlowchart && !hasClusters && isForwardFlow && parsedEdges.length > 0 && parsedEdges.length === edges.length) {{
         if (!isHorizontal) {{
           // Snap nearly vertical chains onto exact column X so forward arrows never jog
           for (let pass = 0; pass < 3; pass++) {{
@@ -1152,10 +1313,13 @@ impl ActiveCdpSession {
     await document.fonts.ready;
     const box = host.getBoundingClientRect();
     return {{
+      x: Math.max(0, Math.floor(box.left)),
+      y: Math.max(0, Math.floor(box.top)),
       width: Math.max(1, Math.ceil(box.width)),
       height: Math.max(1, Math.ceil(box.height))
     }};
   }} catch (err) {{
+    clearStrayMermaidDom();
     return {{ error: err && err.message ? err.message : String(err) }};
   }}
 }})()"#
@@ -1178,6 +1342,8 @@ impl ActiveCdpSession {
                 ));
                 continue;
             }
+            let x = val.get("x").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+            let y = val.get("y").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
             let width = val.get("width").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
             let height = val.get("height").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
             if width == 0 || height == 0 {
@@ -1197,8 +1363,8 @@ impl ActiveCdpSession {
                     "format": "png",
                     "omitBackground": true,
                     "clip": {
-                        "x": 0,
-                        "y": 0,
+                        "x": x,
+                        "y": y,
                         "width": width,
                         "height": height,
                         "scale": 1
@@ -1304,20 +1470,29 @@ impl MermaidSession {
             let mut last_err = String::new();
             'outer: for browser in &browsers {
                 for headless_arg in ["--headless=new", "--headless"] {
-                    if cancel.load(Ordering::Relaxed) {
-                        output.warnings.push(crate::tr_format!(
-                            "Mermaid 渲染已取消。",
-                            "Mermaid rendering cancelled."
-                        ));
-                        return output;
-                    }
-                    match ActiveCdpSession::start(browser, script, scale, headless_arg, cancel) {
-                        Ok(session) => {
-                            self.active = Some(session);
-                            break 'outer;
+                    for no_sandbox in [false, true] {
+                        if cancel.load(Ordering::Relaxed) {
+                            output.warnings.push(crate::tr_format!(
+                                "Mermaid 渲染已取消。",
+                                "Mermaid rendering cancelled."
+                            ));
+                            return output;
                         }
-                        Err(e) => {
-                            last_err = e;
+                        match ActiveCdpSession::start(
+                            browser,
+                            script,
+                            scale,
+                            headless_arg,
+                            no_sandbox,
+                            cancel,
+                        ) {
+                            Ok(session) => {
+                                self.active = Some(session);
+                                break 'outer;
+                            }
+                            Err(e) => {
+                                last_err = e;
+                            }
                         }
                     }
                 }
@@ -1486,11 +1661,17 @@ fn read_devtools_port(
 }
 
 fn http_request_local(method: &str, port: u16, path: &str) -> Result<String, String> {
-    let mut stream =
-        TcpStream::connect(("127.0.0.1", port)).map_err(|e| format!("连接本地 CDP 失败: {e}"))?;
+    const MAX_LOCAL_HTTP_BYTES: usize = 4 * 1024 * 1024;
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(3))
+        .map_err(|e| format!("连接本地 CDP 失败: {e}"))?;
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
         .map_err(|e| e.to_string())?;
+    stream
+        .set_write_timeout(Some(Duration::from_secs(5)))
+        .map_err(|e| e.to_string())?;
+    let deadline = Instant::now() + Duration::from_secs(5);
     let req = format!(
         "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
     );
@@ -1502,12 +1683,18 @@ fn http_request_local(method: &str, port: u16, path: &str) -> Result<String, Str
     let mut buf = [0u8; 4096];
     let header_end;
     loop {
+        if Instant::now() >= deadline {
+            return Err("本地 CDP HTTP 请求超时。".into());
+        }
         let n = stream.read(&mut buf).map_err(|e| e.to_string())?;
         if n == 0 {
             header_end = raw.windows(4).position(|w| w == b"\r\n\r\n");
             break;
         }
         raw.extend_from_slice(&buf[..n]);
+        if raw.len() > MAX_LOCAL_HTTP_BYTES {
+            return Err("本地 CDP HTTP 响应过大。".into());
+        }
         if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
             header_end = Some(pos);
             break;
@@ -1526,25 +1713,33 @@ fn http_request_local(method: &str, port: u16, path: &str) -> Result<String, Str
 
     let body_start = pos + 4;
     if let Some(len) = content_len {
-        while raw.len() < body_start + len {
+        let cap = len.min(MAX_LOCAL_HTTP_BYTES);
+        while raw.len() < body_start + cap {
+            if Instant::now() >= deadline {
+                return Err("本地 CDP HTTP 响应体超时。".into());
+            }
             let n = stream.read(&mut buf).map_err(|e| e.to_string())?;
             if n == 0 {
                 break;
             }
             raw.extend_from_slice(&buf[..n]);
         }
-        let end = (body_start + len).min(raw.len());
+        let end = (body_start + cap).min(raw.len());
         return Ok(String::from_utf8_lossy(&raw[body_start..end]).into_owned());
     }
 
     loop {
+        if Instant::now() >= deadline || raw.len() >= MAX_LOCAL_HTTP_BYTES {
+            break;
+        }
         match stream.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => raw.extend_from_slice(&buf[..n]),
             Err(_) => break,
         }
     }
-    Ok(String::from_utf8_lossy(&raw[body_start..]).into_owned())
+    let end = raw.len().min(MAX_LOCAL_HTTP_BYTES);
+    Ok(String::from_utf8_lossy(&raw[body_start..end]).into_owned())
 }
 
 fn fetch_page_ws_url(port: u16, cancel: &AtomicBool) -> Result<String, String> {
@@ -1757,6 +1952,7 @@ mod tests {
         assert_eq!(vars["edgeLabelBackground"], "#faf9f5");
 
         let cfg = theme_init_config(MermaidThemeId::ClaudeWarm);
+        assert_eq!(cfg["securityLevel"], "strict");
         assert_eq!(cfg["flowchart"]["curve"], "basis");
         assert!(
             cfg["themeCSS"]

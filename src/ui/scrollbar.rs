@@ -61,12 +61,12 @@ impl Reader {
         if self.count == 0 || self.opening {
             return None;
         }
-        if self.view_mode == viewport::ViewMode::Single && self.count > 1 {
+        let max_scroll = (self.layout.height - self.viewport_height).max(0.);
+        if self.view_mode == viewport::ViewMode::Single && max_scroll <= 1. && self.count > 1 {
             let progress = self.page as f32 / (self.count - 1) as f32;
             let visible_ratio = 1. / self.count as f32;
             return Some((progress, visible_ratio));
         }
-        let max_scroll = (self.layout.height - self.viewport_height).max(0.);
         if max_scroll <= 1. || self.layout.height <= 0. {
             return None;
         }
@@ -78,7 +78,8 @@ impl Reader {
 
     fn apply_scrollbar_progress(&mut self, progress: f32, cx: &mut Context<Self>) {
         let progress = progress.clamp(0., 1.);
-        if self.view_mode == viewport::ViewMode::Single && self.count > 1 {
+        let max_scroll = (self.layout.height - self.viewport_height).max(0.);
+        if self.view_mode == viewport::ViewMode::Single && max_scroll <= 1. && self.count > 1 {
             let target =
                 ((progress * (self.count - 1) as f32).round() as usize).min(self.count - 1);
             if target != self.page {
@@ -94,7 +95,6 @@ impl Reader {
             }
             return;
         }
-        let max_scroll = (self.layout.height - self.viewport_height).max(0.);
         if max_scroll > 0. {
             let offset = self.scroll.offset();
             self.scroll

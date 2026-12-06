@@ -71,6 +71,7 @@ struct PageMark {
 pub(in crate::ui) struct AnnotationEditor {
     history: Vec<Edit>,
     cursor: usize,
+    revision: u64,
     saved_cursor: Option<usize>,
     saved_empty: bool,
     by_page: HashMap<usize, Vec<PageMark>>,
@@ -91,6 +92,7 @@ impl Default for AnnotationEditor {
         Self {
             history: Vec::new(),
             cursor: 0,
+            revision: 0,
             saved_cursor: Some(0),
             saved_empty: true,
             by_page: HashMap::new(),
@@ -207,6 +209,10 @@ impl AnnotationEditor {
         self.saved_cursor = Some(0);
         self.saved_empty = true;
     }
+    pub(in crate::ui) fn revision(&self) -> u64 {
+        self.revision
+    }
+
     pub(in crate::ui) fn graphics(&self) -> impl Iterator<Item = &Graphic> {
         self.graphics_by_page.values().map(|&i| self.graphic_at(i))
     }
@@ -521,6 +527,7 @@ impl AnnotationEditor {
                 }
             }
         }
+        self.revision += 1;
         true
     }
 }

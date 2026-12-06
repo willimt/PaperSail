@@ -649,3 +649,101 @@ fn taskbar_identity_targets_the_root_launcher_even_from_versioned_executables() 
         Some(&expected)
     );
 }
+
+#[test]
+fn check_rejects_mismatched_product_and_malformed_pubkey_and_client_checks_origin() {
+    let feed = Feed::local();
+    let files = [
+        (FOLIO.executable.into(), vec![]),
+        (FOLIO.marker.into(), vec![]),
+        ("pdfium.dll".into(), vec![]),
+        ("vcruntime140.dll".into(), vec![]),
+    ];
+    feed.publish(&FOLIO, "2.0.0", &files, 2);
+    let url = feed_url(&feed.url).unwrap();
+    let client = http::Client::new(&url, Route::System).unwrap();
+
+    // Product mismatch rejected right during release check when expected product is specified.
+    let mismatch = read_release_for_product(
+        url.clone(),
+        "1.0.0",
+        Route::System,
+        None,
+        Some(CURRENT.product),
+        |u| client.get(u, MANIFEST_LIMIT),
+    );
+    assert!(mismatch.is_err());
+
+    // Malformed public key fails closed before signature fetch.
+    feed.publish(
+        &CURRENT,
+        "2.0.0",
+        &[
+            (CURRENT.executable.into(), vec![]),
+            (CURRENT.marker.into(), vec![]),
+            ("pdfium.dll".into(), vec![]),
+            ("vcruntime140.dll".into(), vec![]),
+        ],
+        2,
+    );
+    let bad_pub = read_release_for_product(
+        url.clone(),
+        "1.0.0",
+        Route::System,
+        Some("malformed-base64!"),
+        Some(CURRENT.product),
+        |u| client.get(u, MANIFEST_LIMIT),
+    );
+    assert!(bad_pub.is_err());
+
+    // Origin mismatch on chunk client is rejected.
+    let other_origin = Url::parse("https://evil.example.com/blocks/abc").unwrap();
+    assert!(!client.matches_origin(&other_origin));
+    assert!(client.get(&other_origin, 1024).is_err());
+}
+
+#[test]
+fn rollback_falls_back_when_active_dir_is_corrupt_and_wait_env_round_trips() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    fs::write(root.join("PaperSail.exe"), []).unwrap();
+    fs::write(root.join("PaperSail.portable"), []).unwrap();
+
+    let feed = Feed::local();
+    let make_files = |tag: &[u8]| {
+        vec![
+            ("PaperSail.exe".into(), tag.to_vec()),
+            ("PaperSail.portable".into(), vec![]),
+            ("pdfium.dll".into(), b"pdfium".to_vec()),
+            ("vcruntime140.dll".into(), b"vcrt".to_vec()),
+        ]
+    };
+
+    feed.publish(&CURRENT, "1.1.0", &make_files(b"v1.1"), 2);
+    let r1 = check_with_route(&feed.url, "1.0.0", Route::System)
+        .unwrap()
+        .unwrap();
+    install(r1, root).unwrap();
+    let (v1_dir, _) = active_version(root).unwrap();
+
+    feed.publish(&CURRENT, "1.2.0", &make_files(b"v1.2"), 2);
+    let r2 = check_with_route(&feed.url, "1.1.0", Route::System)
+        .unwrap()
+        .unwrap();
+    install(r2, root).unwrap();
+    let (v2_dir, _) = active_version(root).unwrap();
+
+    // Corrupt active v1.2 payload so verification fails; launcher must fall back to v1.1.
+    fs::write(v2_dir.join("PaperSail.exe"), b"tampered").unwrap();
+    assert_eq!(
+        active_launch_target(&root.join("PaperSail.exe"), "1.0.0").as_deref(),
+        Some(v1_dir.join("PaperSail.exe").as_path())
+    );
+
+    let encoded = encode_wait_env_value(4242, Some(123456789));
+    assert_eq!(
+        parse_wait_env_value(&encoded),
+        Some((4242, Some(123456789)))
+    );
+    assert_eq!(parse_wait_env_value("4242"), Some((4242, None)));
+}

@@ -262,7 +262,7 @@ enum Command {
         Reply<OpenedDocument>,
     ),
     Render(u64, usize, Viewport, RenderTarget, Reply<Page>),
-    Measure(u64, std::ops::Range<usize>, Reply<PageSizeResults>),
+    Measure(u64, std::ops::Range<usize>, bool, Reply<PageSizeResults>),
     RenderTile(
         u64,
         usize,
@@ -271,6 +271,16 @@ enum Command {
         Vec<usize>,
         Reply<Vec<u8>>,
     ),
+    RenderPrintPage(
+        u64,
+        Option<PathBuf>,
+        usize,
+        bool,
+        std::sync::mpsc::SyncSender<
+            Result<crate::pdf::doc_tools::print::RenderedPrintPage, String>,
+        >,
+    ),
+    EndPrint,
     SelectText(u64, SelectionQuery, Reply<TextSelection>),
     Snapshot(
         u64,
@@ -282,6 +292,15 @@ enum Command {
     ),
     ExportAnnotations(u64, PathBuf, Box<MarkupBatch>, Reply<()>),
     SearchPage(u64, usize, String, SearchOptions, usize, Reply<PageMatches>),
+    SearchBatch(
+        u64,
+        usize,
+        usize,
+        String,
+        SearchOptions,
+        usize,
+        Reply<crate::pdf::SearchBatch>,
+    ),
     Outline(u64, Reply<Outline>),
     ResolveLink(u64, LinkTarget, Reply<LinkLocation>),
     ResolveChapters(u64, Vec<LinkTarget>, Reply<Vec<LinkLocation>>),
@@ -304,18 +323,22 @@ impl Command {
                     prefetch: false, ..
                 },
                 _,
-            ) => Priority::High,
+            )
+            | Self::RenderTile(..) => Priority::High,
             Self::Render(_, _, _, RenderTarget::Reader { prefetch: true, .. }, _)
             | Self::Render(_, _, _, RenderTarget::Thumbnail, _)
-            | Self::SearchPage(..) => Priority::Low,
-            Self::RenderTile(..)
-            | Self::Outline(..)
+            | Self::SearchPage(..)
+            | Self::SearchBatch(..)
+            | Self::Measure(_, _, false, _) => Priority::Low,
+            Self::Outline(..)
             | Self::ResolveChapters(..)
             | Self::AnnotationListing(..)
             | Self::Snapshot(..)
             | Self::ExportAnnotations(..)
             | Self::DocumentTool(..)
-            | Self::Measure(..) => Priority::Normal,
+            | Self::RenderPrintPage(..)
+            | Self::EndPrint
+            | Self::Measure(_, _, true, _) => Priority::Normal,
         }
     }
 }
@@ -331,6 +354,7 @@ impl PdfService {
         thread::spawn(move || {
             let mut engine = None;
             let mut documents = Documents::new();
+            let mut print_snapshot: Option<(u64, u64, PathBuf, PdfDocument)> = None;
             for (tab, command) in rx {
                 let current = |id| {
                     documents
@@ -415,7 +439,7 @@ impl PdfService {
                             }
                         }
                     }
-                    Command::Measure(id, range, reply) if !reply.is_canceled() => {
+                    Command::Measure(id, range, _, reply) if !reply.is_canceled() => {
                         let sizes = current(id).map(|doc| {
                             range
                                 .take_while(|_| !reply.is_canceled())
@@ -436,6 +460,44 @@ impl PdfService {
                                 doc.render_tile(index, region, enhance_text, &hidden)
                             }));
                     }
+                    Command::RenderPrintPage(id, snapshot, page, annotations, reply) => {
+                        let result = current(id).and_then(|doc| {
+                            if let Some(path) = snapshot {
+                                let valid = print_snapshot.as_ref().is_some_and(|(t, d, p, _)| {
+                                    *t == tab && *d == id && *p == path
+                                });
+                                if !valid {
+                                    let opened = PdfEngine::load_or_reuse(
+                                        &mut engine,
+                                        &path,
+                                        doc.password_str(),
+                                    )?;
+                                    print_snapshot = Some((tab, id, path, opened));
+                                }
+                                let cached_doc = &print_snapshot.as_ref().unwrap().3;
+                                crate::pdf::doc_tools::print::render_print_page(
+                                    cached_doc,
+                                    page,
+                                    annotations,
+                                )
+                            } else {
+                                crate::pdf::doc_tools::print::render_print_page(
+                                    doc,
+                                    page,
+                                    annotations,
+                                )
+                            }
+                        });
+                        let _ = reply.send(result);
+                    }
+                    Command::EndPrint => {
+                        if print_snapshot
+                            .as_ref()
+                            .is_some_and(|(t, _, _, _)| *t == tab)
+                        {
+                            print_snapshot = None;
+                        }
+                    }
                     Command::SelectText(id, query, reply) if !reply.is_canceled() => {
                         let result = current(id)
                             .and_then(|doc| doc.select_text(query, || reply.is_canceled()));
@@ -454,6 +516,16 @@ impl PdfService {
                     {
                         let result = current(id).and_then(|doc| {
                             doc.search_page(page, &query, options, limit, || reply.is_canceled())
+                        });
+                        let _ = reply.send(result);
+                    }
+                    Command::SearchBatch(id, start, max_pages, query, options, limit, reply)
+                        if !reply.is_canceled() =>
+                    {
+                        let result = current(id).and_then(|doc| {
+                            doc.search_batch(start, max_pages, &query, options, limit, || {
+                                reply.is_canceled()
+                            })
                         });
                         let _ = reply.send(result);
                     }
@@ -484,7 +556,18 @@ impl PdfService {
                         let _ = reply.send(result);
                     }
                     Command::Close => {
+                        if print_snapshot
+                            .as_ref()
+                            .is_some_and(|(t, _, _, _)| *t == tab)
+                        {
+                            print_snapshot = None;
+                        }
                         documents.remove(&tab);
+                        if documents.is_empty()
+                            && let Some(e) = &engine
+                        {
+                            e.clear_backdrop();
+                        }
                     }
                     _ => {}
                 }
@@ -580,8 +663,16 @@ impl PdfWorker {
         &self,
         id: u64,
         range: std::ops::Range<usize>,
+        urgent: bool,
     ) -> Receiver<Result<PageSizeResults, String>> {
-        self.request(|reply| Command::Measure(id, range, reply))
+        self.request(|reply| Command::Measure(id, range, urgent, reply))
+    }
+
+    pub fn print_handle(&self) -> PrintSender {
+        PrintSender {
+            tab: self.tab,
+            tx: self.tx.clone(),
+        }
     }
 
     pub fn render(
@@ -640,6 +731,7 @@ impl PdfWorker {
     }
 
     // A single page per request lets display and word lookup work arrive between search pages.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn search_page(
         &self,
         id: u64,
@@ -649,6 +741,20 @@ impl PdfWorker {
         limit: usize,
     ) -> Receiver<Result<PageMatches, String>> {
         self.request(|reply| Command::SearchPage(id, page, query, options, limit, reply))
+    }
+
+    pub fn search_batch(
+        &self,
+        id: u64,
+        start_page: usize,
+        max_pages: usize,
+        query: String,
+        options: SearchOptions,
+        limit: usize,
+    ) -> Receiver<Result<crate::pdf::SearchBatch, String>> {
+        self.request(|reply| {
+            Command::SearchBatch(id, start_page, max_pages, query, options, limit, reply)
+        })
     }
 
     pub fn outline(&self, id: u64) -> Receiver<Result<Outline, String>> {
@@ -706,6 +812,37 @@ impl PdfWorker {
         query: SelectionQuery,
     ) -> Receiver<Result<TextSelection, String>> {
         self.request(|reply| Command::SelectText(id, query, reply))
+    }
+}
+
+#[derive(Clone)]
+pub struct PrintSender {
+    tab: u64,
+    tx: PrioritySender<(u64, Command)>,
+}
+
+impl PrintSender {
+    pub fn render_page_blocking(
+        &self,
+        id: u64,
+        snapshot: Option<PathBuf>,
+        page: usize,
+        annotations: bool,
+    ) -> Result<crate::pdf::doc_tools::print::RenderedPrintPage, String> {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        self.tx.send(
+            Priority::Normal,
+            (
+                self.tab,
+                Command::RenderPrintPage(id, snapshot, page, annotations, tx),
+            ),
+        );
+        rx.recv().map_err(|_| tr("PDF 工作线程已停止").to_owned())?
+    }
+
+    pub fn end_print(&self) {
+        self.tx
+            .send(Priority::Normal, (self.tab, Command::EndPrint));
     }
 }
 

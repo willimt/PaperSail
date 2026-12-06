@@ -146,10 +146,27 @@ impl LookupState {
     }
 
     fn remove_custom(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.custom, CustomStatus::Ready) {
-            self.custom_message = self.dictionary.remove_custom().err().unwrap_or_default();
-            cx.notify();
+        if !matches!(self.custom, CustomStatus::Ready) {
+            return;
         }
+        self.custom = CustomStatus::Loading;
+        self.custom_message.clear();
+        cx.notify();
+        cx.spawn(async |this, cx| {
+            let outcome = cx
+                .background_executor()
+                .spawn(async { Dictionary::remove_custom_files() })
+                .await;
+            let _ = this.update(cx, |state, cx| {
+                state.custom = CustomStatus::Ready;
+                match outcome {
+                    Ok(()) => state.dictionary.clear_custom(),
+                    Err(error) => state.custom_message = error,
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 }
 

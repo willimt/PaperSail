@@ -15,46 +15,79 @@ pub struct Listing {
     pub text: String,
 }
 
+pub(crate) fn draft_key_for_path(path: &std::path::Path) -> Option<String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let file = std::fs::File::options()
+        .read(true)
+        .share_mode(0x1 | 0x4)
+        .open(path)
+        .ok()?;
+    draft_key_from_file(path, &file, None)
+}
+
+fn draft_key_from_file(
+    path: &std::path::Path,
+    file: &std::fs::File,
+    mapped: Option<&[u8]>,
+) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::{Read, Seek, SeekFrom};
+    use std::os::windows::{ffi::OsStrExt, io::AsRawHandle};
+    use windows::Win32::{
+        Foundation::HANDLE,
+        Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle},
+    };
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }.ok()?;
+    let mut hash = Sha256::new();
+    for c in path
+        .canonicalize()
+        .unwrap_or_else(|_| path.to_path_buf())
+        .as_os_str()
+        .encode_wide()
+    {
+        hash.update(c.to_le_bytes());
+    }
+    for value in [
+        info.dwVolumeSerialNumber,
+        info.nFileIndexHigh,
+        info.nFileIndexLow,
+        info.nFileSizeHigh,
+        info.nFileSizeLow,
+        info.ftLastWriteTime.dwHighDateTime,
+        info.ftLastWriteTime.dwLowDateTime,
+    ] {
+        hash.update(value.to_le_bytes());
+    }
+    if let Some(bytes) = mapped {
+        hash.update(&bytes[..bytes.len().min(65536)]);
+        hash.update(&bytes[bytes.len().saturating_sub(65536)..]);
+    } else {
+        let mut reader = file.try_clone().ok()?;
+        let len = reader.metadata().ok()?.len() as usize;
+        let head_len = len.min(65536);
+        let mut buf = vec![0u8; head_len];
+        reader.seek(SeekFrom::Start(0)).ok()?;
+        reader.read_exact(&mut buf).ok()?;
+        hash.update(&buf);
+        let tail_start = len.saturating_sub(65536);
+        let tail_len = len - tail_start;
+        if tail_len > 0 {
+            buf.resize(tail_len, 0);
+            reader.seek(SeekFrom::Start(tail_start as u64)).ok()?;
+            reader.read_exact(&mut buf).ok()?;
+            hash.update(&buf);
+        }
+    }
+    Some(format!("{:x}", hash.finalize()))
+}
+
 impl super::PdfDocument {
     pub fn draft_key(&self) -> Option<String> {
-        use sha2::{Digest, Sha256};
-        use std::os::windows::{ffi::OsStrExt, io::AsRawHandle};
-        use windows::Win32::{
-            Foundation::HANDLE,
-            Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle},
-        };
-        let mut info = BY_HANDLE_FILE_INFORMATION::default();
-        unsafe {
-            GetFileInformationByHandle(HANDLE(self._memory._file.as_raw_handle()), &mut info)
-        }
-        .ok()?;
-        let mut hash = Sha256::new();
-        for c in self
-            .path
-            .canonicalize()
-            .unwrap_or_else(|_| self.path.clone())
-            .as_os_str()
-            .encode_wide()
-        {
-            hash.update(c.to_le_bytes());
-        }
-        for value in [
-            info.dwVolumeSerialNumber,
-            info.nFileIndexHigh,
-            info.nFileIndexLow,
-            info.nFileSizeHigh,
-            info.nFileSizeLow,
-            info.ftLastWriteTime.dwHighDateTime,
-            info.ftLastWriteTime.dwLowDateTime,
-        ] {
-            hash.update(value.to_le_bytes());
-        }
         let bytes = unsafe {
             std::slice::from_raw_parts(self._memory.start.as_ptr().cast::<u8>(), self._memory.len)
         };
-        hash.update(&bytes[..bytes.len().min(65536)]);
-        hash.update(&bytes[bytes.len().saturating_sub(65536)..]);
-        Some(format!("{:x}", hash.finalize()))
+        draft_key_from_file(&self.path, &self._memory._file, Some(bytes))
     }
     pub fn annotation_listing(&self, index: usize) -> Result<Vec<Listing>, String> {
         let p = self.page(index)?;
@@ -123,12 +156,19 @@ impl Kind {
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub struct Picture {
+    #[serde(skip, default = "Picture::next_id")]
+    pub id: u64,
     pub width: u32,
     pub height: u32,
     pub bgra: Vec<u8>,
     pub png: Vec<u8>,
 }
 impl Picture {
+    fn next_id() -> u64 {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    }
+
     pub(crate) fn from_image(img: image::DynamicImage, png: Vec<u8>) -> Self {
         let (width, height) = (img.width(), img.height());
         let mut bgra = img.into_rgba8().into_raw();
@@ -136,6 +176,7 @@ impl Picture {
             pixel.swap(0, 2);
         }
         Self {
+            id: Self::next_id(),
             width,
             height,
             bgra,
@@ -384,6 +425,7 @@ pub(super) fn check_export(engine: &super::PdfEngine, doc: &super::PdfDocument) 
     let dir = tempfile::tempdir().unwrap();
     let target = dir.path().join("签名.pdf");
     let image = Arc::new(Picture {
+        id: Picture::next_id(),
         width: 2,
         height: 2,
         bgra: vec![0, 0, 250, 255, 0, 0, 0, 0, 0, 0, 250, 255, 0, 0, 0, 0],
@@ -580,6 +622,42 @@ pub(super) fn check_export(engine: &super::PdfEngine, doc: &super::PdfDocument) 
                 "rotated or cropped bounds drifted"
             );
         }
+        // Flush-edge text boxes (0.0 / 1.0) must remain editable across 4-decimal rounding.
+        let edge_box = Graphic {
+            page,
+            kind: Kind::Text,
+            color: [10, 20, 30],
+            weight: 1.0,
+            paths: vec![vec![[0.0, 0.0], [1.0, 0.0], [1.0, 0.2], [0.0, 0.2]]],
+            image: None,
+            caption: Some("Edge".into()),
+            source_index: None,
+            text_layout: Some(TextLayout {
+                bounds: [0.0, 0.0, 1.0, 0.2],
+                font_size: 12.,
+                family: "Consolas".into(),
+            }),
+        };
+        let edge_file = dir.path().join(format!("edge-{page}.pdf"));
+        reopened
+            .export_markup(
+                &edge_file,
+                super::highlights::MarkupSlice {
+                    graphics: &[edge_box],
+                    ..Default::default()
+                },
+                std::iter::once(&reopened),
+            )
+            .unwrap();
+        let edge_doc = engine.open(&edge_file, None).unwrap();
+        let edge_screen = edge_doc.render_for_screen(page, size, false, &[]).unwrap();
+        assert!(
+            edge_screen
+                .text_boxes
+                .iter()
+                .any(|g| g.caption.as_deref() == Some("Edge")),
+            "flush page-edge text box on page {page} lost editability"
+        );
         let region = super::RasterRegion {
             page_width: render.width,
             page_height: render.height,

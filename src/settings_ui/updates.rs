@@ -321,6 +321,7 @@ impl State {
         let (Some(release), Some(running)) = (self.next.take(), self.install_from.clone()) else {
             return;
         };
+        let fallback_release = release.clone();
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = cancel.clone();
         self.timer = None;
@@ -362,7 +363,15 @@ impl State {
                         s.staged_version = Some(version.clone());
                         UpdateStatus::Prepared(version, Some(n))
                     }
-                    Err(e) => UpdateStatus::InstallFailed(e),
+                    Err(e) => {
+                        if s.next.is_none()
+                            && update::feed_url(&s.feed).ok().as_ref().map(|u| u.as_str())
+                                == Some(fallback_release.source_str())
+                        {
+                            s.next = Some(fallback_release);
+                        }
+                        UpdateStatus::InstallFailed(e)
+                    }
                 };
                 s.schedule(cx);
                 cx.notify();

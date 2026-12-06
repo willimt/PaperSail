@@ -38,14 +38,12 @@ fn show_error(message: String) {
 
 fn main() {
     update::wait_for_previous_instance();
+    i18n::set_language(preferences::Preferences::peek_language());
     let paths: Vec<_> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     let requests = match instance::connect(&paths, update::launch_active) {
         Ok(Some(requests)) => requests,
         Ok(None) => return,
         Err(error) => {
-            if let Ok(exe) = std::env::current_exe() {
-                i18n::set_language(i18n::Language::installation_default(&exe));
-            }
             show_error(crate::tr_format!(
                 "无法连接到阅读窗口：{error}",
                 "Could not connect to the reader window: {error}"
@@ -90,9 +88,10 @@ fn main() {
         match cx.open_window(options, move |window, cx| {
             window_state::apply_taskbar_identity(window);
             if let Some(state) = &initial {
-                state.restore_frame(window, cx);
                 if state.fullscreen() {
                     window.toggle_fullscreen();
+                } else {
+                    state.restore_frame(window, cx);
                 }
             }
             cx.new(|cx| ui::Workspace::new(paths, initial, window, cx))

@@ -67,7 +67,10 @@ impl Reader {
             "enter" if input.is_focused(w) && !event.keystroke.modifiers.modified() => {
                 self.unlock_pdf(w, cx)
             }
-            "escape" => cx.emit(TabRequest::Close),
+            "escape" => {
+                self.remember_open_file = false;
+                cx.emit(TabRequest::Close);
+            }
             _ => return true,
         }
         cx.stop_propagation();
@@ -158,7 +161,10 @@ impl Reader {
                                         tr("取消"),
                                         c,
                                         false,
-                                        |_, _, cx| cx.emit(TabRequest::Close),
+                                        |this, _, cx| {
+                                            this.remember_open_file = false;
+                                            cx.emit(TabRequest::Close);
+                                        },
                                         cx,
                                     )
                                     .track_focus(&cancel),

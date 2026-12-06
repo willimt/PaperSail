@@ -86,14 +86,14 @@ pub(crate) fn is_official_feed(feed: &str) -> bool {
         )
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct ReleaseFile {
     path: String,
     size: u64,
     sha256: String,
     blocks: Vec<String>,
 }
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct Manifest {
     format: u32,
     product: String,
@@ -102,6 +102,7 @@ struct Manifest {
     block_size: usize,
     files: Vec<ReleaseFile>,
 }
+#[derive(Clone)]
 pub(crate) struct Release {
     source: Url,
     route: Route,
@@ -111,6 +112,10 @@ pub(crate) struct Release {
 impl Release {
     pub fn version(&self) -> &str {
         &self.manifest.version
+    }
+
+    pub fn source_str(&self) -> &str {
+        self.source.as_str()
     }
 }
 
@@ -270,11 +275,19 @@ pub(crate) fn check_with_route(
     if route == Route::Direct && !official {
         return Err(tr("仅官方更新源支持直连重试。").to_owned().into());
     }
+    let expected_product = std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(installed_layout(install_root(exe.parent()?))?.product));
     http::Client::new(&source, route)
         .and_then(|client| {
-            read_release(source, current, route, |url| {
-                client.get(url, MANIFEST_LIMIT)
-            })
+            read_release_for_product(
+                source,
+                current,
+                route,
+                signature::configured_public_key(),
+                expected_product,
+                |url| client.get(url, MANIFEST_LIMIT),
+            )
         })
         .map_err(|mut error| {
             error.retry_direct &= official && route == Route::System;
@@ -282,6 +295,7 @@ pub(crate) fn check_with_route(
         })
 }
 
+#[cfg(test)]
 fn read_release(
     source: Url,
     current: &str,
@@ -306,6 +320,7 @@ fn verify_signed_bytes(
     let Some(key) = public_key else {
         return Ok(());
     };
+    signature::validate_public_key(key).map_err(CheckError::from)?;
     let mut sig_url = manifest_url.clone();
     sig_url.set_path(&format!("{}.sig", manifest_url.path()));
     let sig_bytes = get(&sig_url)?;
@@ -315,11 +330,23 @@ fn verify_signed_bytes(
     signature::verify_manifest(manifest_bytes, &sig_bytes, key).map_err(CheckError::from)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn read_release_with_key(
     source: Url,
     current: &str,
     route: Route,
     public_key: Option<&str>,
+    get: impl Fn(&Url) -> Result<Vec<u8>, CheckError>,
+) -> Result<Option<Release>, CheckError> {
+    read_release_for_product(source, current, route, public_key, None, get)
+}
+
+fn read_release_for_product(
+    source: Url,
+    current: &str,
+    route: Route,
+    public_key: Option<&str>,
+    expected_product: Option<&str>,
     get: impl Fn(&Url) -> Result<Vec<u8>, CheckError>,
 ) -> Result<Option<Release>, CheckError> {
     let current = Version::parse(current).map_err(|e| e.to_string())?;
@@ -344,6 +371,11 @@ fn read_release_with_key(
     };
     verify_signed_bytes(&source, &bytes, public_key, &get)?;
     let manifest = parse(&bytes)?;
+    if let Some(expected) = expected_product
+        && manifest.product != expected
+    {
+        return Err(tr("更新清单与此版本不兼容").to_owned().into());
+    }
     if Version::parse(&manifest.version).unwrap() <= current {
         return Ok(None);
     }
@@ -372,11 +404,15 @@ pub(crate) fn install_root(binary_dir: &Path) -> &Path {
     binary_dir
 }
 
-fn read_block(file: &mut File, offset: u64, length: usize) -> std::io::Result<Vec<u8>> {
+fn read_block_into(
+    file: &mut File,
+    offset: u64,
+    length: usize,
+    out: &mut Vec<u8>,
+) -> std::io::Result<()> {
     file.seek(SeekFrom::Start(offset))?;
-    let mut bytes = vec![0; length];
-    file.read_exact(&mut bytes)?;
-    Ok(bytes)
+    out.resize(length, 0);
+    file.read_exact(out)
 }
 
 fn verify(dir: &Path, m: &Manifest) -> Result<(), String> {
@@ -566,6 +602,9 @@ pub(crate) fn install_with_progress(
                 .iter()
                 .map(move |f| dir.join(&f.path))
         }) {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(tr("已取消安装增量更新").into());
+            }
             let Ok(mut source) = File::open(&path) else {
                 continue;
             };
@@ -578,6 +617,9 @@ pub(crate) fn install_with_progress(
             }
             let mut offset = 0;
             while offset < len {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err(tr("已取消安装增量更新").into());
+                }
                 let n = (len - offset).min(BLOCK as u64) as usize;
                 if source.read_exact(&mut buf[..n]).is_err() {
                     break;
@@ -657,28 +699,15 @@ pub(crate) fn install_with_progress(
                                 let url = release_source
                                     .join(&format!("blocks/{key}{extension}"))
                                     .map_err(|e| e.to_string())?;
-                                let wire = client
-                                    .get(&url, if compressed { len + 1024 } else { len })
-                                    .map_err(|e| e.to_string())?;
-                                let wire_len = wire.len() as u64;
-                                let b = if compressed {
-                                    let mut bytes = Vec::with_capacity(len);
-                                    flate2::read::GzDecoder::new(wire.as_slice())
-                                        .take(len as u64 + 1)
-                                        .read_to_end(&mut bytes)
-                                        .map_err(|e| {
-                                            crate::tr_format!(
-                                                "更新分块解压失败：{e}",
-                                                "Could not decompress an update block: {e}"
-                                            )
-                                        })?;
-                                    bytes
-                                } else {
-                                    wire
-                                };
-                                if b.len() != len || hash(&b) != *key {
-                                    return Err(tr("更新分块校验失败，请稍后重试。").into());
-                                }
+                                let (wire_len, b) = download_block_with_retry(
+                                    &client,
+                                    &url,
+                                    &key,
+                                    len,
+                                    compressed,
+                                    worker_cancel,
+                                    aborted,
+                                )?;
                                 fs::write(block_dir.join(&key), &b).map_err(|e| e.to_string())?;
                                 let _ = prog_tx.send(wire_len);
                             }
@@ -712,9 +741,9 @@ pub(crate) fn install_with_progress(
             downloaded = total_wire.load(Ordering::Relaxed);
         }
 
-        // Verify all needed blocks arrived (if any worker exited early with an error, re-download or surface error).
         // Re-check explicitly by running a tight loop if any missing block wasn't written:
         let mut open_sources = HashMap::<PathBuf, File>::new();
+        let mut scratch = Vec::with_capacity(BLOCK);
         for f in &release.manifest.files {
             if cancel.load(Ordering::Relaxed) {
                 return Err(tr("已取消安装增量更新").into());
@@ -726,7 +755,7 @@ pub(crate) fn install_with_progress(
             for (i, key) in f.blocks.iter().enumerate() {
                 let offset = (i * BLOCK) as u64;
                 let len = (f.size - offset).min(BLOCK as u64) as usize;
-                let existing = local
+                let reused_local = local
                     .get(key)
                     .filter(|(_, _, n)| *n == len)
                     .and_then(|(p, pos, n)| {
@@ -736,22 +765,23 @@ pub(crate) fn install_with_progress(
                                 e.insert(File::open(p).ok()?)
                             }
                         };
-                        read_block(file, *pos, *n).ok()
+                        read_block_into(file, *pos, *n, &mut scratch).ok()
                     })
-                    .filter(|b| hash(b) == *key);
-                let bytes = if let Some(b) = existing {
-                    b
-                } else {
+                    .is_some_and(|()| hash(&scratch) == *key);
+                if !reused_local {
+                    // Blocks in private `stage/.blocks/` were already hash-verified when written;
+                    // the final per-file SHA-256 check below validates full assembled contents.
                     let cached_path = block_dir.join(key);
-                    let cached = fs::read(&cached_path)
+                    scratch.clear();
+                    File::open(&cached_path)
+                        .and_then(|mut file| file.read_to_end(&mut scratch))
                         .map_err(|_| tr("更新分块下载失败，请检查网络后重试。").to_owned())?;
-                    if cached.len() != len || hash(&cached) != *key {
+                    if scratch.len() != len {
                         return Err(tr("更新分块校验失败，请稍后重试。").into());
                     }
-                    cached
-                };
-                digest.update(&bytes);
-                out.write_all(&bytes).map_err(|e| e.to_string())?;
+                }
+                digest.update(&scratch);
+                out.write_all(&scratch).map_err(|e| e.to_string())?;
                 if !local.contains_key(key) {
                     local.insert(key.clone(), (dest.clone(), offset, len));
                 }
@@ -763,7 +793,9 @@ pub(crate) fn install_with_progress(
                     f.path
                 ));
             }
-            out.sync_all().map_err(|e| e.to_string())?;
+            if !f.path.starts_with("licenses/") {
+                out.sync_all().map_err(|e| e.to_string())?;
+            }
         }
         drop(open_sources);
         if block_dir.exists() {
@@ -867,6 +899,63 @@ pub(crate) fn prune_old_versions(root: &Path, running: &Path) {
     }
 }
 
+fn download_block_with_retry(
+    client: &http::Client,
+    url: &Url,
+    key: &str,
+    len: usize,
+    compressed: bool,
+    cancel: &AtomicBool,
+    aborted: &AtomicBool,
+) -> Result<(u64, Vec<u8>), String> {
+    const MAX_ATTEMPTS: usize = 3;
+    let mut last_err = String::new();
+    for attempt in 0..MAX_ATTEMPTS {
+        if cancel.load(Ordering::Relaxed) || aborted.load(Ordering::Relaxed) {
+            return Err(tr("已取消安装增量更新").into());
+        }
+        match client.get(url, if compressed { len + 1024 } else { len }) {
+            Ok(wire) => {
+                let wire_len = wire.len() as u64;
+                let decompressed = if compressed {
+                    let mut bytes = Vec::with_capacity(len);
+                    match flate2::read::GzDecoder::new(wire.as_slice())
+                        .take(len as u64 + 1)
+                        .read_to_end(&mut bytes)
+                    {
+                        Ok(_) => Ok(bytes),
+                        Err(e) => Err(crate::tr_format!(
+                            "更新分块解压失败：{e}",
+                            "Could not decompress an update block: {e}"
+                        )),
+                    }
+                } else {
+                    Ok(wire)
+                };
+                match decompressed {
+                    Ok(b) if b.len() == len && hash(&b) == key => return Ok((wire_len, b)),
+                    Ok(_) => last_err = tr("更新分块校验失败，请稍后重试。").into(),
+                    Err(e) => last_err = e,
+                }
+            }
+            Err(e) => {
+                let status = e.http_status;
+                last_err = e.to_string();
+                if status == Some(404) {
+                    break;
+                }
+            }
+        }
+        if attempt + 1 < MAX_ATTEMPTS
+            && !cancel.load(Ordering::Relaxed)
+            && !aborted.load(Ordering::Relaxed)
+        {
+            std::thread::sleep(Duration::from_millis(150 * (attempt as u64 + 1)));
+        }
+    }
+    Err(last_err)
+}
+
 fn active_version(root: &Path) -> Result<(PathBuf, Manifest), String> {
     let layout = installed_layout(root).ok_or(tr("请从应用目录运行更新。"))?;
     let store = root.join(layout.store);
@@ -932,17 +1021,111 @@ fn active_launch_target(current_exe: &Path, current_version: &str) -> Option<Pat
     let running_dir = current_exe.parent()?;
     let root = install_root(running_dir);
     let layout = installed_layout(root)?;
-    let (active_dir, manifest) = active_version(root).ok()?;
-    if same_file::is_same_file(running_dir, &active_dir).unwrap_or(running_dir == active_dir) {
-        return None;
-    }
-    let rev = active_dir.file_name().and_then(|s| s.to_str())?;
-    let active_ver = Version::parse(&manifest.version).ok()?;
     let current_ver = Version::parse(current_version).ok()?;
-    if active_ver <= current_ver || verify_for_launch(&active_dir, rev, &manifest).is_err() {
+    let mut active_rev = None;
+    if let Ok((active_dir, manifest)) = active_version(root) {
+        if same_file::is_same_file(running_dir, &active_dir).unwrap_or(running_dir == active_dir) {
+            return None;
+        }
+        let rev = active_dir.file_name().and_then(|s| s.to_str())?.to_owned();
+        if Version::parse(&manifest.version).is_ok_and(|v| v > current_ver)
+            && verify_for_launch(&active_dir, &rev, &manifest).is_ok()
+        {
+            return Some(active_dir.join(layout.executable));
+        }
+        active_rev = Some(rev);
+    }
+
+    // Active version was missing or failed verification; fall back to any verified extra rollback version.
+    let store = root.join(layout.store);
+    let Ok(entries) = fs::read_dir(&store) else {
+        return None;
+    };
+    let mut candidates: Vec<(Version, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        if !entry.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        let path = entry.path();
+        if same_file::is_same_file(running_dir, &path).unwrap_or(running_dir == path) {
+            continue;
+        }
+        let Some(rev) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if active_rev.as_deref() == Some(rev.as_str()) || !valid_hash(&rev) {
+            continue;
+        }
+        let Ok(bytes) = fs::read(path.join("release.json")) else {
+            continue;
+        };
+        if bytes.len() > MANIFEST_LIMIT || hash(&bytes) != rev {
+            continue;
+        }
+        let Ok(manifest) = parse(&bytes) else {
+            continue;
+        };
+        if manifest.product != layout.product {
+            continue;
+        }
+        let Ok(ver) = Version::parse(&manifest.version) else {
+            continue;
+        };
+        if ver > current_ver && verify_for_launch(&path, &rev, &manifest).is_ok() {
+            candidates.push((ver, path.join(layout.executable)));
+        }
+    }
+    candidates.sort_by(|a, b| b.0.cmp(&a.0));
+    candidates.into_iter().next().map(|(_, exe)| exe)
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct FileTime {
+    low: u32,
+    high: u32,
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetProcessTimes(
+        h_process: *mut std::ffi::c_void,
+        lp_creation_time: *mut FileTime,
+        lp_exit_time: *mut FileTime,
+        lp_kernel_time: *mut FileTime,
+        lp_user_time: *mut FileTime,
+    ) -> i32;
+}
+
+fn process_creation_time(handle: *mut std::ffi::c_void) -> Option<u64> {
+    let mut creation = FileTime::default();
+    let mut exit = FileTime::default();
+    let mut kernel = FileTime::default();
+    let mut user = FileTime::default();
+    let ok = unsafe { GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user) };
+    if ok == 0 {
         return None;
     }
-    Some(active_dir.join(layout.executable))
+    Some((u64::from(creation.high) << 32) | u64::from(creation.low))
+}
+
+fn encode_wait_env_value(pid: u32, creation: Option<u64>) -> String {
+    match creation {
+        Some(ts) => format!("{pid}:{ts}"),
+        None => pid.to_string(),
+    }
+}
+
+fn parse_wait_env_value(raw: &str) -> Option<(u32, Option<u64>)> {
+    let trimmed = raw.trim();
+    if let Some((pid_str, ts_str)) = trimmed.split_once(':') {
+        let pid = pid_str.parse::<u32>().ok()?;
+        let ts = ts_str.parse::<u64>().ok()?;
+        Some((pid, Some(ts)))
+    } else {
+        let pid = trimmed.parse::<u32>().ok()?;
+        Some((pid, None))
+    }
 }
 
 pub fn launch_active() -> bool {
@@ -962,18 +1145,35 @@ pub fn launch_active() -> bool {
 pub fn wait_for_previous_instance() {
     use windows::Win32::{
         Foundation::CloseHandle,
-        System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
+        System::Threading::{
+            OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+            WaitForSingleObject,
+        },
     };
-    let Some(pid) = std::env::var(RESTART_WAIT_PID_ENV)
-        .ok()
-        .and_then(|value| value.trim().parse::<u32>().ok())
-        .filter(|&pid| pid != 0 && pid != std::process::id())
+    let raw = std::env::var(RESTART_WAIT_PID_ENV).ok();
+    unsafe {
+        std::env::remove_var(RESTART_WAIT_PID_ENV);
+    }
+    let Some((pid, expected_created)) = raw
+        .as_deref()
+        .and_then(parse_wait_env_value)
+        .filter(|&(pid, _)| pid != 0 && pid != std::process::id())
     else {
         return;
     };
     unsafe {
-        if let Ok(handle) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
-            let _ = WaitForSingleObject(handle, 15_000);
+        if let Ok(handle) = OpenProcess(
+            PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+            false,
+            pid,
+        ) {
+            let same_instance = match expected_created {
+                Some(expected) => process_creation_time(handle.0) == Some(expected),
+                None => true,
+            };
+            if same_instance {
+                let _ = WaitForSingleObject(handle, 15_000);
+            }
             let _ = CloseHandle(handle);
         }
     }
@@ -986,8 +1186,13 @@ pub(crate) fn restart_target() -> Result<PathBuf, String> {
 }
 
 pub(crate) fn spawn_restart(target: &Path, paths: &[PathBuf]) -> Result<(), String> {
+    use windows::Win32::System::Threading::GetCurrentProcess;
+    let created = unsafe { process_creation_time(GetCurrentProcess().0) };
     Command::new(target)
-        .env(RESTART_WAIT_PID_ENV, std::process::id().to_string())
+        .env(
+            RESTART_WAIT_PID_ENV,
+            encode_wait_env_value(std::process::id(), created),
+        )
         .args(paths)
         .spawn()
         .map(|_| ())

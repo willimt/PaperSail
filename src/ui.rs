@@ -137,6 +137,7 @@ pub(crate) struct Reader {
     unlock: Option<unlock::Prompt>,
     pub(crate) prefs: Preferences,
     pub(crate) dictionary: Entity<LookupState>,
+    pub(crate) shared_fingerprint: Option<crate::settings_ui::SharedFilesFingerprint>,
     workspace: WeakEntity<Workspace>,
     document_tab: bool,
     remember_open_file: bool,
@@ -164,7 +165,7 @@ pub(crate) struct Reader {
     opening: bool,
     restoring_session_tab: bool,
     busy_picker: bool,
-    render_task: Option<(usize, Task<()>)>,
+    render_task: Option<(usize, bool, Vec<usize>, Task<()>)>,
     page_interaction_task: Option<Task<()>>,
     cache: HashMap<usize, Raster>,
     tiles: tiles::TileCache,
@@ -273,6 +274,7 @@ impl Reader {
             zoom: Zoom::Percent(prefs.default_zoom),
             prefs,
             dictionary,
+            shared_fingerprint: None,
             settings_tab: 0,
             message: errors.join("　"),
             worker,
@@ -366,7 +368,14 @@ impl Reader {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.opening {
+        if self.opening
+            || self.saving_annotations()
+            || self.tools_busy()
+            || self.has_edits_to_save()
+        {
+            self.message =
+                tr("当前有未保存的修改或后台任务正在进行，暂时无法从磁盘重新加载。").into();
+            cx.notify();
             return;
         }
         self.reopen_view = Some(tabs::ClosedView::capture(self));
@@ -460,6 +469,12 @@ impl Reader {
                         r.annotations = Default::default();
                         r.tools = Default::default();
                         r.notes = Default::default();
+                        r.clear_marks();
+                        if r.pages_open
+                            && r.outline.tab == crate::ui::outline_panel::NavigationTab::Bookmarks
+                        {
+                            r.show_bookmarks(cx);
+                        }
                         r.can_annotate = opened.can_annotate;
                         r.properties = opened.properties;
                         crate::md2typst::pipeline::cleanup_stale_backup_for(&path);
@@ -744,14 +759,19 @@ impl Reader {
             .wheel_anchor
             .take()
             .filter(|(target, _)| *target == view.zoom && self.pending_position.is_none());
-        // In single-page fit-page mode each sheet has its own scale. Keep the
-        // document geometry keyed on the window size, not the current sheet.
-        let fit_height = (self.fit_page && self.view_mode == viewport::ViewMode::Single).then_some(
+        let fit_height = self.fit_page.then_some(
             (f32::from(window.viewport_size().height) - self.chrome_height() - 44.).max(1.),
         );
         let mut layout_view = view;
         if fit_height.is_some() {
-            layout_view.available_width = (width - 44.).max(1.);
+            let mut w = (width - 44.).max(1.);
+            if matches!(
+                self.view_mode,
+                viewport::ViewMode::Facing | viewport::ViewMode::Cover
+            ) {
+                w = ((w - 16.) / 2.).max(1.);
+            }
+            layout_view.available_width = w;
         }
         if self.layout_dirty
             || self.page_sizes.needs_layout(self.visible.clone())
@@ -800,7 +820,9 @@ impl Reader {
         if self.view.is_none_or(|old| {
             old.scale != view.scale
                 || old.zoom != view.zoom
-                || (view.zoom.is_fit_width() && old.available_width != view.available_width)
+                || (view.zoom.is_fit_width()
+                    && !self.fit_page
+                    && old.available_width != view.available_width)
         }) {
             self.generation += 1;
             self.render_task = None;
@@ -852,8 +874,8 @@ impl Reader {
                 .scroll_to_item(current, ScrollStrategy::Top);
         }
         self.track_position(cx);
-        self.prepare_rasters(view, window, cx);
-        self.prepare_tiles(view, window, cx);
+        self.prepare_rasters(view, layout_view, fit_height, window, cx);
+        self.prepare_tiles(view, layout_view, fit_height, window, cx);
         self.prepare_chapter_anchors(cx);
         self.measure_page_sizes(cx);
     }
@@ -1089,6 +1111,19 @@ impl Reader {
     fn document_wheel(&mut self, event: &ScrollWheelEvent, w: &mut Window, cx: &mut Context<Self>) {
         if self.view_mode == viewport::ViewMode::Single && !event.modifiers.modified() {
             self.wheel_remainder = 0.;
+            let max_y = (self.layout.height - self.viewport_height).max(0.);
+            if max_y > 1. {
+                let y = (-f32::from(self.scroll.offset().y)).clamp(0., max_y);
+                let dy = match event.delta {
+                    ScrollDelta::Lines(lines) => lines.y,
+                    ScrollDelta::Pixels(pixels) => f32::from(pixels.y),
+                };
+                let at_boundary = (dy > 0. && y <= 1.) || (dy < 0. && y >= max_y - 1.);
+                if !at_boundary {
+                    self.page_wheel = Default::default();
+                    return;
+                }
+            }
             if let Some(pages) = self.page_wheel.pages(event) {
                 cx.stop_propagation();
                 if pages != 0 {

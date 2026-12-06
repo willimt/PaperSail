@@ -105,12 +105,19 @@ impl Reader {
         cx.notify();
     }
 
+    fn visible_snapshot_region(&self, s: &Snapshot) -> Option<Region> {
+        s.region.filter(|r| {
+            self.view_mode != viewport::ViewMode::Single || r.page == self.layout.single
+        })
+    }
+
     pub(super) fn snapshot_overlay(&self, c: Colors, cx: &Context<Self>) -> Stateful<Div> {
         let pan = (-f32::from(self.scroll.offset().x))
             .clamp(0., (self.layout.width - self.viewport_width).max(0.));
-        let region = self.snapshot.as_ref().and_then(|s| s.region).filter(|r| {
-            self.view_mode != viewport::ViewMode::Single || r.page == self.layout.single
-        });
+        let region = self
+            .snapshot
+            .as_ref()
+            .and_then(|s| self.visible_snapshot_region(s));
         div()
             .id("snapshot-overlay")
             .absolute()
@@ -231,7 +238,7 @@ impl Reader {
         let Some(s) = &self.snapshot else { return };
         if self.snapshot_output.is_none()
             && !s.dragging
-            && let Some(region) = s.region
+            && let Some(region) = self.visible_snapshot_region(s)
             && crate::pdf::snapshot_region(self.sizes[region.page], region.bounds(), s.dpi).is_ok()
         {
             self.output_snapshot(region.page, region.bounds(), s.dpi, save, w, cx);
@@ -276,8 +283,8 @@ impl Reader {
         w: &Window,
         cx: &Context<Self>,
     ) -> Div {
-        let area = s
-            .region
+        let area = self
+            .visible_snapshot_region(s)
             .filter(|r| r.start[0] != r.end[0] && r.start[1] != r.end[1])
             .map(|r| {
                 (

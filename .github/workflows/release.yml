@@ -21,11 +21,17 @@ concurrency:
 jobs:
   release:
     runs-on: windows-latest
+    outputs:
+      release_tag: ${{ steps.meta.outputs.RELEASE_TAG }}
+      release_version: ${{ steps.meta.outputs.RELEASE_VERSION }}
+      is_prerelease: ${{ steps.meta.outputs.IS_PRERELEASE }}
     defaults:
       run:
         shell: pwsh
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -72,6 +78,25 @@ jobs:
           "RELEASE_TAG=$tag" >> $env:GITHUB_OUTPUT
           "RELEASE_VERSION=$version" >> $env:GITHUB_OUTPUT
           "IS_PRERELEASE=$($isPrerelease.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+
+      - name: Verify update signing keys
+        if: ${{ steps.meta.outputs.IS_PRERELEASE != 'true' }}
+        env:
+          PAPERSAIL_UPDATE_PUBKEY: ${{ vars.PAPERSAIL_UPDATE_PUBKEY }}
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $hasPub = ![string]::IsNullOrWhiteSpace($env:PAPERSAIL_UPDATE_PUBKEY)
+          $hasPriv = ![string]::IsNullOrWhiteSpace($env:UPDATE_SIGNING_KEY)
+          if ($hasPub -xor $hasPriv) {
+            throw 'Configure both vars.PAPERSAIL_UPDATE_PUBKEY and secrets.UPDATE_SIGNING_KEY together.'
+          }
+          if ($hasPub -and $hasPriv) {
+            Add-Type -LiteralPath ./scripts/UpdateFeedSigner.cs
+            [UpdateFeedSigner]::VerifyPublicKeyMatches($env:PAPERSAIL_UPDATE_PUBKEY, $env:UPDATE_SIGNING_KEY)
+          } else {
+            Write-Output '::warning::Update signing keys are not configured; building an unsigned update feed.'
+          }
 
       - name: Build portable package and installer
         env:
@@ -126,15 +151,48 @@ jobs:
           }
           if ($LASTEXITCODE -ne 0) { throw 'Failed to publish GitHub Release.' }
 
+  publish-feed:
+    needs: release
+    if: ${{ needs.release.outputs.is_prerelease != 'true' }}
+    runs-on: windows-latest
+    concurrency:
+      group: update-feed-publish
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release.outputs.release_tag }}
+
       - name: Publish portable update feed
-        if: ${{ steps.meta.outputs.IS_PRERELEASE != 'true' }}
+        shell: pwsh
         env:
+          GH_TOKEN: ${{ github.token }}
+          PAPERSAIL_UPDATE_PUBKEY: ${{ vars.PAPERSAIL_UPDATE_PUBKEY }}
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          RELEASE_TAG: ${{ needs.release.outputs.release_tag }}
+          RELEASE_VERSION: ${{ needs.release.outputs.release_version }}
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          $version = '${{ steps.meta.outputs.RELEASE_VERSION }}'
-          $portable = '${{ steps.artifacts.outputs.PORTABLE_DIR }}'
+          $version = $env:RELEASE_VERSION
+          $hasPub = ![string]::IsNullOrWhiteSpace($env:PAPERSAIL_UPDATE_PUBKEY)
+          $hasPriv = ![string]::IsNullOrWhiteSpace($env:UPDATE_SIGNING_KEY)
+          if ($hasPub -xor $hasPriv) {
+            throw 'Configure both vars.PAPERSAIL_UPDATE_PUBKEY and secrets.UPDATE_SIGNING_KEY together.'
+          }
+          if ($hasPub -and $hasPriv) {
+            Add-Type -LiteralPath ./scripts/UpdateFeedSigner.cs
+            [UpdateFeedSigner]::VerifyPublicKeyMatches($env:PAPERSAIL_UPDATE_PUBKEY, $env:UPDATE_SIGNING_KEY)
+          } else {
+            Write-Output '::warning::Update signing keys are not configured; publishing an unsigned update feed.'
+          }
+          $archive = Join-Path $env:RUNNER_TEMP 'release'
+          gh release download $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --pattern PaperSail-windows-x64.zip --dir $archive
+          Expand-Archive -LiteralPath (Join-Path $archive 'PaperSail-windows-x64.zip') -DestinationPath $archive
+          $portable = Join-Path $archive 'PaperSail'
+          if ((Get-Item -LiteralPath (Join-Path $portable 'PaperSail.exe')).VersionInfo.ProductVersion -cne $version) {
+            throw 'Release archive PaperSail.exe version differs from release version.'
+          }
           $site = Join-Path $env:RUNNER_TEMP 'update-site'
           $existing = git ls-remote --heads origin refs/heads/updates
           if ($existing) {
@@ -154,8 +212,9 @@ jobs:
             Version = $version
             PruneUnusedBlocks = $true
           }
-          if ($env:UPDATE_SIGNING_KEY) {
+          if ($hasPriv) {
             $feedArgs.SigningKeyBase64 = $env:UPDATE_SIGNING_KEY
+            $feedArgs.RequireSignature = $true
           }
           ./scripts/build-update-feed.ps1 @feedArgs
           git -C $site config user.name 'github-actions[bot]'

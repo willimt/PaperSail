@@ -14,7 +14,11 @@ const P256_SPKI_PREFIX: [u8; 26] = [
 ];
 
 pub(super) fn configured_public_key() -> Option<&'static str> {
-    option_env!("PAPERSAIL_UPDATE_PUBKEY").filter(|value| !value.trim().is_empty())
+    option_env!("PAPERSAIL_UPDATE_PUBKEY").filter(|value| !value.is_empty())
+}
+
+pub(super) fn validate_public_key(public_key_b64: &str) -> Result<(), String> {
+    ecc_public_blob(public_key_b64).map(|_| ())
 }
 
 struct AlgHandle(BCRYPT_ALG_HANDLE);
@@ -39,16 +43,21 @@ fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     let mut acc = 0u32;
     let mut bits = 0u8;
-    let mut padding = false;
+    let mut padding = 0u8;
+    let mut count = 0usize;
     for byte in input.bytes() {
         if byte.is_ascii_whitespace() {
             continue;
         }
+        count += 1;
         if byte == b'=' {
-            padding = true;
+            padding += 1;
+            if padding > 2 {
+                return Err(tr("更新签名格式无效").into());
+            }
             continue;
         }
-        if padding {
+        if padding > 0 {
             return Err(tr("更新签名格式无效").into());
         }
         let val = match byte {
@@ -66,6 +75,9 @@ fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
             out.push((acc >> bits) as u8);
             acc &= (1 << bits) - 1;
         }
+    }
+    if count == 0 || !count.is_multiple_of(4) {
+        return Err(tr("更新签名格式无效").into());
     }
     Ok(out)
 }
@@ -253,5 +265,10 @@ mod tests {
 
         let (other_key, _, _) = generate_and_sign(manifest);
         assert!(verify_manifest(manifest, sig_b64.as_bytes(), &other_key).is_err());
+
+        // Non-empty malformed keys must fail closed rather than validating cleanly.
+        assert!(validate_public_key("not-valid-key!").is_err());
+        assert!(validate_public_key("   ").is_err());
+        assert!(verify_manifest(manifest, sig_b64.as_bytes(), "bad-key").is_err());
     }
 }

@@ -10,7 +10,6 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "文件队列" => "Queue",
         "添加…" => "Add…",
         "添加 Markdown 文件" => "Add Markdown files",
-        "清空" => "Clear",
         "拖入 .md 文件或点击「添加…」" => "Drop .md files here or click Add…",
         "等待转换" => "Queued",
         "转换中" => "Running",
@@ -72,7 +71,6 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "复制" => "Duplicate",
         "导出 .zip" => "Export .zip",
         "打开 .typ" => "Edit .typ",
-        "删除" => "Delete",
         "暂无日志。点击下方「转换当前」或「全部转换」开始生成。" => {
             "No logs yet. Click Convert Current or Convert All to start."
         }
@@ -80,11 +78,9 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "暂无诊断告警。" => "No diagnostics.",
         "在 PaperSail 打开 PDF" => "Open PDF in PaperSail",
         "打开输出目录" => "Open output folder",
-        "取消" => "Cancel",
         "正在取消…" => "Cancelling…",
         "转换当前" => "Convert Current",
         "全部转换" => "Convert All",
-        "就绪" => "Ready",
         "请先添加至少一个 Markdown 文件。" => "Add at least one Markdown file first.",
         "已将模板导出为压缩包。" => "Template exported to zip bundle.",
         "已导入自定义模板。" => "Custom template imported.",

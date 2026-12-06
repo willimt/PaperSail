@@ -16,6 +16,14 @@ pub(super) struct Library {
     request: Option<(usize, Task<()>)>,
 }
 
+impl Reader {
+    pub(super) fn clear_marks(&mut self) {
+        self.library.marks.clear();
+        self.library.rename = None;
+        self.library.menu = None;
+    }
+}
+
 struct Thumbnail {
     requested_size: (u32, u32),
     image: Arc<RenderImage>,

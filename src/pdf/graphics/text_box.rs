@@ -31,6 +31,18 @@ fn get_appearance(api: &Api, annot: Raw) -> Option<String> {
 // Earlier releases wrote these closed glyph contours without an ownership tag.
 // Only accept our exact path grammar and matching annotation rectangle. This
 // leaves standard FreeText, rich text, and customized appearances to PDFium.
+const EDGE_EPS: f32 = 2.0 / 65536.0;
+
+fn clamp_unit_edge(v: f32) -> Option<f32> {
+    ((-EDGE_EPS)..=(1.0 + EDGE_EPS))
+        .contains(&v)
+        .then(|| v.clamp(0.0, 1.0))
+}
+
+fn clamp_unit_point([x, y]: [f32; 2]) -> Option<[f32; 2]> {
+    Some([clamp_unit_edge(x)?, clamp_unit_edge(y)?])
+}
+
 fn contours(api: &Api, page: Raw, annot: Raw) -> Option<(Vec<Vec<Vertex>>, [u8; 3], f32)> {
     let appearance = get_appearance(api, annot)?;
     let (header, body) = appearance.split_once('\n')?;
@@ -76,10 +88,7 @@ fn contours(api: &Api, page: Raw, annot: Raw) -> Option<(Vec<Vec<Vertex>>, [u8; 
         if op != if stroke.is_empty() { "m" } else { "l" } || tokens.next().is_some() {
             return None;
         }
-        let v = project(api, page, x, y)?;
-        if !v.iter().all(|v| (0.0..=1.).contains(v)) {
-            return None;
-        }
+        let v = project(api, page, x, y).and_then(clamp_unit_point)?;
         bounds = [
             bounds[0].min(x),
             bounds[1].max(y),
@@ -138,16 +147,15 @@ pub(super) fn read(
         None
     } else {
         let [x1, y1, x2, y2, font_size]: [f32; 5] = serde_json::from_str(&layout).ok()?;
-        let a = project(api, page, x1, y1)?;
-        let b = project(api, page, x2, y2)?;
+        let a = project(api, page, x1, y1).and_then(clamp_unit_point)?;
+        let b = project(api, page, x2, y2).and_then(clamp_unit_point)?;
         let bounds = [
             a[0].min(b[0]),
             a[1].min(b[1]),
             a[0].max(b[0]),
             a[1].max(b[1]),
         ];
-        if !bounds.iter().all(|v| (0.0..=1.).contains(v))
-            || bounds[0] >= bounds[2]
+        if bounds[0] >= bounds[2]
             || bounds[1] >= bounds[3]
             || !font_size.is_finite()
             || font_size <= 0.

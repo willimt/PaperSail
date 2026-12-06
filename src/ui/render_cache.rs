@@ -111,6 +111,7 @@ impl Reader {
 
     pub(super) fn reset_images(&mut self, mut window: Option<&mut Window>, cx: &mut Context<Self>) {
         self.cancel_renders(window.as_deref_mut(), cx);
+        self.markup.clear_images(window.as_deref_mut(), cx);
         for (_, old) in self.cache.drain() {
             cx.drop_image(old.image, window.as_deref_mut());
         }
@@ -119,6 +120,8 @@ impl Reader {
     pub(super) fn prepare_rasters(
         &mut self,
         view: Viewport,
+        layout_view: Viewport,
+        fit_height: Option<f32>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -126,11 +129,22 @@ impl Reader {
         let nearby = visible.start.saturating_sub(1)..(visible.end + 1).min(self.count);
         let sizes = &self.sizes;
         let enhance_text = self.prefs.enhance_text;
+        let page_view = |index: usize| {
+            if let Some(height) = fit_height {
+                let s = sizes[index];
+                Viewport {
+                    available_width: layout_view.available_width.min(height * (s.0 / s.1) as f32),
+                    ..layout_view
+                }
+            } else {
+                view
+            }
+        };
         let is_current = |index: usize, raster: &Raster| {
             let actual = raster.image.size(0);
             raster.enhanced_text == enhance_text
                 && (u32::from(actual.width), u32::from(actual.height))
-                    == view.raster_size(sizes[index])
+                    == page_view(index).raster_size(sizes[index])
         };
         self.cache.retain(|i, raster| {
             if visible.contains(i) || (nearby.contains(i) && is_current(*i, raster)) {
@@ -144,19 +158,12 @@ impl Reader {
             failed.retain(|i, hidden| nearby.contains(i) && self.hidden_text_boxes(*i) == *hidden);
             self.failed = failed;
         }
-        if let Some((i, _)) = &self.render_task {
-            if nearby.contains(i) {
-                return;
-            }
-            self.generation += 1;
-            self.render_task = None;
-        }
         // Keep the actual viewport resident. Preload one neighboring page in
         // either direction only while the extra textures fit the cache budget.
         let cached_bytes = self.cache.values().map(|r| r.bytes).sum::<usize>();
         let next = visible
             .clone()
-            .chain(nearby.filter(|i| !visible.contains(i)))
+            .chain(nearby.clone().filter(|i| !visible.contains(i)))
             .find_map(|i| {
                 let hidden = self.hidden_text_boxes(i);
                 if self.cache.get(&i).is_some_and(|raster| {
@@ -168,22 +175,33 @@ impl Reader {
                 if visible.contains(&i) {
                     return Some((i, hidden));
                 }
-                let (w, h) = view.raster_size(sizes[i]);
+                let (w, h) = page_view(i).raster_size(sizes[i]);
                 let bytes = w as usize * h as usize * 4;
                 (cached_bytes.saturating_add(bytes) <= 64 * 1024 * 1024).then_some((i, hidden))
             });
+        if let Some((i, in_flight_prefetch, in_flight_hidden, _)) = &self.render_task {
+            let next_is_visible = next.as_ref().is_some_and(|(idx, _)| visible.contains(idx));
+            let stale_hidden = self.hidden_text_boxes(*i) != *in_flight_hidden;
+            if nearby.contains(i) && !stale_hidden && !(*in_flight_prefetch && next_is_visible) {
+                return;
+            }
+            self.generation += 1;
+            self.render_task = None;
+        }
         let Some((index, hidden)) = next else {
             return;
         };
+        let prefetch = !visible.contains(&index);
         let result = self.worker.render(
             self.document_id,
             index,
-            view,
+            page_view(index),
             enhance_text,
             hidden.clone(),
-            !visible.contains(&index),
+            prefetch,
         );
         let generation = self.generation;
+        let hidden_key = hidden.clone();
         let task = cx.spawn(async move |this, cx| {
             let page = result
                 .await
@@ -222,6 +240,6 @@ impl Reader {
                 cx.notify();
             });
         });
-        self.render_task = Some((index, task));
+        self.render_task = Some((index, prefetch, hidden_key, task));
     }
 }

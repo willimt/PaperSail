@@ -14,14 +14,11 @@ pub struct FrontmatterData {
 }
 
 fn split_frontmatter(markdown: &str) -> Option<(String, &str, &str)> {
-    let eol = if markdown.contains("\r\n") {
-        "\r\n"
-    } else {
-        "\n"
-    };
-    let after_open = markdown
+    let clean = markdown.strip_prefix('\u{feff}').unwrap_or(markdown);
+    let eol = if clean.contains("\r\n") { "\r\n" } else { "\n" };
+    let after_open = clean
         .strip_prefix("---\r\n")
-        .or_else(|| markdown.strip_prefix("---\n"))?;
+        .or_else(|| clean.strip_prefix("---\n"))?;
 
     let mut offset = 0usize;
     for segment in after_open.split_inclusive('\n') {
@@ -41,13 +38,25 @@ fn split_frontmatter(markdown: &str) -> Option<(String, &str, &str)> {
     None
 }
 
+fn strip_inline_yaml_comment(raw: &str) -> &str {
+    let bytes = raw.as_bytes();
+    for i in 0..bytes.len() {
+        if bytes[i] == b'#' && (i == 0 || bytes[i - 1] == b' ' || bytes[i - 1] == b'\t') {
+            return raw[..i].trim_end();
+        }
+    }
+    raw
+}
+
 fn unquote_yaml_scalar(raw: &str) -> String {
     let trimmed = raw.trim();
-    if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
-        let inner = &trimmed[1..trimmed.len() - 1];
-        let mut out = String::with_capacity(inner.len());
-        let mut chars = inner.chars();
+    if let Some(after_open) = trimmed.strip_prefix('"') {
+        let mut out = String::with_capacity(after_open.len());
+        let mut chars = after_open.chars();
         while let Some(ch) = chars.next() {
+            if ch == '"' {
+                return out;
+            }
             if ch == '\\' {
                 match chars.next() {
                     Some('n') => out.push('\n'),
@@ -67,10 +76,24 @@ fn unquote_yaml_scalar(raw: &str) -> String {
         }
         return out;
     }
-    if trimmed.len() >= 2 && trimmed.starts_with('\'') && trimmed.ends_with('\'') {
-        return trimmed[1..trimmed.len() - 1].replace("''", "'");
+    if let Some(after_open) = trimmed.strip_prefix('\'') {
+        let mut out = String::with_capacity(after_open.len());
+        let mut chars = after_open.chars().peekable();
+        while let Some(ch) = chars.next() {
+            if ch == '\'' {
+                if chars.peek() == Some(&'\'') {
+                    chars.next();
+                    out.push('\'');
+                } else {
+                    return out;
+                }
+            } else {
+                out.push(ch);
+            }
+        }
+        return out;
     }
-    trimmed.to_string()
+    strip_inline_yaml_comment(trimmed).to_string()
 }
 
 fn parse_bool(raw: &str) -> Option<bool> {
@@ -187,8 +210,14 @@ enum YamlBlock {
     Raw(String),
 }
 
+fn is_multiline_block_indicator(raw_val: &str) -> bool {
+    let stripped = strip_inline_yaml_comment(raw_val.trim()).trim();
+    matches!(stripped, "|" | "|-" | "|+" | ">" | ">-" | ">+")
+}
+
 fn parse_yaml_blocks(yaml: &str) -> Vec<YamlBlock> {
     let mut blocks: Vec<YamlBlock> = Vec::new();
+    let mut in_multiline = false;
     for raw_line in yaml.split('\n') {
         let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
         // Preserve trailing empty split slice from ending `\n` only if inside yaml
@@ -201,13 +230,23 @@ fn parse_yaml_blocks(yaml: &str) -> Vec<YamlBlock> {
             continue;
         }
         let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
+        if trimmed.is_empty() {
+            if in_multiline && let Some(YamlBlock::Key { lines, .. }) = blocks.last_mut() {
+                lines.push(line.to_string());
+            } else {
+                blocks.push(YamlBlock::Raw(line.to_string()));
+            }
+            continue;
+        }
+        in_multiline = false;
+        if trimmed.starts_with('#') {
             blocks.push(YamlBlock::Raw(line.to_string()));
             continue;
         }
-        if let Some((key, _)) = line.split_once(':') {
+        if let Some((key, val)) = line.split_once(':') {
             let key_trimmed = key.trim();
             if !key_trimmed.is_empty() {
+                in_multiline = is_multiline_block_indicator(val);
                 blocks.push(YamlBlock::Key {
                     key: key_trimmed.to_string(),
                     lines: vec![line.to_string()],
@@ -224,14 +263,11 @@ fn parse_yaml_blocks(yaml: &str) -> Vec<YamlBlock> {
 }
 
 pub fn update_frontmatter(markdown: &str, meta: &DocumentMetadata) -> String {
-    let eol = if markdown.contains("\r\n") {
-        "\r\n"
-    } else {
-        "\n"
-    };
-    let (mut blocks, rest) = match split_frontmatter(markdown) {
+    let clean = markdown.strip_prefix('\u{feff}').unwrap_or(markdown);
+    let eol = if clean.contains("\r\n") { "\r\n" } else { "\n" };
+    let (mut blocks, rest) = match split_frontmatter(clean) {
         Some((_, yaml, body)) => (parse_yaml_blocks(yaml), body),
-        None => (Vec::new(), markdown),
+        None => (Vec::new(), clean),
     };
 
     blocks.retain(|b| {
@@ -361,5 +397,28 @@ mod tests {
         assert!(updated.contains("meta:\n  category: spec\n"));
         assert!(updated.contains("title: Updated\n"));
         assert!(updated.ends_with("---\nBody\n"));
+    }
+
+    #[test]
+    fn handles_utf8_bom_inline_comments_and_multiline_blank_lines() {
+        let md = "\u{feff}---\ntitle: 文档标题 # trailing comment\nsummary: |\n  first paragraph\n\n  second paragraph\n---\n\n正文\n";
+        let parsed = parse_frontmatter(md);
+        assert!(parsed.has_frontmatter);
+        assert_eq!(parsed.title.as_deref(), Some("文档标题"));
+
+        let meta = DocumentMetadata {
+            title: "新标题".into(),
+            subtitle: String::new(),
+            author: String::new(),
+            date: "2026-12-06".into(),
+            show_cover: true,
+            show_toc: true,
+            toc_depth: 2,
+            shift_headings: true,
+        };
+        let updated = update_frontmatter(md, &meta);
+        assert!(!updated.starts_with('\u{feff}'));
+        assert!(updated.contains("summary: |\n  first paragraph\n\n  second paragraph\n"));
+        assert!(updated.contains("title: 新标题\n"));
     }
 }

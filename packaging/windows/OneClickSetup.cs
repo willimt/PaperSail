@@ -93,7 +93,7 @@ internal static class OneClickSetup
                 {
                     if (created)
                     {
-                        try { File.Delete(engine); Directory.Delete(work); }
+                        try { Directory.Delete(work, true); }
                         catch (IOException) { }
                         catch (UnauthorizedAccessException) { }
                     }

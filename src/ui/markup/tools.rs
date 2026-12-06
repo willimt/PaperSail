@@ -203,10 +203,7 @@ impl Reader {
             let _ = this.update_in(cx, |r, w, cx| match result {
                 Ok(pic) => {
                     let pic = Arc::new(pic);
-                    r.markup.images.insert(
-                        Arc::as_ptr(&pic) as usize,
-                        Arc::new(gpui::Image::from_bytes(ImageFormat::Png, pic.png.clone())),
-                    );
+                    r.markup.cache_image(&pic);
                     let data = TemplateData {
                         paths: vec![vec![[0., 0.], [1., 1.]]],
                         aspect: pic.width as f32 / pic.height as f32,
@@ -286,6 +283,17 @@ impl Reader {
         .detach();
     }
     pub(super) fn summary_rows(&self) -> Vec<(usize, String)> {
+        let key: SummaryCacheKey = (
+            self.annotations.revision(),
+            self.markup.original_rows.len(),
+            self.markup.scanned,
+            self.markup.filter,
+        );
+        if let Some((cached_key, rows)) = &*self.markup.summary_cache.borrow()
+            && *cached_key == key
+        {
+            return rows.clone();
+        }
         let mut rows = vec![];
         let mut add = |page: usize, label: &'static str, text: &str| {
             let group = match label {
@@ -341,6 +349,7 @@ impl Reader {
             add(g.page, g.kind.label(), g.caption.as_deref().unwrap_or(""));
         }
         rows.sort_by_key(|(page, _)| *page);
+        *self.markup.summary_cache.borrow_mut() = Some((key, rows.clone()));
         rows
     }
     pub(super) fn export_summary(&mut self, cx: &mut Context<Self>) {
@@ -380,7 +389,10 @@ impl Reader {
                 .extension()
                 .is_some_and(|e| e.eq_ignore_ascii_case("txt"))
             {
-                crate::preferences::write_atomic(&path, out.as_bytes())
+                let bytes = out.into_bytes();
+                cx.background_executor()
+                    .spawn(async move { crate::preferences::write_atomic(&path, &bytes) })
+                    .await
                     .map(|_| tr("批注摘要已保存。").to_owned())
                     .unwrap_or_else(|e| e.to_string())
             } else {

@@ -276,21 +276,43 @@ pub fn compile_typst(
 
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
-    let out_thread = std::thread::spawn(move || {
+    const MAX_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
+    let read_capped = |mut pipe: Option<std::process::ChildStdout>| -> String {
         let mut buf = Vec::new();
-        if let Some(mut p) = stdout_pipe {
-            let _ = p.read_to_end(&mut buf);
+        if let Some(ref mut p) = pipe {
+            let mut chunk = [0u8; 8192];
+            while let Ok(n) = p.read(&mut chunk) {
+                if n == 0 {
+                    break;
+                }
+                let take = (MAX_OUTPUT_BYTES.saturating_sub(buf.len())).min(n);
+                if take > 0 {
+                    buf.extend_from_slice(&chunk[..take]);
+                }
+            }
         }
         String::from_utf8_lossy(&buf).into_owned()
-    });
-    let err_thread = std::thread::spawn(move || {
+    };
+    let read_err_capped = |mut pipe: Option<std::process::ChildStderr>| -> String {
         let mut buf = Vec::new();
-        if let Some(mut p) = stderr_pipe {
-            let _ = p.read_to_end(&mut buf);
+        if let Some(ref mut p) = pipe {
+            let mut chunk = [0u8; 8192];
+            while let Ok(n) = p.read(&mut chunk) {
+                if n == 0 {
+                    break;
+                }
+                let take = (MAX_OUTPUT_BYTES.saturating_sub(buf.len())).min(n);
+                if take > 0 {
+                    buf.extend_from_slice(&chunk[..take]);
+                }
+            }
         }
         String::from_utf8_lossy(&buf).into_owned()
-    });
+    };
+    let out_thread = std::thread::spawn(move || read_capped(stdout_pipe));
+    let err_thread = std::thread::spawn(move || read_err_capped(stderr_pipe));
 
+    let compile_deadline = std::time::Instant::now() + Duration::from_secs(120);
     let exit_status = loop {
         if cancel.load(Ordering::Relaxed) {
             let _ = child.kill();
@@ -302,6 +324,26 @@ pub fn compile_typst(
                 diagnostics: vec![DiagnosticItem {
                     severity: DiagnosticSeverity::Error,
                     message: crate::tr_format!("已取消转换任务。", "Conversion cancelled."),
+                    file: None,
+                    line: None,
+                    column: None,
+                    hint: None,
+                }],
+            };
+        }
+        if std::time::Instant::now() >= compile_deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = out_thread.join();
+            let _ = err_thread.join();
+            return TypstCompileResult {
+                success: false,
+                diagnostics: vec![DiagnosticItem {
+                    severity: DiagnosticSeverity::Error,
+                    message: crate::tr_format!(
+                        "Typst 编译超时（超过 120 秒）。",
+                        "Typst compilation timed out (exceeded 120 seconds)."
+                    ),
                     file: None,
                     line: None,
                     column: None,
@@ -411,6 +453,7 @@ pub fn download_typst(
                 max_bytes: 64 * 1024 * 1024,
                 timeouts_ms: (10000, 15000, 15000, 30000),
                 bypass_proxy_for_loopback: false,
+                disallow_private_targets: false,
             };
             super::http::download_to_writer(
                 TYPST_DOWNLOAD_URL,

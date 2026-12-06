@@ -9,7 +9,8 @@ use crate::{
 };
 use futures_channel::oneshot;
 use gpui::{prelude::*, *};
-use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
+use std::sync::Arc;
+use windows::Win32::{Foundation::HWND, UI::Input::KeyboardAndMouse::EnableWindow};
 
 type Choice = Option<(String, f32)>;
 
@@ -76,6 +77,7 @@ fn open(
                 return Err(e);
             }
         };
+        p.owner = Some(hwnd);
         p._corners = corners::apply(child, w, cx);
         unsafe {
             let _ = EnableWindow(hwnd, false);
@@ -104,9 +106,27 @@ struct FontFamily {
     search_name: String,
 }
 
+fn cached_font_families(text_system: &Arc<WindowTextSystem>) -> Arc<Vec<(String, String)>> {
+    static CACHED: std::sync::OnceLock<Arc<Vec<(String, String)>>> = std::sync::OnceLock::new();
+    CACHED
+        .get_or_init(|| {
+            let mut families: Vec<(String, String)> = text_system
+                .all_font_names()
+                .into_iter()
+                .filter(|n| !n.is_empty() && !n.starts_with(['.', '@']))
+                .map(|name| (name.to_lowercase(), name))
+                .collect();
+            families.sort_by(|a, b| a.0.cmp(&b.0));
+            families.dedup_by(|a, b| a.1.eq_ignore_ascii_case(&b.1));
+            Arc::new(families)
+        })
+        .clone()
+}
+
 struct Picker {
     prefs: Preferences,
     range: (i32, i32),
+    owner: Option<HWND>,
     families: Vec<FontFamily>,
     visible: Vec<usize>,
     selected: Option<usize>,
@@ -147,18 +167,14 @@ impl Picker {
         .detach();
         cx.subscribe(&points, |_, _, _: &QueryChanged, cx| cx.notify())
             .detach();
-        let mut families: Vec<_> = w
-            .text_system()
-            .all_font_names()
-            .into_iter()
-            .filter(|n| !n.is_empty() && !n.starts_with(['.', '@']))
-            .map(|name| FontFamily {
-                search_name: name.to_lowercase(),
-                name,
+        let cached = cached_font_families(w.text_system());
+        let families: Vec<_> = cached
+            .iter()
+            .map(|(search_name, name)| FontFamily {
+                name: name.clone(),
+                search_name: search_name.clone(),
             })
             .collect();
-        families.sort_by(|a, b| a.search_name.cmp(&b.search_name));
-        families.dedup_by(|a, b| a.name.eq_ignore_ascii_case(&b.name));
         let selected = families
             .iter()
             .position(|f| f.name.eq_ignore_ascii_case(&family));
@@ -166,6 +182,7 @@ impl Picker {
         let p = Self {
             prefs,
             range,
+            owner: None,
             families,
             visible,
             selected,
@@ -197,12 +214,21 @@ impl Picker {
             .ok()
             .filter(|n| (self.range.0 as f32..=self.range.1 as f32).contains(n))
     }
+    fn close(&self, w: &mut Window) {
+        if let Some(hwnd) = self.owner {
+            unsafe {
+                let _ = EnableWindow(hwnd, true);
+            }
+        }
+        w.remove_window();
+    }
+
     fn apply(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if let (Some(i), Some(n)) = (self.selected, self.size(cx)) {
             if let Some(tx) = self.tx.take() {
                 let _ = tx.send(Some((self.families[i].name.clone(), n)));
             }
-            w.remove_window();
+            self.close(w);
         }
     }
     fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
@@ -210,7 +236,7 @@ impl Picker {
             return;
         }
         match e.keystroke.key.as_str() {
-            "escape" => w.remove_window(),
+            "escape" => self.close(w),
             "enter" => self.apply(w, cx),
             "up" | "down"
                 if !self.visible.is_empty() && !self.points.focus_handle(cx).is_focused(w) =>
@@ -465,7 +491,7 @@ impl Render for Picker {
                             .text_color(muted)
                             .hover(|d| d.bg(rgb(c.selected)))
                             .child("×")
-                            .on_click(|_, w, _| w.remove_window()),
+                            .on_click(cx.listener(|p, _, w, _| p.close(w))),
                     ),
             )
             .child(div().flex_1().min_h_0().flex().child(left).child(right))
@@ -486,7 +512,7 @@ impl Render for Picker {
                             .border_1()
                             .border_color(line)
                             .hover(|d| d.bg(rgb(c.selected)))
-                            .on_click(|_, w, _| w.remove_window()),
+                            .on_click(cx.listener(|p, _, w, _| p.close(w))),
                     )
                     .child(
                         button("apply-font", "应用字体")

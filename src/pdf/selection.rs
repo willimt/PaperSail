@@ -91,7 +91,7 @@ impl PdfDocument {
             count,
             crop,
         });
-        cached.truncate(1);
+        cached.truncate(7);
         cached.push_front(entry.clone());
         Ok(entry)
     }
@@ -211,7 +211,7 @@ impl PdfDocument {
                         selection.text.push_str("\r\n");
                     }
                     selection.text.push_str(text);
-                    let unified = bands::unify_line_bands(&runs);
+                    let unified = bands::unify_line_bands(&runs, &canceled)?;
                     let mut rects = Vec::with_capacity(runs.len());
                     for (i, (run, bounds)) in runs.iter().zip(unified).enumerate() {
                         if i % 1024 == 0 && canceled() {
@@ -285,7 +285,7 @@ impl SelectionPage {
         canceled: &impl Fn() -> bool,
     ) -> Result<String, String> {
         let mut units = Vec::with_capacity(range.len());
-        let mut pending = runs.iter_mut().peekable();
+        let mut next_run = 0usize;
         for i in range {
             if i % 1024 == 0 && canceled() {
                 return Err(tr("已取消文字选择").into());
@@ -298,13 +298,15 @@ impl SelectionPage {
                 let Some(glyph) = self.crop.glyph_box(api, self.text.raw, i) else {
                     continue;
                 };
-                // PDFium returns runs in text order. Sample the font once per run
-                // during extraction, without another scan of the text page.
-                if let Some(run) = pending.peek_mut()
-                    && run.contains_glyph(glyph)
+                // PDFium returns runs in text order. Advance past any unmatched runs so
+                // a single non-overlapping run cannot stall font sampling for the page.
+                if let Some(offset) = runs[next_run..]
+                    .iter()
+                    .position(|run| run.contains_glyph(glyph))
                 {
-                    run.sample_font(api, self.text.raw, i);
-                    pending.next();
+                    let idx = next_run + offset;
+                    runs[idx].sample_font(api, self.text.raw, i);
+                    next_run = idx + 1;
                 }
             }
             // Depending on the font map, a supplementary character can arrive as

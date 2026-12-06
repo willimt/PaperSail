@@ -426,17 +426,55 @@ fn palette_preview(
         )
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SharedFilesFingerprint {
+    session: Option<(u64, u64)>,
+    prefs: Option<(u64, u64)>,
+}
+
+fn file_stamp(path: &std::path::Path) -> Option<(u64, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos() as u64);
+    Some((meta.len(), modified))
+}
+
+fn current_shared_fingerprint() -> SharedFilesFingerprint {
+    let Ok(dir) = crate::preferences::data_dir() else {
+        return SharedFilesFingerprint {
+            session: None,
+            prefs: None,
+        };
+    };
+    SharedFilesFingerprint {
+        session: file_stamp(&dir.join("session.json")),
+        prefs: file_stamp(&dir.join("preferences.json")),
+    }
+}
+
 impl Reader {
     pub(crate) fn refresh_shared_data(&mut self, cx: &mut Context<Self>) {
+        let fp = current_shared_fingerprint();
+        if self.shared_fingerprint == Some(fp) {
+            return;
+        }
+        self.shared_fingerprint = Some(fp);
         match Session::load() {
             Ok(latest) => self.session = latest,
             Err(error) => self.message = error,
         }
         match Preferences::load() {
             Ok(latest) => {
+                let changed = latest != self.prefs;
                 set_language(latest.language);
                 updates::set_automatic(latest.auto_check_updates, cx);
                 self.apply_preferences(latest, cx);
+                if changed {
+                    self.notify_settings_changed(cx);
+                }
             }
             Err(error) => self.message = error,
         }
@@ -512,6 +550,7 @@ impl Reader {
         cx: &mut Context<Self>,
         filter: &Entity<FindInput>,
         shortcut_scroll: &gpui::ScrollHandle,
+        draft_summary: Option<(usize, u64)>,
     ) -> Div {
         let colors = Colors::new(&self.prefs, window);
         let query = filter.read(cx).value().trim().to_lowercase();
@@ -695,7 +734,7 @@ impl Reader {
                             .child(if index == SHORTCUTS_SECTION {
                                 shortcuts::page(&query, self.prefs.language, colors)
                             } else {
-                                self.settings_content(index, colors, window, cx)
+                                self.settings_content(index, colors, draft_summary, window, cx)
                             }),
                     )
                     .into_any_element()
@@ -752,6 +791,7 @@ impl Reader {
         &self,
         current: usize,
         colors: Colors,
+        draft_summary: Option<(usize, u64)>,
         window: &Window,
         cx: &Context<Self>,
     ) -> Div {
@@ -761,7 +801,7 @@ impl Reader {
             1 => content = content.child(reading::section(self, colors, cx)),
             2 => content = content.child(annotations::section(self, colors, cx)),
             3 => content = content.child(lookup::section(colors, self, cx)),
-            4 => content = content.child(privacy::section(self, colors, cx)),
+            4 => content = content.child(privacy::section(self, colors, draft_summary, cx)),
             _ => {
                 content = content
                     .child(
@@ -835,7 +875,10 @@ impl Reader {
                         let defaults = Preferences::default();
                         match current {
                             0 => {
-                                p.language = defaults.language;
+                                p.language = std::env::current_exe()
+                                    .ok()
+                                    .map(|exe| crate::i18n::Language::installation_default(&exe))
+                                    .unwrap_or(defaults.language);
                                 p.ui_font = defaults.ui_font;
                                 p.ui_font_size = defaults.ui_font_size;
                                 p.palette = defaults.palette;

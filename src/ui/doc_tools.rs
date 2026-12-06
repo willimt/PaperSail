@@ -13,6 +13,8 @@ mod panel;
 pub(super) struct DocumentTools {
     visible: bool,
     busy: bool,
+    print_dialog_active: bool,
+    cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
     task: Option<Task<()>>,
     pub(super) export: Option<Rc<()>>,
     panel: Panel,
@@ -53,13 +55,11 @@ pub(super) fn working_directory() -> Result<tempfile::TempDir, String> {
         })
     })
 }
-#[link(name = "user32")]
-unsafe extern "system" {
-    fn GetActiveWindow() -> *mut std::ffi::c_void;
-}
-
 impl Reader {
     pub(super) fn cancel_document_tool(&mut self, cx: &mut Context<Self>) {
+        if let Some(flag) = self.tools.cancel.take() {
+            flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         self.tools.task = None;
         self.tools.export = None;
         self.tools.busy = false;
@@ -71,8 +71,13 @@ impl Reader {
     pub(super) fn forms_dirty(&self) -> bool {
         self.tools.edits != self.tools.saved
     }
+
     pub(super) fn has_form_changes(&self) -> bool {
         !self.tools.edits.is_empty()
+    }
+
+    pub(super) fn tools_busy(&self) -> bool {
+        self.tools.busy || self.tools.print_dialog_active || self.tools.export.is_some()
     }
     pub(super) fn mark_forms_saved(&mut self) {
         self.tools.saved = self.tools.edits.clone();
@@ -154,19 +159,23 @@ impl Reader {
                 mark_edits,
             },
         );
+        let doc_id = self.document_id;
         cx.spawn(async move |this, cx| {
             let _tmp = tmp;
             let result = async {
                 pending.await.map_err(|_| tr("文档已关闭").to_owned())??;
                 let task = this
                     .update(cx, |r, _| {
-                        r.worker.document_tool(
-                            r.document_id,
-                            Some(staged),
-                            Job::Fill { updates, path },
-                        )
+                        (r.document_id == doc_id).then(|| {
+                            r.worker.document_tool(
+                                r.document_id,
+                                Some(staged),
+                                Job::Fill { updates, path },
+                            )
+                        })
                     })
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| e.to_string())?
+                    .ok_or_else(|| tr("文档已切换").to_owned())?;
                 task.await.map_err(|_| tr("文档工具已停止").to_owned())??;
                 Ok(())
             }
@@ -190,9 +199,9 @@ impl Reader {
         self.cancel_page_interaction();
         true
     }
-    pub(super) fn open_doc_tools(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    fn try_open_doc_tools(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.count == 0 || !self.prepare_tool_panel(cx) {
-            return;
+            return false;
         }
         if !self.tools.busy {
             self.tools.panel = Panel::Actions;
@@ -201,6 +210,10 @@ impl Reader {
         self.tools.visible = true;
         w.focus(&self.focus);
         cx.notify();
+        true
+    }
+    pub(super) fn open_doc_tools(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let _ = self.try_open_doc_tools(w, cx);
     }
     pub(super) fn doc_tools_visible(&self) -> bool {
         self.tools.visible
@@ -216,8 +229,7 @@ impl Reader {
         self.tools.visible = false;
     }
     pub(super) fn show_properties(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.path.is_some() && !self.tools.busy {
-            self.open_doc_tools(w, cx);
+        if self.path.is_some() && !self.tools.busy && self.try_open_doc_tools(w, cx) {
             self.tools.panel = Panel::Properties;
         }
     }
@@ -277,6 +289,11 @@ impl Reader {
         if !self.can_start_document_tool(cx) {
             return;
         }
+        if self.properties.permissions & 4 == 0 {
+            self.tool_error(tr("文档权限不允许打印").into(), cx);
+            return;
+        }
+        let doc_id = self.document_id;
         let count = self.count;
         let actual_size = self.tools.actual;
         let annotations = !self.tools.hide_annots;
@@ -286,37 +303,130 @@ impl Reader {
             .and_then(|p| p.file_name())
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "PaperSail".into());
-        let owner = unsafe { GetActiveWindow() } as usize;
         let (tx, rx) = futures_channel::oneshot::channel();
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.tools.cancel = Some(cancel.clone());
+        self.tools.print_dialog_active = true;
         self.tools.busy = true;
         self.tools.status = tr("选择打印机…").into();
         self.message = self.tools.status.clone();
         cx.notify();
         std::thread::spawn(move || {
-            let _ = tx.send(crate::pdf::doc_tools::print::choose_print(count, owner));
+            let _ = tx.send(crate::pdf::doc_tools::print::choose_print(count));
         });
         self.tools.task = Some(cx.spawn(async move |this, cx| {
             let choice = rx.await;
             let _ = this.update(cx, |r, cx| {
+                r.tools.print_dialog_active = false;
                 r.tools.busy = false;
                 r.tools.task = None;
+                if r.document_id != doc_id || cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                    cx.notify();
+                    return;
+                }
                 match choice {
-                    Ok(Ok(Some(prepared))) => r.run_tool(
-                        Job::Print {
-                            actual_size,
-                            annotations,
-                            title,
-                            prepared,
-                        },
-                        cx,
-                    ),
+                    Ok(Ok(Some(prepared))) => {
+                        r.run_print(prepared, actual_size, annotations, title, cx)
+                    }
                     Ok(Ok(None)) => {
+                        r.tools.cancel = None;
                         r.tools.status = tr("已取消打印").into();
                         r.message = r.tools.status.clone();
                         cx.notify();
                     }
-                    Ok(Err(error)) => r.tool_error(error, cx),
-                    Err(_) => r.tool_error(tr("文档工具已停止").into(), cx),
+                    Ok(Err(error)) => {
+                        r.tools.cancel = None;
+                        r.tool_error(error, cx);
+                    }
+                    Err(_) => {
+                        r.tools.cancel = None;
+                        r.tool_error(tr("文档工具已停止").into(), cx);
+                    }
+                }
+            });
+        }));
+    }
+    fn run_print(
+        &mut self,
+        prepared: crate::pdf::doc_tools::print::PreparedPrint,
+        actual_size: bool,
+        annotations: bool,
+        title: String,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_start_document_tool(cx) || !self.apply_annotation_drafts(cx) {
+            return;
+        }
+        let doc_id = self.document_id;
+        let needs_snapshot = self.annotations.has_annotations() || self.has_form_changes();
+        let dir = if needs_snapshot {
+            match working_directory() {
+                Ok(d) => Some(d),
+                Err(e) => {
+                    self.tool_error(e, cx);
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        let path = dir.as_ref().map(|d| d.path().join("working.pdf"));
+        let snapshot = path.clone().map(|p| self.export_working_copy(p, cx));
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.tools.cancel = Some(cancel.clone());
+        self.tools.export = Some(Rc::new(()));
+        self.tools.busy = true;
+        self.tools.status = tr("正在处理…").into();
+        self.message = self.tools.status.clone();
+        cx.notify();
+        self.tools.task = Some(cx.spawn(async move |this, cx| {
+            let _dir = dir;
+            let outcome = async {
+                if let Some(snapshot) = snapshot {
+                    snapshot.await.map_err(|_| tr("文档已关闭").to_owned())??;
+                }
+                let sender = this
+                    .update(cx, |r, _| {
+                        (r.document_id == doc_id).then(|| r.worker.print_handle())
+                    })
+                    .map_err(|e| e.to_string())?
+                    .ok_or_else(|| tr("文档已切换").to_owned())?;
+                let (tx, rx) = futures_channel::oneshot::channel();
+                std::thread::spawn(move || {
+                    struct EndPrintGuard(crate::reader::PrintSender);
+                    impl Drop for EndPrintGuard {
+                        fn drop(&mut self) {
+                            self.0.end_print();
+                        }
+                    }
+                    let guard = EndPrintGuard(sender);
+                    let res = crate::pdf::doc_tools::print::print_with_renderer(
+                        prepared,
+                        &title,
+                        actual_size,
+                        &|| cancel.load(std::sync::atomic::Ordering::Relaxed),
+                        |page| {
+                            guard
+                                .0
+                                .render_page_blocking(doc_id, path.clone(), page, annotations)
+                        },
+                    );
+                    let _ = tx.send(res);
+                });
+                rx.await.map_err(|_| tr("文档工具已停止").to_owned())?
+            }
+            .await;
+            let _ = this.update(cx, |r, cx| {
+                if r.document_id == doc_id {
+                    r.tools.busy = false;
+                    r.tools.task = None;
+                    r.tools.export = None;
+                    r.tools.cancel = None;
+                    r.tools.status = match outcome {
+                        Ok(message) | Err(message) => message,
+                    };
+                    r.message = r.tools.status.clone();
+                    cx.notify();
                 }
             });
         }));
@@ -336,6 +446,7 @@ impl Reader {
         cx.notify();
     }
     fn pick_append(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        let doc_id = self.document_id;
         let picker = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -345,6 +456,9 @@ impl Reader {
         cx.spawn(async move |this, cx| {
             let result = picker.await;
             let _ = this.update(cx, |r, cx| {
+                if r.document_id != doc_id {
+                    return;
+                }
                 match result {
                     Ok(Ok(Some(files))) => {
                         r.tools.append.extend(files);
@@ -359,6 +473,9 @@ impl Reader {
         .detach();
     }
     fn split_pages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_start_document_tool(cx) {
+            return;
+        }
         let Some(range) = self.tools.range.as_ref() else {
             return;
         };
@@ -371,6 +488,7 @@ impl Reader {
                 return;
             }
         };
+        let doc_id = self.document_id;
         let name = crate::tr_format!(
             "{}-拆分",
             "{}-split",
@@ -387,22 +505,32 @@ impl Reader {
             multiple: false,
             prompt: Some(tr("选择新建拆分子目录的位置").into()),
         });
+        self.tools.busy = true;
+        cx.notify();
         cx.spawn(async move |this, cx| {
             let result = picker.await;
-            let _ = this.update(cx, |r, cx| match result {
-                Ok(Ok(Some(folders))) => {
-                    if let Some(parent) = folders.first() {
-                        r.run_tool(
-                            Job::Split {
-                                pages,
-                                folder: parent.join(name),
-                            },
-                            cx,
-                        );
-                    }
+            let _ = this.update(cx, |r, cx| {
+                if r.document_id != doc_id {
+                    return;
                 }
-                Ok(Ok(None)) => {}
-                _ => r.tool_error(tr("无法打开拆分目录选择对话框").into(), cx),
+                r.tools.busy = false;
+                match result {
+                    Ok(Ok(Some(folders))) => {
+                        if let Some(parent) = folders.first() {
+                            r.run_tool(
+                                Job::Split {
+                                    pages,
+                                    folder: parent.join(name),
+                                },
+                                cx,
+                            );
+                        } else {
+                            cx.notify();
+                        }
+                    }
+                    Ok(Ok(None)) => cx.notify(),
+                    _ => r.tool_error(tr("无法打开拆分目录选择对话框").into(), cx),
+                }
             });
         })
         .detach();
@@ -426,6 +554,7 @@ impl Reader {
                 return;
             }
         };
+        let doc_id = self.document_id;
         let rotation = self.tools.rotation;
         let append = self.tools.append.clone();
         let name = format!(
@@ -441,6 +570,9 @@ impl Reader {
         cx.spawn(async move |this, cx| {
             let result = picker.await;
             let _ = this.update(cx, |r, cx| {
+                if r.document_id != doc_id {
+                    return;
+                }
                 r.tools.busy = false;
                 let ext = "pdf";
                 let path = match result {
@@ -474,6 +606,15 @@ impl Reader {
                             "Use a file name ending in .{ext}"
                         ));
                     }
+                    if let Some(workspace) = r.workspace.upgrade()
+                        && workspace
+                            .read(cx)
+                            .open_document_paths()
+                            .iter()
+                            .any(|p| crate::session::same_path(p, &path))
+                    {
+                        return Err(tr("请选择其他文件名，当前打开的 PDF 不能被覆盖").to_owned());
+                    }
                     Ok(Job::Assemble {
                         pages,
                         rotation,
@@ -497,7 +638,7 @@ impl Reader {
     fn can_start_document_tool(&mut self, cx: &mut Context<Self>) -> bool {
         if self.saving_annotations() {
             self.message = tr("正在保存文档，请稍后再试。").into();
-        } else if self.tools.busy {
+        } else if self.tools.busy || self.tools.print_dialog_active {
             self.message = tr("请等待当前文档操作完成。").into();
         } else {
             return self.count > 0;
@@ -509,6 +650,7 @@ impl Reader {
         if !self.can_start_document_tool(cx) || !self.apply_annotation_drafts(cx) {
             return;
         }
+        let doc_id = self.document_id;
         let needs_snapshot = matches!(job, Job::Assemble { .. })
             || self.annotations.has_annotations()
             || self.has_form_changes();
@@ -538,20 +680,25 @@ impl Reader {
                     snapshot.await.map_err(|_| tr("文档已关闭").to_owned())??;
                 }
                 let task = this
-                    .update(cx, |r, _| r.worker.document_tool(r.document_id, path, job))
-                    .map_err(|e| e.to_string())?;
+                    .update(cx, |r, _| {
+                        (r.document_id == doc_id).then(|| r.worker.document_tool(doc_id, path, job))
+                    })
+                    .map_err(|e| e.to_string())?
+                    .ok_or_else(|| tr("文档已切换").to_owned())?;
                 task.await.map_err(|_| tr("文档工具已停止").to_owned())?
             }
             .await;
             let _ = this.update(cx, |r, cx| {
-                r.tools.busy = false;
-                r.tools.task = None;
-                r.tools.export = None;
-                r.tools.status = match outcome {
-                    Ok(message) | Err(message) => message,
-                };
-                r.message = r.tools.status.clone();
-                cx.notify();
+                if r.document_id == doc_id {
+                    r.tools.busy = false;
+                    r.tools.task = None;
+                    r.tools.export = None;
+                    r.tools.status = match outcome {
+                        Ok(message) | Err(message) => message,
+                    };
+                    r.message = r.tools.status.clone();
+                    cx.notify();
+                }
             });
         }));
     }

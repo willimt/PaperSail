@@ -199,6 +199,10 @@ impl Reader {
         if !edit.input.focus_handle(cx).is_focused(w) {
             return false;
         }
+        let m = &e.keystroke.modifiers;
+        if e.keystroke.key == "tab" || m.control || m.alt || m.platform {
+            return false;
+        }
         if !edit.input.read(cx).is_composing()
             && matches!(e.keystroke.key.as_str(), "enter" | "escape")
         {
@@ -209,8 +213,13 @@ impl Reader {
         true
     }
 
-    fn jump_to_bookmark(&mut self, p: ReadingPosition, w: &mut Window, cx: &mut Context<Self>) {
+    fn jump_to_bookmark(&mut self, mut p: ReadingPosition, w: &mut Window, cx: &mut Context<Self>) {
         self.cancel_bookmark_rename();
+        if self.count > 0 {
+            p.page = p.page.min(self.count - 1);
+        } else {
+            p.page = 0;
+        }
         self.go_to(p.page, cx);
         self.view_mode = p.view_mode.unwrap_or(self.view_mode);
         self.fit_page = p.fit_page;

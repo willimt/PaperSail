@@ -4,6 +4,7 @@ param(
     [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Publisher,
     [Parameter(Mandatory)][uri]$UpdateBaseUri,
     [ValidatePattern('^[0-9A-Fa-f]{40}$')][string]$CertificateThumbprint,
+    [string]$TimestampUrl = 'http://timestamp.digicert.com',
     [string]$InputDirectory = (Join-Path (& (Join-Path $PSScriptRoot 'get-release-directory.ps1')) 'PaperSail'),
     [string]$OutputDirectory = (Join-Path $PSScriptRoot '..\dist\msix')
 )
@@ -18,7 +19,7 @@ if (!$UpdateBaseUri.IsAbsoluteUri -or $UpdateBaseUri.Scheme -ne 'https' -or $Upd
 $baseUri = [uri]($UpdateBaseUri.AbsoluteUri.TrimEnd('/') + '/')
 $root = (Get-Item -LiteralPath (Join-Path $PSScriptRoot '..')).FullName
 $payload = (Get-Item -LiteralPath $InputDirectory).FullName.TrimEnd('\')
-$requiredFiles = @('PaperSail.exe','pdfium.dll','vcruntime140.dll','dictionaries\sumatra-text-v1.pack.gz','licenses\SumatraDict-NOTICE.txt')
+$requiredFiles = @('PaperSail.exe','pdfium.dll','vcruntime140.dll','dictionaries\sumatra-text-v1.pack.gz','tools\mermaid.min.js.gz','licenses\SumatraDict-NOTICE.txt')
 foreach ($file in $requiredFiles) {
     if (!(Test-Path -LiteralPath (Join-Path $payload $file) -PathType Leaf)) {
         throw "Missing $file in $payload. Build the Windows distribution first."
@@ -65,7 +66,12 @@ try {
     & (Join-Path $sdk.FullName 'x64\makeappx.exe') pack /f $map /p $packagePath /h SHA256 /o
     if ($LASTEXITCODE -ne 0) { throw "MakeAppx failed ($LASTEXITCODE)." }
     if ($CertificateThumbprint) {
-        & (Join-Path $sdk.FullName 'x64\signtool.exe') sign /fd SHA256 /s My /sha1 $CertificateThumbprint $packagePath
+        $signArgs = @('sign', '/fd', 'SHA256', '/s', 'My', '/sha1', $CertificateThumbprint)
+        if (![string]::IsNullOrWhiteSpace($TimestampUrl)) {
+            $signArgs += @('/tr', $TimestampUrl, '/td', 'SHA256')
+        }
+        $signArgs += $packagePath
+        & (Join-Path $sdk.FullName 'x64\signtool.exe') @signArgs
         if ($LASTEXITCODE -ne 0) { throw "SignTool failed ($LASTEXITCODE). Verify the signing certificate and Publisher." }
     }
 

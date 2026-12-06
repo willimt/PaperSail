@@ -1,6 +1,11 @@
 use super::*;
 
-pub(super) fn section(reader: &Reader, colors: Colors, cx: &Context<Reader>) -> Div {
+pub(super) fn section(
+    reader: &Reader,
+    colors: Colors,
+    draft_summary: Option<(usize, u64)>,
+    cx: &Context<Reader>,
+) -> Div {
     let history = row(colors, "最近打开", "在本机保留最近打开的 20 份 PDF。").child(
         button_style("清除阅读记录", false, colors)
             .on_click(cx.listener(|reader, _, window, cx| reader.clear_history(window, cx))),
@@ -73,12 +78,14 @@ pub(super) fn section(reader: &Reader, colors: Colors, cx: &Context<Reader>) -> 
                 }),
         );
     }
-    let (draft_count, draft_bytes) = crate::ui::draft_summary();
-    let draft_detail = crate::tr_format!(
-        "当前共有 {draft_count} 份本地草稿（{:.2} MiB），90 天未修改的旧草稿会自动清理。",
-        "{draft_count} local draft files ({:.2} MiB). Drafts unmodified for 90 days are pruned automatically.",
-        draft_bytes as f64 / 1_048_576.
-    );
+    let draft_detail = match draft_summary {
+        Some((draft_count, draft_bytes)) => crate::tr_format!(
+            "当前共有 {draft_count} 份本地草稿（{:.2} MiB），90 天未修改的旧草稿会自动清理。",
+            "{draft_count} local draft files ({:.2} MiB). Drafts unmodified for 90 days are pruned automatically.",
+            draft_bytes as f64 / 1_048_576.
+        ),
+        None => tr("正在统计离线批注草稿…").into(),
+    };
     let path = data_dir()
         .map(|p| p.display().to_string())
         .unwrap_or_else(|error| error);

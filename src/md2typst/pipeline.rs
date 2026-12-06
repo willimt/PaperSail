@@ -1,8 +1,8 @@
 use super::mermaid::{MermaidSession, decode_base64, render_mermaid_diagrams};
 use super::parser::{
-    CompileMdOptions, compile_markdown_to_typst, escape_typst_string, escape_typst_text,
+    CompileMdOptions, compile_markdown_to_typst_with_nonce, escape_typst_string, escape_typst_text,
     format_missing_local_image_fallback, format_remote_image_fallback, format_typst_image,
-    percent_decode,
+    percent_decode, placeholder_token,
 };
 use super::remote_images::{fetch_remote_images, short_sha256_hex10, sniff_image_ext};
 use super::templates::{TemplateManager, apply_template};
@@ -203,7 +203,13 @@ pub fn run_conversion_pipeline_with_mermaid(
         EventLevel::Info,
     );
 
-    let compiled = compile_markdown_to_typst(
+    static NONCE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let nonce = format!(
+        "N{:X}_{}",
+        std::process::id(),
+        NONCE_SEQ.fetch_add(1, Ordering::Relaxed)
+    );
+    let compiled = compile_markdown_to_typst_with_nonce(
         &markdown_text,
         &CompileMdOptions {
             source_path: source_path.to_path_buf(),
@@ -211,6 +217,7 @@ pub fn run_conversion_pipeline_with_mermaid(
             shift_headings: options.metadata.shift_headings,
             review_nav_to_quote: template.defaults.review_nav_to_quote,
         },
+        &nonce,
     );
 
     for w in compiled.warnings {
@@ -264,14 +271,13 @@ pub fn run_conversion_pipeline_with_mermaid(
 
     let mut body_typst = compiled.typst_body;
     for img in &compiled.local_images {
-        let token = format!("<<MD2TYPST_LOCAL_IMG_{}>>", img.id);
+        let token = placeholder_token(&compiled.token_nonce, "LOCAL_IMG", &img.id);
         let replacement = if copied_local_paths.contains(&img.src_abs_path) {
-            format_typst_image(
-                &img.rel_path,
-                img.is_block,
-                img.width_px,
-                img.link_url.as_deref(),
-            )
+            let link = img
+                .link_url
+                .as_deref()
+                .filter(|_| !token_inside_link(&body_typst, &token));
+            format_typst_image(&img.rel_path, img.is_block, img.width_px, link)
         } else {
             format_missing_local_image_fallback(&img.alt, &img.src_abs_path, img.is_block)
         };
@@ -287,7 +293,7 @@ pub fn run_conversion_pipeline_with_mermaid(
             ));
         }
         for dimg in &compiled.data_images {
-            let token = format!("<<MD2TYPST_DATA_IMG_{}>>", dimg.id);
+            let token = placeholder_token(&compiled.token_nonce, "DATA_IMG", &dimg.id);
             let replacement =
                 match decode_data_image_uri(&dimg.data_uri).and_then(|(bytes, ext)| {
                     let name = format!("data-{}.{ext}", short_sha256_hex10(&bytes));
@@ -296,12 +302,11 @@ pub fn run_conversion_pipeline_with_mermaid(
                         "{}/{name}",
                         assets_rel_dir.replace('\\', "/").trim_end_matches('/')
                     );
-                    Ok(format_typst_image(
-                        &rel,
-                        dimg.is_block,
-                        dimg.width_px,
-                        dimg.link_url.as_deref(),
-                    ))
+                    let link = dimg
+                        .link_url
+                        .as_deref()
+                        .filter(|_| !token_inside_link(&body_typst, &token));
+                    Ok(format_typst_image(&rel, dimg.is_block, dimg.width_px, link))
                 }) {
                     Ok(img_typst) => img_typst,
                     Err(e) => {
@@ -361,13 +366,22 @@ pub fn run_conversion_pipeline_with_mermaid(
             ctx.warn(StageKind::Markdown, w);
         }
         for r in &compiled.remote_images {
-            let token = format!("<<MD2TYPST_REMOTE_IMG_{}>>", r.id);
+            let token = placeholder_token(&compiled.token_nonce, "REMOTE_IMG", &r.id);
+            let nested_in_link = token_inside_link(&body_typst, &token);
             let replacement = if let Some(file_name) = fetched.downloaded.get(&r.url) {
                 let rel = format!(
                     "{}/{file_name}",
                     assets_rel_dir.replace('\\', "/").trim_end_matches('/')
                 );
-                format_typst_image(&rel, r.is_block, r.width_px, r.link_url.as_deref())
+                let link = r.link_url.as_deref().filter(|_| !nested_in_link);
+                format_typst_image(&rel, r.is_block, r.width_px, link)
+            } else if nested_in_link {
+                let display = if r.alt.trim().is_empty() {
+                    r.url.as_str()
+                } else {
+                    r.alt.trim()
+                };
+                escape_typst_text(display)
             } else {
                 let target_url = r.link_url.as_deref().unwrap_or(&r.url);
                 format_remote_image_fallback(target_url, &r.alt, r.is_block)
@@ -418,7 +432,7 @@ pub fn run_conversion_pipeline_with_mermaid(
             ctx.warn(StageKind::Mermaid, w);
         }
         for block in &compiled.mermaid_blocks {
-            let token = format!("<<MD2TYPST_MERMAID_{}>>", block.id);
+            let token = placeholder_token(&compiled.token_nonce, "MERMAID", &block.id);
             let replacement = if let Some(rendered) = mmd_out.rendered.get(&block.id) {
                 let rel = format!(
                     "{}/{}",
@@ -431,7 +445,7 @@ pub fn run_conversion_pipeline_with_mermaid(
                     rendered.print_width_percent
                 )
             } else {
-                format!("```mermaid\n{}\n```", block.code.trim_end())
+                dynamic_mermaid_fence(&block.code)
             };
             body_typst = body_typst.replace(&token, &replacement);
         }
@@ -455,7 +469,11 @@ pub fn run_conversion_pipeline_with_mermaid(
         ));
     }
 
-    let font_dirs = match templates.copy_template_assets(&options.template_id, &work_root_dir) {
+    let font_dirs = match templates.copy_template_assets_with_overwrite(
+        &options.template_id,
+        &work_root_dir,
+        !options.keep_typst,
+    ) {
         Ok(dirs) => dirs,
         Err(e) => {
             return ctx.fail(crate::tr_format!(
@@ -643,6 +661,56 @@ pub fn cleanup_stale_backup_for(pdf_path: &Path) {
     }
 }
 
+fn token_inside_link(body: &str, token: &str) -> bool {
+    let Some(pos) = body.find(token) else {
+        return false;
+    };
+    let prefix = &body[..pos];
+    if let Some(link_start) = prefix.rfind("#link(") {
+        let slice = &prefix[link_start..];
+        let mut depth = 0isize;
+        let mut escaped = false;
+        let mut saw_bracket = false;
+        for ch in slice.chars() {
+            if escaped {
+                escaped = false;
+                continue;
+            }
+            if ch == '\\' {
+                escaped = true;
+                continue;
+            }
+            match ch {
+                '[' => {
+                    saw_bracket = true;
+                    depth += 1;
+                }
+                ']' => depth -= 1,
+                _ => {}
+            }
+        }
+        return saw_bracket && depth > 0;
+    }
+    false
+}
+
+fn dynamic_mermaid_fence(code: &str) -> String {
+    let mut max_ticks = 0usize;
+    let mut run = 0usize;
+    for ch in code.chars() {
+        if ch == '`' {
+            run += 1;
+            if run > max_ticks {
+                max_ticks = run;
+            }
+        } else {
+            run = 0;
+        }
+    }
+    let fence = "`".repeat((max_ticks + 1).max(3));
+    format!("{fence}mermaid\n{}\n{fence}", code.trim_end())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -703,6 +771,22 @@ mod tests {
                 .iter()
                 .any(|d| d.message.contains("not-exists"))
         );
+    }
+
+    #[test]
+    fn dynamic_fence_handles_nested_backticks_and_spoofed_placeholders() {
+        let fenced = dynamic_mermaid_fence("graph TD\nA[\"```inner```\"]-->B");
+        assert!(fenced.starts_with("````mermaid\n"));
+        assert!(fenced.ends_with("\n````"));
+        assert!(!token_inside_link("before <<TOK>>", "<<TOK>>"));
+        assert!(token_inside_link(
+            "#link(\"https://example.com\")[<<TOK>>]",
+            "<<TOK>>"
+        ));
+        assert!(!token_inside_link(
+            "#link(\"https://example.com\")[ok] <<TOK>>",
+            "<<TOK>>"
+        ));
     }
 
     #[test]

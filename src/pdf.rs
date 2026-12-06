@@ -29,7 +29,9 @@ type Raw = *mut c_void;
 type Close = unsafe extern "system" fn(Raw);
 
 mod search;
-pub(crate) use search::{MAX_SEARCH_HITS, PageMatches, SearchHit, SearchOptions, SearchRect};
+pub(crate) use search::{
+    MAX_SEARCH_HITS, PageMatches, SearchBatch, SearchHit, SearchOptions, SearchRect,
+};
 
 #[repr(C)]
 #[derive(Default)]
@@ -296,6 +298,23 @@ impl PdfEngine {
         })))
     }
 
+    pub(crate) fn clear_backdrop(&self) {
+        if let Some(text) = &self.0.screen_text {
+            text.clear_backdrop();
+        }
+    }
+
+    pub(crate) fn load_or_reuse(
+        slot: &mut Option<Self>,
+        path: &Path,
+        password: Option<&str>,
+    ) -> Result<PdfDocument, String> {
+        if slot.is_none() {
+            *slot = Some(Self::load()?);
+        }
+        slot.as_ref().unwrap().open(path, password)
+    }
+
     pub fn open(&self, path: &Path, password: Option<&str>) -> Result<PdfDocument, String> {
         let memory = FileView::open(path)?;
         let password = password
@@ -481,6 +500,10 @@ fn page_point(api: &Api, page: Raw, x: f64, y: f64) -> Result<(f64, f64), String
 }
 
 impl PdfDocument {
+    pub(crate) fn password_str(&self) -> Option<&str> {
+        self.password.as_ref().and_then(|p| p.to_str().ok())
+    }
+
     pub fn page_count(&self) -> usize {
         self.count
     }

@@ -13,10 +13,30 @@ use super::highlights::TextBoxId;
 use text_box::PageTextEditor;
 mod tools;
 
+type SummaryCacheKey = (u64, usize, usize, u8);
+type SummaryCacheEntry = (SummaryCacheKey, Vec<(usize, String)>);
+type VectorCacheKey = (
+    usize,
+    usize,
+    usize,
+    u64,
+    Option<TextBoxId>,
+    usize,
+    u32,
+    u32,
+    u32,
+);
+
+pub(super) struct CachedMesh {
+    buffers: Vec<lyon_tessellation::VertexBuffers<lyon_tessellation::math::Point, u16>>,
+    color: Rgba,
+}
+
 #[derive(Default)]
 pub(in crate::ui) struct MarkupTool {
     pub(in crate::ui) recovery: Option<super::highlights::draft::Store>,
     pub(in crate::ui) draft_cleanup_pending: bool,
+    pub(in crate::ui) pending_cleanup_stores: Vec<super::highlights::draft::Store>,
     pub(in crate::ui) draft_task: Option<Task<()>>,
     panel: bool,
     mode: Option<Kind>,
@@ -28,7 +48,9 @@ pub(in crate::ui) struct MarkupTool {
     drawing_pad: bool,
     sample: Vec<Vec<Vertex>>,
     template: Option<Template>,
-    images: HashMap<usize, Arc<gpui::Image>>,
+    images: HashMap<u64, Arc<RenderImage>>,
+    summary_cache: std::cell::RefCell<Option<SummaryCacheEntry>>,
+    vector_cache: std::cell::RefCell<Vec<(VectorCacheKey, Arc<Vec<CachedMesh>>)>>,
     text_editor: Option<PageTextEditor>,
     summary: bool,
     original_rows: Vec<crate::pdf::graphics::Listing>,
@@ -63,11 +85,65 @@ impl MarkupTool {
         self.drawing_pad = false;
     }
     pub(in crate::ui) fn cache_image(&mut self, pic: &Arc<Picture>) {
-        self.images
-            .entry(Arc::as_ptr(pic) as usize)
-            .or_insert_with(|| {
-                Arc::new(gpui::Image::from_bytes(ImageFormat::Png, pic.png.clone()))
+        if self.images.contains_key(&pic.id) {
+            return;
+        }
+        if let Some(rendered) = decode_picture(pic) {
+            self.images.insert(pic.id, rendered);
+        }
+    }
+
+    pub(in crate::ui) fn clear_images(
+        &mut self,
+        window: Option<&mut Window>,
+        cx: &mut Context<Reader>,
+    ) {
+        self.vector_cache.borrow_mut().clear();
+        if self.images.is_empty() {
+            return;
+        }
+        if let Some(window) = window {
+            for (_, img) in self.images.drain() {
+                cx.drop_image(img, Some(window));
+            }
+        } else {
+            let images = std::mem::take(&mut self.images);
+            cx.defer(move |cx| {
+                for img in images.into_values() {
+                    cx.drop_image(img, None);
+                }
             });
+        }
+    }
+
+    pub(in crate::ui) fn prune_images(
+        &mut self,
+        active_ids: impl Iterator<Item = u64>,
+        cx: &mut Context<Reader>,
+    ) {
+        if self.images.is_empty() {
+            return;
+        }
+        let mut keep: HashSet<u64> = active_ids.collect();
+        if let Some(pic) = self.template.as_ref().and_then(|t| t.picture.as_ref()) {
+            keep.insert(pic.id);
+        }
+        let mut dropped = Vec::new();
+        self.images.retain(|id, img| {
+            if keep.contains(id) {
+                true
+            } else {
+                dropped.push(img.clone());
+                false
+            }
+        });
+        if !dropped.is_empty() {
+            cx.defer(move |cx| {
+                for img in dropped {
+                    cx.drop_image(img, None);
+                }
+            });
+        }
     }
 }
 
@@ -375,29 +451,39 @@ impl Reader {
             count = index + 1;
             let Some(picture) = &g.image else { continue };
             if batch_start < index {
-                sheet = sheet.child(self.vector_layer(page, batch_start..index, false, cx));
+                sheet = sheet.child(self.vector_layer(page, batch_start..index, cx));
             }
             batch_start = count;
-            let Some(img) = self.markup.images.get(&(Arc::as_ptr(picture) as usize)) else {
+            let Some(img) = self.markup.images.get(&picture.id) else {
                 continue;
             };
             let Some([a, b, ..]) = g.paths.first().map(Vec::as_slice) else {
                 continue;
             };
+            let rect_w = (b[0] - a[0]) * slot.width;
+            let rect_h = (b[1] - a[1]) * slot.height;
             sheet = sheet.child(
-                gpui::img(img.clone())
+                div()
                     .absolute()
                     .left(px(a[0] * slot.width))
                     .top(px(a[1] * slot.height))
-                    .w(px((b[0] - a[0]) * slot.width))
-                    .h(px((b[1] - a[1]) * slot.height)),
+                    .w(px(rect_w))
+                    .h(px(rect_h))
+                    .child(super::render_cache::raster_layer(
+                        img.clone(),
+                        size(rect_w, rect_h),
+                    )),
             );
         }
+        if batch_start < count {
+            sheet = sheet.child(self.vector_layer(page, batch_start..count, cx));
+        }
+        let has_preview = self.markup.preview.as_ref().is_some_and(|g| g.page == page);
         let drawing_ink = self.markup.mode == Some(Kind::Ink)
             && self.markup.page == page
             && !self.markup.stroke.is_empty();
-        if batch_start < count || drawing_ink {
-            sheet = sheet.child(self.vector_layer(page, batch_start..count, drawing_ink, cx));
+        if has_preview || drawing_ink {
+            sheet = sheet.child(self.active_markup_layer(page, has_preview, drawing_ink, cx));
         }
         sheet.children(self.page_text_editor(page, c, cx))
     }
@@ -438,20 +524,85 @@ impl Reader {
             })
         });
         let hidden = editing.and_then(|id| self.annotations.text_box(id));
-        existing
-            .chain(self.annotations.graphics_on_page(page).filter(move |g| {
-                !hidden.is_some_and(|edited| std::ptr::eq(*g, edited))
-                    && g.source_index.is_none_or(|index| {
-                        raster.is_some_and(|r| r.hidden_text_boxes.binary_search(&index).is_ok())
-                    })
-            }))
-            .chain(self.markup.preview.as_ref().filter(|g| g.page == page))
+        existing.chain(self.annotations.graphics_on_page(page).filter(move |g| {
+            !hidden.is_some_and(|edited| std::ptr::eq(*g, edited))
+                && g.source_index.is_none_or(|index| {
+                    raster.is_some_and(|r| r.hidden_text_boxes.binary_search(&index).is_ok())
+                })
+        }))
     }
 
     fn vector_layer(
         &self,
         page: usize,
         range: std::ops::Range<usize>,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let reader = cx.entity();
+        canvas(
+            |_, _, _| (),
+            move |b, _, w, cx| {
+                let r = reader.read(cx);
+                let scale = f32::from(b.size.width) / r.sizes[page].0 as f32;
+                let scale_factor = w.scale_factor();
+                let editing = r.markup.text_editor.as_ref().and_then(|e| e.id);
+                let hidden_len = r
+                    .cache
+                    .get(&page)
+                    .map_or(0, |raster| raster.hidden_text_boxes.len());
+                let key: VectorCacheKey = (
+                    page,
+                    range.start,
+                    range.end,
+                    r.annotations.revision(),
+                    editing,
+                    hidden_len,
+                    f32::from(b.size.width).to_bits(),
+                    f32::from(b.size.height).to_bits(),
+                    scale_factor.to_bits(),
+                );
+                let cached = {
+                    let cache = r.markup.vector_cache.borrow();
+                    cache
+                        .iter()
+                        .find(|(k, _)| *k == key)
+                        .map(|(_, m)| m.clone())
+                };
+                let meshes = cached.unwrap_or_else(|| {
+                    let size_w = f32::from(b.size.width);
+                    let size_h = f32::from(b.size.height);
+                    let mut built = Vec::new();
+                    for g in r.sheet_graphics(page).skip(range.start).take(range.len()) {
+                        built.push(tessellate_local(
+                            &g.paths,
+                            size_w,
+                            size_h,
+                            g.color,
+                            g.weight * scale,
+                            g.kind,
+                            scale_factor,
+                        ));
+                    }
+                    let arc = Arc::new(built);
+                    let mut cache = r.markup.vector_cache.borrow_mut();
+                    cache.push((key, arc.clone()));
+                    if cache.len() > 16 {
+                        cache.remove(0);
+                    }
+                    arc
+                });
+                paint_cached_meshes(&meshes, b.origin, w);
+            },
+        )
+        .absolute()
+        .inset_0()
+        .size_full()
+    }
+
+    fn active_markup_layer(
+        &self,
+        page: usize,
+        has_preview: bool,
         drawing_ink: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -461,8 +612,26 @@ impl Reader {
             move |b, _, w, cx| {
                 let r = reader.read(cx);
                 let scale = f32::from(b.size.width) / r.sizes[page].0 as f32;
-                for g in r.sheet_graphics(page).skip(range.start).take(range.len()) {
-                    paint_paths(&g.paths, b, g.color, g.weight * scale, g.kind, w);
+                if has_preview && let Some(g) = r.markup.preview.as_ref().filter(|g| g.page == page)
+                {
+                    if let Some(picture) = &g.image
+                        && let Some(img) = r.markup.images.get(&picture.id)
+                        && let Some([a, b_pt, ..]) = g.paths.first().map(Vec::as_slice)
+                    {
+                        let target = Bounds::new(
+                            point(
+                                b.origin.x + b.size.width * a[0],
+                                b.origin.y + b.size.height * a[1],
+                            ),
+                            size(
+                                b.size.width * (b_pt[0] - a[0]),
+                                b.size.height * (b_pt[1] - a[1]),
+                            ),
+                        );
+                        let _ = w.paint_image(target, Default::default(), img.clone(), 0, false);
+                    } else {
+                        paint_paths(&g.paths, b, g.color, g.weight * scale, g.kind, w);
+                    }
                 }
                 if drawing_ink {
                     paint_paths(
@@ -479,6 +648,145 @@ impl Reader {
         .absolute()
         .inset_0()
         .size_full()
+    }
+}
+
+fn decode_picture(pic: &Picture) -> Option<Arc<RenderImage>> {
+    let mut img = image::load_from_memory_with_format(&pic.png, image::ImageFormat::Png)
+        .ok()?
+        .into_rgba8();
+    for px in img.as_chunks_mut::<4>().0 {
+        px.swap(0, 2);
+    }
+    let (w, h) = img.dimensions();
+    super::render_cache::Raster::make_image(w, h, img.into_raw()).ok()
+}
+
+fn tessellate_local(
+    strokes: &[Vec<Vertex>],
+    size_w: f32,
+    size_h: f32,
+    color: [u8; 3],
+    weight: f32,
+    kind: Kind,
+    scale_factor: f32,
+) -> CachedMesh {
+    use crate::pdf::graphics::freehand::{self, Segment};
+    use lyon_tessellation::{
+        BuffersBuilder, FillOptions, FillTessellator, FillVertex, LineCap, LineJoin, StrokeOptions,
+        StrokeTessellator, StrokeVertex, VertexBuffers, math::point as lyon_point, path::Path,
+    };
+
+    let tolerance = 0.25 / scale_factor;
+    let project = |v: &Vertex| [size_w * v[0], size_h * v[1]];
+    let mut buffers = Vec::new();
+    let flush =
+        |builder: lyon_tessellation::path::path::Builder,
+         buffers: &mut Vec<VertexBuffers<lyon_tessellation::math::Point, u16>>| {
+            let built = builder.build();
+            let mut buf: VertexBuffers<lyon_tessellation::math::Point, u16> = VertexBuffers::new();
+            let ok = if kind == Kind::Text {
+                FillTessellator::new()
+                    .tessellate_path(
+                        &built,
+                        &FillOptions::default().with_tolerance(tolerance),
+                        &mut BuffersBuilder::new(&mut buf, |v: FillVertex| v.position()),
+                    )
+                    .is_ok()
+            } else {
+                StrokeTessellator::new()
+                    .tessellate_path(
+                        &built,
+                        &StrokeOptions::default()
+                            .with_line_width(weight.max(0.5))
+                            .with_line_cap(LineCap::Round)
+                            .with_line_join(LineJoin::Round)
+                            .with_tolerance(tolerance),
+                        &mut BuffersBuilder::new(&mut buf, |v: StrokeVertex| v.position()),
+                    )
+                    .is_ok()
+            };
+            if ok && !buf.indices.is_empty() {
+                buffers.push(buf);
+            }
+        };
+    let mut builder = Path::builder();
+    let mut segments_in_batch = 0;
+    for stroke in strokes {
+        let [start, rest @ ..] = stroke.as_slice() else {
+            continue;
+        };
+        if rest.is_empty() {
+            continue;
+        }
+        let first = project(start);
+        builder.begin(lyon_point(first[0], first[1]));
+        let vertices = rest.iter().map(project);
+        if matches!(kind, Kind::Ink | Kind::Signature) {
+            freehand::segments(first, vertices, weight, |segment| {
+                let end = match segment {
+                    Segment::Line(end) => {
+                        builder.line_to(lyon_point(end[0], end[1]));
+                        end
+                    }
+                    Segment::Cubic(a, b, end) => {
+                        builder.cubic_bezier_to(
+                            lyon_point(a[0], a[1]),
+                            lyon_point(b[0], b[1]),
+                            lyon_point(end[0], end[1]),
+                        );
+                        end
+                    }
+                };
+                segments_in_batch += 1;
+                if segments_in_batch == 512 {
+                    builder.end(false);
+                    flush(
+                        std::mem::replace(&mut builder, Path::builder()),
+                        &mut buffers,
+                    );
+                    builder.begin(lyon_point(end[0], end[1]));
+                    segments_in_batch = 0;
+                }
+            });
+            builder.end(false);
+        } else {
+            for v in vertices {
+                builder.line_to(lyon_point(v[0], v[1]));
+            }
+            let close = matches!(kind, Kind::Text | Kind::Rectangle | Kind::Ellipse);
+            builder.end(close);
+        }
+    }
+    flush(builder, &mut buffers);
+    let [r, g, blue] = color;
+    CachedMesh {
+        buffers,
+        color: rgba(u32::from_be_bytes([r, g, blue, 255])),
+    }
+}
+
+fn paint_cached_meshes(meshes: &[CachedMesh], origin: Point<Pixels>, w: &mut Window) {
+    let shift = |p: lyon_tessellation::math::Point| point(origin.x + px(p.x), origin.y + px(p.y));
+    let st = (point(0., 1.), point(0., 1.), point(0., 1.));
+    for mesh in meshes {
+        for buf in &mesh.buffers {
+            if buf.vertices.is_empty() || buf.indices.len() < 3 {
+                continue;
+            }
+            let mut path = gpui::Path::new(shift(buf.vertices[0]));
+            for &[i0, i1, i2] in buf.indices.as_chunks::<3>().0 {
+                path.push_triangle(
+                    (
+                        shift(buf.vertices[i0 as usize]),
+                        shift(buf.vertices[i1 as usize]),
+                        shift(buf.vertices[i2 as usize]),
+                    ),
+                    st,
+                );
+            }
+            w.paint_path(path, mesh.color);
+        }
     }
 }
 fn paint_paths(

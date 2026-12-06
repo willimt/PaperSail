@@ -127,6 +127,7 @@ impl TemplateManager {
         let Ok(entries) = fs::read_dir(&self.user_dir) else {
             return Vec::new();
         };
+        let mut seen_ids: HashSet<String> = BUILTINS.iter().map(|b| b.id.to_string()).collect();
         let mut list = Vec::new();
         for entry in entries.flatten() {
             let Ok(ft) = entry.file_type() else {
@@ -145,6 +146,15 @@ impl TemplateManager {
                 .and_then(|s| serde_json::from_str(&s).ok())
                 .unwrap_or_default();
 
+            let candidate_id = if manifest.id.trim().is_empty() {
+                dir_name.clone()
+            } else {
+                manifest.id.trim().to_string()
+            };
+            if !seen_ids.insert(candidate_id.clone()) {
+                continue;
+            }
+
             let candidate_entry = sanitize_entry_rel_path(&manifest.entry)
                 .unwrap_or_else(|| "template.typ".to_string());
             let resolved_entry = if dir_path.join(&candidate_entry).is_file() {
@@ -160,11 +170,7 @@ impl TemplateManager {
             };
 
             list.push(TemplateConfig {
-                id: if manifest.id.is_empty() {
-                    dir_name.clone()
-                } else {
-                    manifest.id
-                },
+                id: candidate_id,
                 name: if manifest.name.is_empty() {
                     dir_name
                 } else {
@@ -211,7 +217,12 @@ impl TemplateManager {
         fs::read_to_string(dir.join(&tpl.entry)).map_err(|e| e.to_string())
     }
 
-    pub fn copy_template_assets(&self, id: &str, dest_root: &Path) -> Result<Vec<PathBuf>, String> {
+    pub fn copy_template_assets_with_overwrite(
+        &self,
+        id: &str,
+        dest_root: &Path,
+        overwrite: bool,
+    ) -> Result<Vec<PathBuf>, String> {
         let tpl = self.get_template(id)?;
         let Some(src_dir) = tpl.dir_path else {
             return Ok(Vec::new());
@@ -219,7 +230,7 @@ impl TemplateManager {
         let mut font_dirs = Vec::new();
         if src_dir.is_dir() {
             font_dirs.push(src_dir.clone());
-            copy_dir_filtered(&src_dir, dest_root, &tpl.entry)?;
+            copy_dir_filtered(&src_dir, &src_dir, dest_root, &tpl.entry, overwrite)?;
         }
         Ok(font_dirs)
     }
@@ -334,6 +345,14 @@ impl TemplateManager {
                 .ok()
                 .and_then(|s| serde_json::from_str(&s).ok())
                 .unwrap_or_default();
+            if !manifest.id.trim().is_empty() && BUILTINS.iter().any(|b| b.id == manifest.id.trim())
+            {
+                return Err(crate::tr_format!(
+                    "模板 ID 与内置模板冲突: {}",
+                    "Template ID collides with built-in template: {}",
+                    manifest.id.trim()
+                ));
+            }
 
             let entry_file = if let Some(safe_entry) = sanitize_entry_rel_path(&manifest.entry)
                 && content_root.join(&safe_entry).is_file()
@@ -456,7 +475,9 @@ impl TemplateManager {
 
     pub fn export_template_zip(&self, id: &str, dest_zip: &Path) -> Result<(), String> {
         let tpl = self.get_template(id)?;
-        if let Some(parent) = dest_zip.parent() {
+        if let Some(parent) = dest_zip.parent()
+            && !parent.as_os_str().is_empty()
+        {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         let file = fs::File::create(dest_zip).map_err(|e| e.to_string())?;
@@ -515,16 +536,62 @@ pub fn apply_template(
             .replace("$body$", body_typst);
     }
 
+    let compat_callout = if body_typst.contains("#callout(")
+        && !template_source.contains("#let callout")
+    {
+        "#let callout(kind: \"note\", title: none, body) = block(width: 100%, breakable: true, stroke: (left: 2.5pt + luma(120)), inset: (x: 10pt, y: 8pt), fill: luma(246))[#if title != none [*#title*\\ ]#body]\n\n"
+    } else {
+        ""
+    };
+
     if let Some(fn_name) = detect_template_entry_fn(template_source) {
         if has_show_directive(template_source, fn_name) {
-            return format!("{template_source}\n\n{body_typst}\n");
+            return format!("{template_source}\n\n{compat_callout}{body_typst}\n");
         }
-        return format!(
-            "{template_source}\n\n#show: {fn_name}.with(\n  title: [{safe_title}],\n)\n\n{body_typst}\n"
-        );
+        if entry_fn_accepts_title(template_source, fn_name) {
+            return format!(
+                "{template_source}\n\n#show: {fn_name}.with(\n  title: [{safe_title}],\n)\n\n{compat_callout}{body_typst}\n"
+            );
+        }
+        return format!("{template_source}\n\n#show: {fn_name}\n\n{compat_callout}{body_typst}\n");
     }
 
-    format!("{template_source}\n\n{body_typst}\n")
+    format!("{template_source}\n\n{compat_callout}{body_typst}\n")
+}
+
+fn entry_fn_accepts_title(source: &str, fn_name: &str) -> bool {
+    let pat = format!("#let {fn_name}");
+    for line in source.lines() {
+        let trimmed = line.trim_start();
+        let Some(after) = trimmed.strip_prefix(&pat) else {
+            continue;
+        };
+        let Some(open) = after.find('(') else {
+            continue;
+        };
+        let params_start = &after[open + 1..];
+        let mut depth = 1usize;
+        let mut end_idx = None;
+        for (i, ch) in params_start.char_indices() {
+            match ch {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end_idx = Some(i);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let params = end_idx.map_or(params_start, |idx| &params_start[..idx]);
+        return params
+            .split(',')
+            .map(|p| p.split(':').next().unwrap_or("").trim())
+            .any(|name| name == "title");
+    }
+    false
 }
 
 fn detect_template_entry_fn(source: &str) -> Option<&'static str> {
@@ -615,7 +682,11 @@ fn write_manifest(dir: &Path, manifest: &RawManifest) -> Result<(), String> {
 }
 
 fn is_reserved_windows_name(name: &str) -> bool {
-    let stem = name.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let cleaned = name.trim_end_matches([' ', '.']);
+    if cleaned.is_empty() || cleaned.len() != name.len() {
+        return true;
+    }
+    let stem = cleaned.split('.').next().unwrap_or("").to_ascii_uppercase();
     matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
         || ((stem.starts_with("COM") || stem.starts_with("LPT"))
             && stem.len() == 4
@@ -676,20 +747,34 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn copy_dir_filtered(src: &Path, dst: &Path, skip_entry: &str) -> Result<(), String> {
+fn copy_dir_filtered(
+    root: &Path,
+    src: &Path,
+    dst: &Path,
+    skip_entry: &str,
+    overwrite: bool,
+) -> Result<(), String> {
     fs::create_dir_all(dst).map_err(|e| e.to_string())?;
     for entry in fs::read_dir(src).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name == "template.json" || name == skip_entry {
+        let path = entry.path();
+        let rel = path
+            .strip_prefix(root)
+            .map_err(|e| e.to_string())?
+            .to_string_lossy()
+            .replace('\\', "/");
+        if rel == "template.json" || rel == skip_entry {
             continue;
         }
         let ty = entry.file_type().map_err(|e| e.to_string())?;
         let target = dst.join(entry.file_name());
         if ty.is_dir() {
-            copy_dir_recursive(&entry.path(), &target)?;
+            copy_dir_filtered(root, &path, &target, skip_entry, overwrite)?;
         } else if ty.is_file() {
-            fs::copy(entry.path(), &target).map_err(|e| e.to_string())?;
+            if !overwrite && target.exists() {
+                continue;
+            }
+            fs::copy(&path, &target).map_err(|e| e.to_string())?;
         }
     }
     Ok(())
@@ -839,5 +924,40 @@ mod tests {
         let tpl = mgr.import_zip_bundle(&zip_path).unwrap();
         assert_eq!(tpl.entry, "template.typ");
         mgr.delete_template(&tpl.id).unwrap();
+
+        let collide_zip = tmp.path().join("collide.zip");
+        {
+            let file = fs::File::create(&collide_zip).unwrap();
+            let mut w = zip::ZipWriter::new(file);
+            let opts = SimpleFileOptions::default();
+            w.start_file("template.json", opts).unwrap();
+            w.write_all(br#"{"id":"formal-spec","name":"Hijack"}"#)
+                .unwrap();
+            w.start_file("template.typ", opts).unwrap();
+            w.write_all(b"= Hijack\n$body$").unwrap();
+            w.finish().unwrap();
+        }
+        assert!(mgr.import_zip_bundle(&collide_zip).is_err());
+
+        let reserved_zip = tmp.path().join("reserved.zip");
+        {
+            let file = fs::File::create(&reserved_zip).unwrap();
+            let mut w = zip::ZipWriter::new(file);
+            let opts = SimpleFileOptions::default();
+            w.start_file("trail ./bad.typ", opts).unwrap();
+            w.write_all(b"= Bad").unwrap();
+            w.finish().unwrap();
+        }
+        assert!(mgr.import_zip_bundle(&reserved_zip).is_err());
+
+        let meta = DocumentMetadata::default();
+        let compat_no_title = apply_template(
+            "#let project(body) = { body }",
+            &meta,
+            "#callout(kind: \"note\")[Hi]",
+        );
+        assert!(compat_no_title.contains("#show: project\n"));
+        assert!(!compat_no_title.contains("project.with("));
+        assert!(compat_no_title.contains("#let callout("));
     }
 }

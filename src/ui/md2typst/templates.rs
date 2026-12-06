@@ -24,10 +24,15 @@ pub(super) fn render(win: &MarkdownWindow, c: ThemeColors, cx: &Context<Markdown
                             if let Ok(Ok(Some(paths))) = prompt.await
                                 && let Some(path) = paths.into_iter().next()
                             {
+                                let imported = cx
+                                    .background_executor()
+                                    .spawn(async move {
+                                        TemplateManager::load_default()
+                                            .and_then(|m| m.import_typ_file(&path))
+                                    })
+                                    .await;
                                 let _ = this.update(cx, |win, cx| {
-                                    match TemplateManager::load_default()
-                                        .and_then(|m| m.import_typ_file(&path))
-                                    {
+                                    match imported {
                                         Ok(tpl) => {
                                             win.refresh_templates();
                                             win.select_template(tpl.id, cx);
@@ -56,10 +61,15 @@ pub(super) fn render(win: &MarkdownWindow, c: ThemeColors, cx: &Context<Markdown
                             if let Ok(Ok(Some(paths))) = prompt.await
                                 && let Some(path) = paths.into_iter().next()
                             {
+                                let imported = cx
+                                    .background_executor()
+                                    .spawn(async move {
+                                        TemplateManager::load_default()
+                                            .and_then(|m| m.import_zip_bundle(&path))
+                                    })
+                                    .await;
                                 let _ = this.update(cx, |win, cx| {
-                                    match TemplateManager::load_default()
-                                        .and_then(|m| m.import_zip_bundle(&path))
-                                    {
+                                    match imported {
                                         Ok(tpl) => {
                                             win.refresh_templates();
                                             win.select_template(tpl.id, cx);
@@ -77,12 +87,24 @@ pub(super) fn render(win: &MarkdownWindow, c: ThemeColors, cx: &Context<Markdown
             )
             .child(
                 ui_button("tpl-open-dir", tr("打开模板目录"), false, c).on_click(cx.listener(
-                    |w, _, _, cx| match TemplateManager::load_default() {
-                        Ok(mgr) => open_with_system_path(mgr.user_dir(), cx),
-                        Err(e) => {
-                            w.status_message = e;
-                            cx.notify();
-                        }
+                    |_, _, _, cx| {
+                        cx.spawn(async move |this, cx| {
+                            let dir = cx
+                                .background_executor()
+                                .spawn(async move {
+                                    TemplateManager::load_default()
+                                        .map(|m| m.user_dir().to_path_buf())
+                                })
+                                .await;
+                            let _ = this.update(cx, |win, cx| match dir {
+                                Ok(dir) => open_with_system_path(&dir, cx),
+                                Err(e) => {
+                                    win.status_message = e;
+                                    cx.notify();
+                                }
+                            });
+                        })
+                        .detach();
                     },
                 )),
             ),
@@ -136,18 +158,29 @@ pub(super) fn render(win: &MarkdownWindow, c: ThemeColors, cx: &Context<Markdown
             )
             .child(
                 ui_button(("tpl-dup", idx), tr("复制"), false, c).on_click(cx.listener(
-                    move |w, _, _, cx| {
-                        match TemplateManager::load_default()
-                            .and_then(|m| m.duplicate_template(&id_dup))
-                        {
-                            Ok(copy) => {
-                                w.refresh_templates();
-                                w.select_template(copy.id, cx);
-                                w.status_message = tr("已复制为自定义模板。").into();
-                            }
-                            Err(e) => w.status_message = e,
-                        }
-                        cx.notify();
+                    move |_, _, _, cx| {
+                        let id = id_dup.clone();
+                        cx.spawn(async move |this, cx| {
+                            let duplicated = cx
+                                .background_executor()
+                                .spawn(async move {
+                                    TemplateManager::load_default()
+                                        .and_then(|m| m.duplicate_template(&id))
+                                })
+                                .await;
+                            let _ = this.update(cx, |win, cx| {
+                                match duplicated {
+                                    Ok(copy) => {
+                                        win.refresh_templates();
+                                        win.select_template(copy.id, cx);
+                                        win.status_message = tr("已复制为自定义模板。").into();
+                                    }
+                                    Err(e) => win.status_message = e,
+                                }
+                                cx.notify();
+                            });
+                        })
+                        .detach();
                     },
                 )),
             )
@@ -161,10 +194,15 @@ pub(super) fn render(win: &MarkdownWindow, c: ThemeColors, cx: &Context<Markdown
                         let picker = cx.prompt_for_new_path(&base_dir, Some(&suggested));
                         cx.spawn(async move |this, cx| {
                             if let Ok(Ok(Some(dest))) = picker.await {
+                                let exported = cx
+                                    .background_executor()
+                                    .spawn(async move {
+                                        TemplateManager::load_default()
+                                            .and_then(|m| m.export_template_zip(&id_save, &dest))
+                                    })
+                                    .await;
                                 let _ = this.update(cx, |win, cx| {
-                                    match TemplateManager::load_default()
-                                        .and_then(|m| m.export_template_zip(&id_save, &dest))
-                                    {
+                                    match exported {
                                         Ok(()) => {
                                             win.status_message = tr("已将模板导出为压缩包。").into()
                                         }
@@ -190,15 +228,27 @@ pub(super) fn render(win: &MarkdownWindow, c: ThemeColors, cx: &Context<Markdown
         }
         if !tpl.builtin {
             actions = actions.child(ui_button(("tpl-del", idx), tr("删除"), false, c).on_click(
-                cx.listener(move |w, _, _, cx| {
-                    match TemplateManager::load_default().and_then(|m| m.delete_template(&id_del)) {
-                        Ok(()) => {
-                            w.refresh_templates();
-                            w.status_message = tr("已删除自定义模板。").into();
-                        }
-                        Err(e) => w.status_message = e,
-                    }
-                    cx.notify();
+                cx.listener(move |_, _, _, cx| {
+                    let id = id_del.clone();
+                    cx.spawn(async move |this, cx| {
+                        let deleted = cx
+                            .background_executor()
+                            .spawn(async move {
+                                TemplateManager::load_default().and_then(|m| m.delete_template(&id))
+                            })
+                            .await;
+                        let _ = this.update(cx, |win, cx| {
+                            match deleted {
+                                Ok(()) => {
+                                    win.refresh_templates();
+                                    win.status_message = tr("已删除自定义模板。").into();
+                                }
+                                Err(e) => win.status_message = e,
+                            }
+                            cx.notify();
+                        });
+                    })
+                    .detach();
                 }),
             ));
         }

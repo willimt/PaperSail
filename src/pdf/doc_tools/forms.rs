@@ -82,6 +82,7 @@ struct FormPage<'a> {
     api: &'a Api,
     raw: Raw,
     page: Raw,
+    callbacks: *mut FormInfo,
 }
 pub(in crate::pdf) struct FormEnv {
     raw: Raw,
@@ -99,6 +100,9 @@ impl Drop for FormPage<'_> {
     fn drop(&mut self) {
         unsafe {
             (self.api.FORM_OnBeforeClosePage)(self.page, self.raw);
+            let info = &mut *self.callbacks;
+            info.page = ptr::null_mut();
+            info.index = -1;
         }
     }
 }
@@ -136,6 +140,7 @@ impl<'a> FormPage<'a> {
             api,
             raw: env.raw,
             page,
+            callbacks: env.callbacks.get(),
         })
     }
 }
@@ -148,7 +153,7 @@ pub(in crate::pdf) fn draw(
     flags: i32,
 ) {
     let api = &doc.runtime.api;
-    if unsafe { (api.FPDF_GetFormType)(doc.handle.raw) } != 1 {
+    if !matches!(unsafe { (api.FPDF_GetFormType)(doc.handle.raw) }, 1 | 3) {
         return;
     }
     let Some(env) = FormPage::open(doc, page, index as i32) else {
@@ -182,6 +187,14 @@ fn read_string(f: impl Fn(*mut u16, u32) -> u32) -> String {
     }
     String::from_utf16_lossy(&buf)
 }
+fn is_field_readonly(kind: i32, flags: i32) -> bool {
+    // Bit 1 is ReadOnly for all fields. Bit 14 is Password on text fields (kind 6),
+    // and bit 22 is MultiSelect on choice fields (kinds 4/5) but DoNotSpellCheck on text fields.
+    flags & 1 != 0
+        || (kind == 6 && flags & (1 << 13) != 0)
+        || (matches!(kind, 4 | 5) && flags & (1 << 21) != 0)
+}
+
 fn get_field(env: &FormPage<'_>, ann: Raw) -> Option<Field> {
     let api = env.api;
     let kind = unsafe { (api.FPDFAnnot_GetFormFieldType)(env.raw, ann) };
@@ -190,7 +203,7 @@ fn get_field(env: &FormPage<'_>, ann: Raw) -> Option<Field> {
     }
     let flags = unsafe { (api.FPDFAnnot_GetFormFieldFlags)(env.raw, ann) };
     let name = read_string(|p, n| unsafe { (api.FPDFAnnot_GetFormFieldName)(env.raw, ann, p, n) });
-    let readonly = flags & 1 != 0 || flags & (1 << 13) != 0 || flags & (1 << 21) != 0;
+    let readonly = is_field_readonly(kind, flags);
     let choices: Vec<String> = if matches!(kind, 4 | 5) {
         (0..unsafe { (api.FPDFAnnot_GetOptionCount)(env.raw, ann) }.clamp(0, 8192))
             .map(|i| {
@@ -210,7 +223,7 @@ fn get_field(env: &FormPage<'_>, ann: Raw) -> Option<Field> {
                 "".into()
             }
         }
-        _ if flags & (1 << 13) != 0 => "••••".into(),
+        _ if kind == 6 && flags & (1 << 13) != 0 => "••••".into(),
         _ => read_string(|p, n| unsafe { (api.FPDFAnnot_GetFormFieldValue)(env.raw, ann, p, n) }),
     };
     Some(Field {
@@ -226,7 +239,7 @@ fn get_field(env: &FormPage<'_>, ann: Raw) -> Option<Field> {
 pub(super) fn fields(doc: &PdfDocument, index: usize) -> Result<Vec<(i32, Field)>, String> {
     let pg = doc.page(index)?;
     let api = &doc.runtime.api;
-    if unsafe { (api.FPDF_GetFormType)(doc.handle.raw) } != 1 {
+    if !matches!(unsafe { (api.FPDF_GetFormType)(doc.handle.raw) }, 1 | 3) {
         return Ok(vec![]);
     }
     let env = FormPage::open(doc, pg.raw, index as i32).ok_or(tr("表单不可用"))?;
@@ -368,5 +381,20 @@ pub(super) fn check_duplicate_choice_labels(engine: &PdfEngine) {
     for (_, field) in fields(&filled, 0).unwrap() {
         assert_eq!(field.selected_choice, Some(1), "{}", field.name);
         assert_eq!(field.value, "B", "{}", field.name);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_field_readonly;
+
+    #[test]
+    fn text_do_not_spellcheck_is_editable_while_choice_multiselect_is_readonly() {
+        assert!(!is_field_readonly(6, 1 << 21));
+        assert!(is_field_readonly(6, 1));
+        assert!(is_field_readonly(6, 1 << 13));
+        assert!(is_field_readonly(4, 1 << 21));
+        assert!(is_field_readonly(5, 1 << 21));
+        assert!(!is_field_readonly(4, 1 << 13));
     }
 }

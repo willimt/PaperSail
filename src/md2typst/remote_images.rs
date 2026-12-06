@@ -9,6 +9,102 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 const MAX_REMOTE_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
 const MAX_DOWNLOAD_WORKERS: usize = 4;
+const MAX_DISK_CACHE_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_DISK_CACHE_FILES: usize = 256;
+
+fn sha256_hex_full(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut hex = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{b:02x}");
+    }
+    hex
+}
+
+fn default_image_cache_dir() -> Option<std::path::PathBuf> {
+    crate::preferences::data_dir()
+        .ok()
+        .map(|d| d.join("cache").join("md2typst-images"))
+}
+
+fn read_cached_image(cache_dir: &Path, url: &str) -> Option<(Vec<u8>, &'static str)> {
+    let key = sha256_hex_full(url.as_bytes());
+    for ext in ["png", "jpg", "gif", "webp", "svg"] {
+        let p = cache_dir.join(format!("{key}.{ext}"));
+        if p.is_file()
+            && let Ok(bytes) = fs::read(&p)
+            && let Some(sniffed) = sniff_image_ext(&bytes)
+        {
+            return Some((bytes, sniffed));
+        }
+    }
+    None
+}
+
+fn write_cached_image(cache_dir: &Path, url: &str, ext: &str, bytes: &[u8]) {
+    if bytes.is_empty() || bytes.len() as u64 > MAX_REMOTE_IMAGE_BYTES {
+        return;
+    }
+    if fs::create_dir_all(cache_dir).is_err() {
+        return;
+    }
+    let key = sha256_hex_full(url.as_bytes());
+    let final_path = cache_dir.join(format!("{key}.{ext}"));
+    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let tmp_path = cache_dir.join(format!(
+        ".tmp-{}-{}.part",
+        std::process::id(),
+        TMP_SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    if fs::write(&tmp_path, bytes).is_ok() {
+        if final_path.exists() {
+            let _ = fs::remove_file(&final_path);
+        }
+        let _ = fs::rename(&tmp_path, &final_path);
+    } else {
+        let _ = fs::remove_file(&tmp_path);
+    }
+    prune_disk_cache(cache_dir);
+}
+
+fn prune_disk_cache(cache_dir: &Path) {
+    let Ok(rd) = fs::read_dir(cache_dir) else {
+        return;
+    };
+    let mut entries = Vec::new();
+    let mut total_bytes = 0u64;
+    for entry in rd.flatten() {
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        let len = meta.len();
+        total_bytes = total_bytes.saturating_add(len);
+        let modified = meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+        entries.push((modified, len, entry.path()));
+    }
+    if entries.len() <= MAX_DISK_CACHE_FILES && total_bytes <= MAX_DISK_CACHE_BYTES {
+        return;
+    }
+    entries.sort_by_key(|(modified, _, _)| *modified);
+    let mut remaining_count = entries.len();
+    for (_, len, path) in entries {
+        if remaining_count <= MAX_DISK_CACHE_FILES && total_bytes <= MAX_DISK_CACHE_BYTES {
+            break;
+        }
+        if fs::remove_file(path).is_ok() {
+            remaining_count = remaining_count.saturating_sub(1);
+            total_bytes = total_bytes.saturating_sub(len);
+        }
+    }
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct RemoteImagesOutput {
@@ -85,6 +181,17 @@ pub fn fetch_remote_images(
     assets_abs_dir: &Path,
     cancel: &AtomicBool,
 ) -> RemoteImagesOutput {
+    let cache_dir = default_image_cache_dir();
+    fetch_remote_images_inner(refs, assets_abs_dir, cancel, false, cache_dir.as_deref())
+}
+
+fn fetch_remote_images_inner(
+    refs: &[RemoteImageRef],
+    assets_abs_dir: &Path,
+    cancel: &AtomicBool,
+    allow_private_for_test: bool,
+    cache_dir: Option<&Path>,
+) -> RemoteImagesOutput {
     let mut seen = HashSet::new();
     let mut unique_urls = Vec::new();
     for r in refs {
@@ -123,9 +230,28 @@ pub fn fetch_remote_images(
                     let Some(url) = unique_urls.get(idx) else {
                         break;
                     };
-                    match fetch_bytes(url, cancel) {
+                    if !allow_private_for_test
+                        && let Some(dir) = cache_dir
+                        && let Some((cached_bytes, ext)) = read_cached_image(dir, url)
+                    {
+                        let file_name = deterministic_remote_name(url, ext);
+                        let dest = assets_abs_dir.join(&file_name);
+                        if fs::write(&dest, &cached_bytes).is_ok() {
+                            downloaded
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .insert(url.clone(), file_name);
+                            continue;
+                        }
+                    }
+                    match fetch_bytes(url, cancel, allow_private_for_test) {
                         Ok(bytes) => match sniff_image_ext(&bytes) {
                             Some(ext) => {
+                                if !allow_private_for_test
+                                    && let Some(dir) = cache_dir
+                                {
+                                    write_cached_image(dir, url, ext, &bytes);
+                                }
                                 let file_name = deterministic_remote_name(url, ext);
                                 let dest = assets_abs_dir.join(&file_name);
                                 match fs::write(&dest, &bytes) {
@@ -184,7 +310,11 @@ pub fn fetch_remote_images(
     }
 }
 
-fn fetch_bytes(raw_url: &str, cancel: &AtomicBool) -> Result<Vec<u8>, String> {
+fn fetch_bytes(
+    raw_url: &str,
+    cancel: &AtomicBool,
+    allow_private_for_test: bool,
+) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     let opts = HttpRequestOptions {
         user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
@@ -193,7 +323,8 @@ fn fetch_bytes(raw_url: &str, cancel: &AtomicBool) -> Result<Vec<u8>, String> {
         ),
         max_bytes: MAX_REMOTE_IMAGE_BYTES,
         timeouts_ms: (8000, 10000, 10000, 20000),
-        bypass_proxy_for_loopback: true,
+        bypass_proxy_for_loopback: allow_private_for_test,
+        disallow_private_targets: !allow_private_for_test,
     };
     download_to_writer(raw_url, &opts, cancel, &|_, _| {}, &mut bytes)?;
     Ok(bytes)
@@ -294,7 +425,7 @@ mod tests {
 
         let tmp = tempfile::tempdir().unwrap();
         let cancel = AtomicBool::new(false);
-        let out1 = fetch_remote_images(&refs, tmp.path(), &cancel);
+        let out1 = fetch_remote_images_inner(&refs, tmp.path(), &cancel, true, None);
         let saved1 = out1
             .downloaded
             .get(&ok_url)
@@ -306,11 +437,39 @@ mod tests {
         assert_eq!(out1.warnings.len(), 1);
 
         // Second conversion into the same directory reuses the exact filename without creating -1 copies.
-        let out2 = fetch_remote_images(&refs[..1], tmp.path(), &cancel);
+        let out2 = fetch_remote_images_inner(&refs[..1], tmp.path(), &cancel, true, None);
         let _ = server.join();
         let saved2 = out2.downloaded.get(&ok_url).expect("should save PNG again");
         assert_eq!(&saved1, saved2);
         let count = fs::read_dir(tmp.path()).unwrap().count();
         assert_eq!(count, 1, "expected 1 deterministic file in cache dir");
+    }
+
+    #[test]
+    fn ssrf_blocks_loopback_private_and_link_local_urls() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cancel = AtomicBool::new(false);
+        let refs: Vec<RemoteImageRef> = [
+            "http://127.0.0.1:8080/a.png",
+            "http://localhost/a.png",
+            "http://169.254.169.254/latest/meta-data",
+            "http://10.0.0.5/secret.png",
+            "http://192.168.1.2/router.png",
+            "http://[::ffff:127.0.0.1]/v6.png",
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, url)| RemoteImageRef {
+            id: format!("rimg-{i}"),
+            url: url.into(),
+            alt: "bad".into(),
+            is_block: true,
+            width_px: None,
+            link_url: None,
+        })
+        .collect();
+        let out = fetch_remote_images_inner(&refs, tmp.path(), &cancel, false, None);
+        assert!(out.downloaded.is_empty());
+        assert_eq!(out.warnings.len(), refs.len());
     }
 }

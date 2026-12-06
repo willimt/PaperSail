@@ -1,4 +1,7 @@
 ﻿; Compile with scripts/build-installer.ps1 from a built Windows distribution.
+#ifndef NumericVersion
+  #define NumericVersion AppVersion
+#endif
 [Setup]
 AppId={{1B3F31BE-3689-41AC-9BD4-59590382803A}
 AppName={cm:ProductName}
@@ -24,7 +27,7 @@ CreateUninstallRegKey=CanRegisterUninstall
 Compression=lzma2
 SolidCompression=yes
 OutputBaseFilename=PaperSail-windows-x64-setup
-VersionInfoVersion={#AppVersion}.0
+VersionInfoVersion={#NumericVersion}.0
 VersionInfoCompany=willimt
 VersionInfoProductName=PaperSail
 VersionInfoDescription=PaperSail Setup
@@ -277,6 +280,11 @@ var
   HasRipple, HasFerry, WasRegistered, RegisterNew, Owned: Boolean;
 begin
   if Step <> ssPostInstall then Exit;
+  { Clear stale side-by-side self-update folders so reinstall/upgrade/downgrade
+    never keeps launching an older active binary from *Versions. }
+  DelTree(ExpandConstant('{app}\PaperSailVersions'), True, True, True);
+  DelTree(ExpandConstant('{app}\FolioFerryVersions'), True, True, True);
+  DelTree(ExpandConstant('{app}\PaperRippleVersions'), True, True, True);
   HasRipple := InstalledHere('PaperRipple');
   HasFerry := InstalledHere('FolioFerry');
   if not (HasRipple or HasFerry) then Exit;

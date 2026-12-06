@@ -377,6 +377,63 @@ impl Session {
         })
     }
 
+    pub fn apply_updates(
+        &mut self,
+        positions: &[(PathBuf, ReadingPosition)],
+        tabs: Option<&TabSession>,
+    ) -> Result<(), String> {
+        if positions.is_empty() && tabs.is_none() {
+            return Ok(());
+        }
+        let abs_positions: Vec<(PathBuf, ReadingPosition)> = positions
+            .iter()
+            .filter_map(|(path, pos)| absolute(path).ok().map(|p| (p, pos.normalized())))
+            .collect();
+        let abs_tabs = match tabs {
+            Some(t) => Some(TabSession {
+                paths: t
+                    .paths
+                    .iter()
+                    .map(|path| absolute(path))
+                    .collect::<Result<_, _>>()?,
+                active: t.active,
+            }),
+            None => None,
+        };
+        self.edit(|session| {
+            let mut changed = false;
+            for (path, position) in &abs_positions {
+                if let Some(file) = session
+                    .recent
+                    .iter_mut()
+                    .chain(&mut session.open_outside_recent)
+                    .find(|e| same_path(&e.path, path))
+                {
+                    let pos = Some(*position);
+                    if file.position != pos {
+                        file.position = pos;
+                        changed = true;
+                    }
+                }
+            }
+            if let Some(next_tabs) = abs_tabs {
+                let previous_count = session.open_outside_recent.len();
+                session
+                    .open_outside_recent
+                    .retain(|entry| next_tabs.contains(&entry.path));
+                if previous_count != session.open_outside_recent.len() {
+                    changed = true;
+                }
+                if session.tabs.as_ref() != Some(&next_tabs) {
+                    session.tabs = Some(next_tabs);
+                    changed = true;
+                }
+            }
+            Ok(changed)
+        })
+    }
+
+    #[cfg(test)]
     pub fn update_position(
         &mut self,
         path: &Path,

@@ -13,12 +13,6 @@ pub(crate) enum Job {
         pages: Vec<usize>,
         folder: PathBuf,
     },
-    Print {
-        actual_size: bool,
-        annotations: bool,
-        title: String,
-        prepared: print::PreparedPrint,
-    },
     Assemble {
         pages: Vec<usize>,
         rotation: i32,
@@ -232,27 +226,18 @@ impl PdfDocument {
                     let mut outline = OutputOutline::default();
                     outline.append(&source_outline, [page], 0);
                     outline.save(api, out.raw, &mut file)?;
-                    file.sync_all().map_err(|e| e.to_string())?;
                 }
                 if canceled() {
                     return Err(tr("已取消拆分").into());
                 }
                 std::fs::rename(dir.path(), &folder).map_err(|e| e.to_string())?;
+                let _ = dir.keep();
                 Ok(crate::tr_format!(
                     "已拆分 {} 页至 {}",
                     "Pages extracted: {}. Destination: {}",
                     pages.len(),
                     folder.display()
                 ))
-            }
-            Job::Print {
-                actual_size,
-                annotations,
-                title,
-                prepared,
-            } => {
-                doc.permission(4, tr("文档权限不允许打印"))?;
-                print::print_prepared(doc, prepared, &title, actual_size, annotations, &canceled)
             }
             Job::Assemble {
                 pages,
@@ -286,16 +271,23 @@ impl PdfDocument {
                 };
                 output(&path, &mut |file| {
                     // Identity order can preserve all catalog objects and encryption.
-                    if append.is_empty()
-                        && pages.iter().copied().eq(0..doc.count)
-                        && source.is_some()
-                    {
+                    if append.is_empty() && pages.iter().copied().eq(0..doc.count) {
+                        let copy;
+                        let target = if source.is_some() {
+                            doc
+                        } else {
+                            copy = engine.open(
+                                &self.path,
+                                self.password.as_ref().and_then(|p| p.to_str().ok()),
+                            )?;
+                            &copy
+                        };
                         if rotation != 0 {
                             for &p in &pages {
-                                rotate(doc.handle.raw, p)?;
+                                rotate(target.handle.raw, p)?;
                             }
                         }
-                        return highlights::save_document(api, doc.handle.raw, file, true);
+                        return highlights::save_document(api, target.handle.raw, file, true);
                     }
                     let raw = unsafe { (api.FPDF_CreateNewDocument)() };
                     if raw.is_null() {

@@ -31,3 +31,31 @@ jobs:
 
       - name: Run tests
         run: cargo test --locked
+
+      - name: Check packaging scripts and C# helpers
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($script in Get-ChildItem -Path ./scripts -Filter '*.ps1' -File) {
+            $tokens = $null
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($script.FullName, [ref]$tokens, [ref]$errors)
+            if ($errors -and $errors.Count -gt 0) {
+              throw "PowerShell syntax error(s) in $($script.Name): $($errors | ForEach-Object { $_.Message } | Out-String)"
+            }
+          }
+          Add-Type -LiteralPath ./scripts/UpdateFeedSigner.cs
+          $csc = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+          if (!(Test-Path -LiteralPath $csc -PathType Leaf)) {
+            throw "Expected .NET Framework compiler at $csc"
+          }
+          $tmpDir = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString('N')))
+          try {
+            $integrityDll = Join-Path $tmpDir.FullName 'InstallerFileIntegrity.dll'
+            $oneClickExe = Join-Path $tmpDir.FullName 'OneClickSetup.exe'
+            & $csc /nologo /target:library /platform:x64 /codepage:65001 "/out:$integrityDll" ./scripts/InstallerFileIntegrity.cs
+            if ($LASTEXITCODE -ne 0) { throw "InstallerFileIntegrity.cs compile failed ($LASTEXITCODE)." }
+            & $csc /nologo /target:winexe /platform:x64 /codepage:65001 "/out:$oneClickExe" ./packaging/windows/OneClickSetup.cs
+            if ($LASTEXITCODE -ne 0) { throw "OneClickSetup.cs compile failed ($LASTEXITCODE)." }
+          } finally {
+            Remove-Item -LiteralPath $tmpDir.FullName -Recurse -Force -ErrorAction SilentlyContinue
+          }

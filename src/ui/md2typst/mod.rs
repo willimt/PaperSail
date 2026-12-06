@@ -9,7 +9,7 @@ use crate::md2typst::templates::TemplateManager;
 use crate::md2typst::typst::{check_typst_version, download_typst, resolve_typst_binary};
 use crate::md2typst::{
     ConversionOptions, ConversionResult, DiagnosticItem, DocumentMetadata, EventLevel, StageEvent,
-    TemplateConfig, TypstSource, TypstStatus, is_markdown_path,
+    StageKind, TemplateConfig, TypstSource, TypstStatus, is_markdown_path,
 };
 use crate::preferences::{MarkdownPreferences, Preferences};
 use crate::settings_ui::{
@@ -199,9 +199,10 @@ impl MarkdownWindow {
         cx: &mut Context<Self>,
     ) -> Self {
         let md_prefs = reader.read(cx).prefs.markdown.clone();
-        let templates = TemplateManager::load_default()
-            .map(|m| m.list_templates())
-            .unwrap_or_default();
+        let (templates, init_tpl_err) = match TemplateManager::load_default() {
+            Ok(m) => (m.list_templates(), None),
+            Err(e) => (Vec::new(), Some(e)),
+        };
         let default_tpl = templates
             .iter()
             .find(|t| t.id == md_prefs.default_template_id)
@@ -272,7 +273,7 @@ impl MarkdownWindow {
             logs: Vec::new(),
             diagnostics: Vec::new(),
             last_result: None,
-            status_message: tr("就绪").into(),
+            status_message: init_tpl_err.unwrap_or_else(|| tr("就绪").into()),
             title_input,
             subtitle_input,
             author_input,
@@ -312,15 +313,20 @@ impl MarkdownWindow {
     }
 
     pub(super) fn refresh_templates(&mut self) {
-        if let Ok(mgr) = TemplateManager::load_default() {
-            self.templates = mgr.list_templates();
-            if !self
-                .templates
-                .iter()
-                .any(|t| t.id == self.selected_template_id)
-                && let Some(first) = self.templates.first()
-            {
-                self.selected_template_id = first.id.clone();
+        match TemplateManager::load_default() {
+            Ok(mgr) => {
+                self.templates = mgr.list_templates();
+                if !self
+                    .templates
+                    .iter()
+                    .any(|t| t.id == self.selected_template_id)
+                    && let Some(first) = self.templates.first()
+                {
+                    self.selected_template_id = first.id.clone();
+                }
+            }
+            Err(e) => {
+                self.status_message = e;
             }
         }
     }
@@ -349,35 +355,18 @@ impl MarkdownWindow {
     }
 
     pub(super) fn add_files(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        let mut candidates = Vec::new();
-        let mut existing_match: Option<usize> = None;
+        let mut raw_candidates = Vec::new();
         for path in paths {
             if !is_markdown_path(&path) {
                 continue;
             }
-            let abs = std::path::absolute(&path).unwrap_or(path);
-            let canon = abs.canonicalize().unwrap_or_else(|_| abs.clone());
-            if let Some(pos) = self.queue.iter().position(|item| {
-                let item_canon = item
-                    .path
-                    .canonicalize()
-                    .unwrap_or_else(|_| item.path.clone());
-                item_canon == canon
-            }) {
-                if existing_match.is_none() {
-                    existing_match = Some(pos);
-                }
-                continue;
-            }
-            candidates.push(abs);
+            raw_candidates.push(std::path::absolute(&path).unwrap_or(path));
         }
-
-        if candidates.is_empty() {
-            if let Some(pos) = existing_match {
-                self.select_queue_item(pos, cx);
-            }
+        if raw_candidates.is_empty() {
             return;
         }
+        let existing_paths: Vec<PathBuf> =
+            self.queue.iter().map(|item| item.path.clone()).collect();
 
         self.inspecting_count += 1;
         self.status_message = tr("正在读取 Markdown 文件…").into();
@@ -392,29 +381,60 @@ impl MarkdownWindow {
                 },
                 Err(String),
             }
-            let results = cx
+            struct AddOutcome {
+                existing_match: Option<PathBuf>,
+                existing_canons: Vec<(PathBuf, PathBuf)>,
+                results: Vec<Inspected>,
+            }
+            let outcome = cx
                 .background_executor()
                 .spawn(async move {
-                    let mut out = Vec::with_capacity(candidates.len());
-                    for abs in candidates {
+                    let existing_canons: Vec<(PathBuf, PathBuf)> = existing_paths
+                        .into_iter()
+                        .map(|p| {
+                            let c = p.canonicalize().unwrap_or_else(|_| p.clone());
+                            (p, c)
+                        })
+                        .collect();
+                    let mut existing_match: Option<PathBuf> = None;
+                    let mut candidates = Vec::new();
+                    let mut seen_new = std::collections::HashSet::new();
+                    for abs in raw_candidates {
+                        let canon = abs.canonicalize().unwrap_or_else(|_| abs.clone());
+                        if let Some((orig, _)) = existing_canons.iter().find(|(_, c)| *c == canon) {
+                            if existing_match.is_none() {
+                                existing_match = Some(orig.clone());
+                            }
+                            continue;
+                        }
+                        if seen_new.insert(canon.clone()) {
+                            candidates.push((abs, canon));
+                        }
+                    }
+
+                    let mut results = Vec::with_capacity(candidates.len());
+                    for (abs, canon) in candidates {
                         if !abs.is_file() {
                             continue;
                         }
-                        let canon = abs.canonicalize().unwrap_or_else(|_| abs.clone());
                         match std::fs::read_to_string(&abs) {
                             Ok(content) => {
                                 let info = Box::new(inspect_markdown(&content, &abs));
-                                out.push(Inspected::Ok { abs, canon, info });
+                                results.push(Inspected::Ok { abs, canon, info });
                             }
                             Err(e) => {
-                                out.push(Inspected::Err(format!(
+                                results.push(Inspected::Err(format!(
                                     "读取失败 {}: {e}",
                                     abs.display()
                                 )));
                             }
                         }
                     }
-                    out
+                    AddOutcome {
+                        existing_match,
+                        existing_canons,
+                        results,
+                    }
                 })
                 .await;
 
@@ -422,12 +442,24 @@ impl MarkdownWindow {
                 win.inspecting_count = win.inspecting_count.saturating_sub(1);
                 let mut first_new: Option<usize> = None;
                 let mut first_err: Option<String> = None;
-                for item in results {
+                let mut known_canons: std::collections::HashSet<PathBuf> = outcome
+                    .existing_canons
+                    .iter()
+                    .map(|(_, c)| c.clone())
+                    .collect();
+                for q in &win.queue {
+                    if !outcome.existing_canons.iter().any(|(p, _)| p == &q.path) {
+                        known_canons.insert(
+                            std::path::absolute(&q.path).unwrap_or_else(|_| q.path.clone()),
+                        );
+                    }
+                }
+                for item in outcome.results {
                     match item {
                         Inspected::Ok { abs, canon, info } => {
-                            if win.queue.iter().any(|q| {
-                                q.path.canonicalize().unwrap_or_else(|_| q.path.clone()) == canon
-                            }) {
+                            if win.queue.iter().any(|q| q.path == abs)
+                                || !known_canons.insert(canon)
+                            {
                                 continue;
                             }
                             let mut meta = info.metadata;
@@ -466,7 +498,9 @@ impl MarkdownWindow {
                 }
                 if let Some(idx) = first_new {
                     win.select_queue_item(idx, cx);
-                } else if let Some(pos) = existing_match {
+                } else if let Some(matched_path) = outcome.existing_match
+                    && let Some(pos) = win.queue.iter().position(|q| q.path == matched_path)
+                {
                     win.select_queue_item(pos, cx);
                 }
                 if win.inspecting_count == 0 && !win.converting && !win.downloading_typst {
@@ -553,20 +587,39 @@ impl MarkdownWindow {
         let Some(item) = self.queue.get(self.selected).cloned() else {
             return;
         };
-        match std::fs::read_to_string(&item.path)
-            .map_err(|e| e.to_string())
-            .and_then(|raw| {
-                let updated = update_frontmatter(&raw, &item.metadata);
-                crate::preferences::write_atomic(&item.path, updated.as_bytes())
-                    .map_err(|e| e.to_string())
-            }) {
-            Ok(()) => self.status_message = tr("已写回 Markdown Frontmatter。").into(),
-            Err(e) => {
-                self.status_message =
-                    crate::tr_format!("写回失败: {}", "Failed to update frontmatter: {}", e)
-            }
-        }
-        cx.notify();
+        let path = item.path.clone();
+        let metadata = item.metadata.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    std::fs::read_to_string(&path)
+                        .map_err(|e| e.to_string())
+                        .and_then(|raw| {
+                            let updated = update_frontmatter(&raw, &metadata);
+                            crate::preferences::write_atomic(&path, updated.as_bytes())
+                                .map_err(|e| e.to_string())?;
+                            Ok(path)
+                        })
+                })
+                .await;
+            let _ = this.update(cx, |win, cx| {
+                match res {
+                    Ok(saved_path) => {
+                        if let Some(q) = win.queue.iter_mut().find(|q| q.path == saved_path) {
+                            q.has_frontmatter = true;
+                        }
+                        win.status_message = tr("已写回 Markdown Frontmatter。").into();
+                    }
+                    Err(e) => {
+                        win.status_message =
+                            crate::tr_format!("写回失败: {}", "Failed to update frontmatter: {}", e)
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(super) fn start_conversion(&mut self, all: bool, cx: &mut Context<Self>) {
@@ -624,23 +677,40 @@ impl MarkdownWindow {
         cx.notify();
 
         enum Msg {
-            FileStart(usize),
+            FileStart(PathBuf),
             Event(StageEvent),
-            FileDone(usize, ConversionResult),
+            FileDone(PathBuf, ConversionResult),
         }
 
         let (tx, rx) = async_channel::unbounded::<Msg>();
+        let error_target = targets
+            .first()
+            .map(|(_, p, _)| p.clone())
+            .unwrap_or_default();
         cx.background_executor()
             .spawn(async move {
-                let Ok(mgr) = TemplateManager::load_default() else {
-                    return;
+                let mgr = match TemplateManager::load_default() {
+                    Ok(m) => m,
+                    Err(e) => {
+                        let _ = tx.send_blocking(Msg::Event(StageEvent {
+                            file_path: error_target,
+                            stage: StageKind::Error,
+                            message: crate::tr_format!(
+                                "加载模板管理器失败: {}",
+                                "Failed to load templates: {}",
+                                e
+                            ),
+                            level: EventLevel::Error,
+                        }));
+                        return;
+                    }
                 };
                 let mut mermaid_session = MermaidSession::new(md_prefs.browser_path.clone());
-                for (idx, path, meta) in targets {
+                for (_, path, meta) in targets {
                     if cancel.load(Ordering::Relaxed) {
                         break;
                     }
-                    let _ = tx.send_blocking(Msg::FileStart(idx));
+                    let _ = tx.send_blocking(Msg::FileStart(path.clone()));
                     let opts = ConversionOptions {
                         template_id: tpl_id.clone(),
                         metadata: meta,
@@ -661,7 +731,7 @@ impl MarkdownWindow {
                             let _ = tx.send_blocking(Msg::Event(evt));
                         },
                     );
-                    let _ = tx.send_blocking(Msg::FileDone(idx, res));
+                    let _ = tx.send_blocking(Msg::FileDone(path, res));
                 }
             })
             .detach();
@@ -670,8 +740,8 @@ impl MarkdownWindow {
             while let Ok(msg) = rx.recv().await {
                 let _ = this.update(cx, |win, cx| {
                     match msg {
-                        Msg::FileStart(idx) => {
-                            if let Some(q) = win.queue.get_mut(idx) {
+                        Msg::FileStart(path) => {
+                            if let Some(q) = win.queue.iter_mut().find(|q| q.path == path) {
                                 q.status = QueueStatus::Running;
                             }
                         }
@@ -679,9 +749,9 @@ impl MarkdownWindow {
                             win.status_message = evt.message.clone();
                             win.logs.push(evt);
                         }
-                        Msg::FileDone(idx, res) => {
+                        Msg::FileDone(path, res) => {
                             win.diagnostics.extend(res.diagnostics.clone());
-                            if let Some(q) = win.queue.get_mut(idx) {
+                            if let Some(q) = win.queue.iter_mut().find(|q| q.path == path) {
                                 q.status = if res.success {
                                     QueueStatus::Done
                                 } else {
@@ -733,8 +803,16 @@ impl MarkdownWindow {
         let (tx, rx) = async_channel::unbounded::<DlMsg>();
         cx.background_executor()
             .spawn(async move {
+                let started = std::time::Instant::now();
+                let last_emit_ms = std::sync::atomic::AtomicU64::new(0);
                 let res = download_typst(&cancel, &|got, total| {
-                    let _ = tx.try_send(DlMsg::Progress(got, total));
+                    let elapsed = started.elapsed().as_millis() as u64;
+                    let prev = last_emit_ms.load(Ordering::Relaxed);
+                    let complete = total.is_some_and(|t| got >= t);
+                    if complete || got == 0 || elapsed.saturating_sub(prev) >= 75 {
+                        last_emit_ms.store(elapsed, Ordering::Relaxed);
+                        let _ = tx.try_send(DlMsg::Progress(got, total));
+                    }
                 });
                 let _ = tx.send_blocking(DlMsg::Done(res));
             })

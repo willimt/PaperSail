@@ -193,14 +193,35 @@ impl Reader {
     pub(super) fn notify_annotation_change(&mut self, cx: &mut Context<Self>) {
         self.selection.error = None;
         self.message.clear();
+        self.markup.prune_images(
+            self.annotations
+                .graphics()
+                .filter_map(|g| g.image.as_ref().map(|p| p.id)),
+            cx,
+        );
         cx.emit(TabRequest::AnnotationsChanged(self.annotations_dirty()));
         self.queue_draft(cx);
         cx.notify();
     }
 
     pub(super) fn step_annotation_history(&mut self, redo: bool, cx: &mut Context<Self>) {
-        if self.saving_annotations() || !self.prepare_note_history(cx) || !self.commit_text_box(cx)
-        {
+        if self.saving_annotations() || !self.prepare_note_history(cx) {
+            return;
+        }
+        if !redo && self.text_box_open() {
+            if self.text_box_dirty() {
+                if !self.commit_text_box(cx) {
+                    self.discard_text_box(cx);
+                    return;
+                }
+            } else {
+                let had_input = self.text_box_has_text(cx);
+                self.discard_text_box(cx);
+                if had_input {
+                    return;
+                }
+            }
+        } else if !self.commit_text_box(cx) {
             return;
         }
         if self.annotations.step(redo) {

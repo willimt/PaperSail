@@ -15,6 +15,9 @@ struct TextBoxDrag {
     original: TextLayout,
 }
 
+type GraphicCacheKey = (String, [u32; 4], u32, String, [u8; 3], u64, u64);
+type HeightCacheKey = (String, String, u32, u32);
+
 pub(super) struct PageTextEditor {
     pub(super) id: Option<TextBoxId>,
     page: usize,
@@ -26,8 +29,10 @@ pub(super) struct PageTextEditor {
     input: Entity<FindInput>,
     shaper: Arc<WindowTextSystem>,
     dirty: bool,
-    picking_color: bool,
+    picking_modal: bool,
     drag: Option<TextBoxDrag>,
+    cached_graphic: std::cell::RefCell<Option<(GraphicCacheKey, Graphic)>>,
+    cached_height: std::cell::RefCell<Option<(HeightCacheKey, f32)>>,
     _changes: Subscription,
 }
 
@@ -108,9 +113,14 @@ impl PageTextEditor {
     }
 
     fn is_dirty(&self, cx: &App) -> bool {
-        self.layout != self.initial
-            || self.color != self.initial_color
-            || self.input.read(cx).value() != self.caption()
+        let value = self.input.read(cx).value();
+        if self.id.is_none() {
+            !value.trim().is_empty()
+        } else {
+            self.layout != self.initial
+                || self.color != self.initial_color
+                || value != self.caption()
+        }
     }
 
     fn graphic(&self, size: (f64, f64), cx: &App) -> Result<Option<Graphic>, String> {
@@ -121,6 +131,20 @@ impl PageTextEditor {
             } else {
                 Ok(None)
             };
+        }
+        let key: GraphicCacheKey = (
+            text.to_owned(),
+            self.layout.bounds.map(f32::to_bits),
+            self.layout.font_size.to_bits(),
+            self.layout.family.clone(),
+            self.color,
+            size.0.to_bits(),
+            size.1.to_bits(),
+        );
+        if let Some((cached_key, cached)) = &*self.cached_graphic.borrow()
+            && *cached_key == key
+        {
+            return Ok(Some(cached.clone()));
         }
         let [l, t, r, b] = self.layout.bounds;
         let same_width = ((r - l) - (self.initial.bounds[2] - self.initial.bounds[0])).abs() < 1e-5;
@@ -139,6 +163,7 @@ impl PageTextEditor {
             }
             g.color = self.color;
             g.text_layout = Some(self.layout.clone());
+            *self.cached_graphic.borrow_mut() = Some((key, g.clone()));
             return Ok(Some(g));
         }
         let (w, h) = (size.0 as f32, size.1 as f32);
@@ -166,7 +191,7 @@ impl PageTextEditor {
             pt[0] = (l + pt[0] / w).clamp(0., 1.);
             pt[1] = (top + pt[1] / h).clamp(0., 1.);
         }
-        Ok(Some(Graphic {
+        let graphic = Graphic {
             page: self.page,
             kind: Kind::Text,
             weight: 1.,
@@ -176,7 +201,9 @@ impl PageTextEditor {
             caption: Some(text.to_owned()),
             text_layout: Some(layout),
             source_index: self.original.as_ref().and_then(|g| g.source_index),
-        }))
+        };
+        *self.cached_graphic.borrow_mut() = Some((key, graphic.clone()));
+        Ok(Some(graphic))
     }
 }
 
@@ -189,6 +216,17 @@ impl Reader {
     }
     pub(in crate::ui) fn text_box_dirty(&self) -> bool {
         self.markup.text_editor.as_ref().is_some_and(|e| e.dirty)
+    }
+    pub(in crate::ui) fn text_box_has_text(&self, cx: &App) -> bool {
+        self.markup
+            .text_editor
+            .as_ref()
+            .is_some_and(|e| !e.input.read(cx).value().is_empty())
+    }
+    pub(in crate::ui) fn discard_text_box(&mut self, cx: &mut Context<Self>) {
+        if self.markup.text_editor.take().is_some() {
+            self.notify_annotation_change(cx);
+        }
     }
     pub(in crate::ui) fn text_box_focus(&self, cx: &App) -> Option<FocusHandle> {
         Some(self.markup.text_editor.as_ref()?.input.focus_handle(cx))
@@ -364,8 +402,10 @@ impl Reader {
             layout: initial,
             color,
             dirty: false,
-            picking_color: false,
+            picking_modal: false,
             drag: None,
+            cached_graphic: Default::default(),
+            cached_height: Default::default(),
             _changes: changes,
             shaper: w.text_system().clone(),
         });
@@ -437,16 +477,32 @@ impl Reader {
         let height = if value.is_empty() {
             line_h
         } else {
-            lettering::layout(
-                value,
-                &e.layout.family,
-                e.layout.font_size,
-                content_width,
-                &e.shaper,
-            )
-            .map_or(line_h * 8., |lines| {
-                lettering::height(&lines, e.layout.font_size) * scale
-            })
+            let hkey: HeightCacheKey = (
+                value.to_owned(),
+                e.layout.family.clone(),
+                e.layout.font_size.to_bits(),
+                content_width.to_bits(),
+            );
+            let unscaled = if let Some((k, cached_h)) = &*e.cached_height.borrow()
+                && *k == hkey
+            {
+                Some(*cached_h)
+            } else {
+                let measured = lettering::layout(
+                    value,
+                    &e.layout.family,
+                    e.layout.font_size,
+                    content_width,
+                    &e.shaper,
+                )
+                .ok()
+                .map(|lines| lettering::height(&lines, e.layout.font_size));
+                if let Some(h) = measured {
+                    *e.cached_height.borrow_mut() = Some((hkey, h));
+                }
+                measured
+            };
+            unscaled.map_or(line_h * 8., |h| h * scale)
         };
         let same_width = ((r - l) - (e.initial.bounds[2] - e.initial.bounds[0])).abs() < 1e-5;
         let base_h = if same_width {
@@ -727,7 +783,7 @@ impl Reader {
                 if let Some(ed) = &s.markup.text_editor
                     && ed.input.entity_id() == identity
                     && ed.drag.is_none()
-                    && !ed.picking_color
+                    && !ed.picking_modal
                 {
                     let was_focused = ed.input.focus_handle(cx).is_focused(w);
                     if s.commit_text_box(cx) {
@@ -764,17 +820,12 @@ impl Reader {
         let Some(e) = self.markup.text_editor.as_mut() else {
             return;
         };
+        if e.picking_modal {
+            return;
+        }
         let identity = e.input.entity_id();
         let current = e.color;
-        let owner = match crate::settings_ui::window::native_handle(w) {
-            Ok(hwnd) => hwnd.0 as usize,
-            Err(error) => {
-                self.message = error.to_string();
-                cx.notify();
-                return;
-            }
-        };
-        e.picking_color = true;
+        e.picking_modal = true;
         let task = cx.background_executor().spawn(async move {
             use windows::Win32::{
                 Foundation::{COLORREF, HWND},
@@ -788,7 +839,7 @@ impl Reader {
                 | (u32::from(current[2]) << 16);
             let mut dialog = CHOOSECOLORW {
                 lStructSize: std::mem::size_of::<CHOOSECOLORW>() as u32,
-                hwndOwner: HWND(owner as _),
+                hwndOwner: HWND::default(),
                 rgbResult: COLORREF(initial),
                 lpCustColors: cust.as_mut_ptr(),
                 Flags: CC_RGBINIT | CC_FULLOPEN,
@@ -813,7 +864,7 @@ impl Reader {
                 else {
                     return;
                 };
-                e.picking_color = false;
+                e.picking_modal = false;
                 w.focus(&e.input.focus_handle(cx));
                 match result {
                     Ok(Some(color)) => {
@@ -836,18 +887,17 @@ impl Reader {
     }
 
     pub(super) fn choose_text_font(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(e) = self.markup.text_editor.as_ref() else {
+        let Some(e) = self.markup.text_editor.as_mut() else {
             return;
         };
+        if e.picking_modal {
+            return;
+        }
         let identity = e.input.entity_id();
-        let dialog = crate::typography::pick(
-            w,
-            cx,
-            &self.prefs,
-            e.layout.family.clone(),
-            e.layout.font_size,
-            (4, 144),
-        );
+        let family = e.layout.family.clone();
+        let font_size = e.layout.font_size;
+        e.picking_modal = true;
+        let dialog = crate::typography::pick(w, cx, &self.prefs, family, font_size, (4, 144));
         cx.spawn_in(w, async move |this, cx| {
             let choice = dialog.await;
             let _ = this.update_in(cx, |r, w, cx| {
@@ -859,6 +909,7 @@ impl Reader {
                 else {
                     return;
                 };
+                e.picking_modal = false;
                 w.focus(&e.input.focus_handle(cx));
                 match choice {
                     Ok(Some((family, size))) => {
@@ -871,7 +922,7 @@ impl Reader {
                         r.message = err;
                         cx.notify();
                     }
-                    Ok(None) => {}
+                    Ok(None) => cx.notify(),
                 }
             });
         })

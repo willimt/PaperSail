@@ -9,9 +9,10 @@ $ErrorActionPreference = 'Stop'
 $payload = (Get-Item -LiteralPath $InputDirectory).FullName.TrimEnd('\')
 $exe = Get-Item -LiteralPath (Join-Path $payload 'PaperSail.exe')
 $version = $exe.VersionInfo.ProductVersion
-if ($version -notmatch '^\d+\.\d+\.\d+$') {
+if ($version -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') {
     throw "Expected a release version in PaperSail.exe. Found '$version'."
 }
+$numericVersion = ($version -split '-', 2)[0]
 if (-not ('InstallerFileIntegrity' -as [type])) {
     Add-Type -Path (Join-Path $PSScriptRoot 'InstallerFileIntegrity.cs')
 }
@@ -41,15 +42,15 @@ if ([InstallerFileIntegrity]::IsBelowMedium($out) -or
 $stage = (New-Item -ItemType Directory -Path (Join-Path $out ([guid]::NewGuid().ToString('N')))).FullName
 $csc = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
 try {
-    & $compilerPath '/Q' "/DPayloadDir=$payload" "/DAppVersion=$version" "/O$stage" $scriptPath
+    & $compilerPath '/Q' "/DPayloadDir=$payload" "/DAppVersion=$version" "/DNumericVersion=$numericVersion" "/O$stage" $scriptPath
     if ($LASTEXITCODE -ne 0) { throw "Inno Setup compiler failed ($LASTEXITCODE)." }
     $engine = Join-Path $stage $setupName
     $bootstrap = Join-Path $stage 'OneClick.exe'
     $metadata = Join-Path $stage 'Version.cs'
     @"
 using System.Reflection;
-[assembly: AssemblyVersion("$version.0")]
-[assembly: AssemblyFileVersion("$version.0")]
+[assembly: AssemblyVersion("$numericVersion.0")]
+[assembly: AssemblyFileVersion("$numericVersion.0")]
 [assembly: AssemblyInformationalVersion("$version")]
 [assembly: AssemblyProduct("PaperSail")]
 [assembly: AssemblyCompany("willimt")]

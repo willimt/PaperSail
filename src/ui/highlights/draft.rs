@@ -11,7 +11,10 @@ use std::{
     fs,
     io::{self, BufRead as _, BufReader, BufWriter, ErrorKind, Read as _, Write},
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{
+        Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, SystemTime},
 };
 
@@ -96,7 +99,8 @@ impl<W: Write> Write for LimitedWriter<W> {
 #[derive(Clone)]
 pub(in crate::ui) struct Store {
     path: PathBuf,
-    revision: Arc<Mutex<u64>>,
+    revision: Arc<AtomicU64>,
+    io_lock: Arc<Mutex<()>>,
 }
 
 pub(in crate::ui) struct LoadedDraft {
@@ -110,6 +114,7 @@ impl LoadedDraft {
         let store = Store {
             path: dir.join("drafts").join(key),
             revision: Default::default(),
+            io_lock: Default::default(),
         };
         let record = store.read();
         Some(Self { store, record })
@@ -178,17 +183,15 @@ fn protect(data: &[u8], key: &[u8], encode: bool) -> Result<Vec<u8>, String> {
 }
 impl Store {
     fn clear(&self) -> Result<(), String> {
-        let mut rev = self.revision.lock().unwrap();
+        self.revision.fetch_add(1, Ordering::AcqRel);
+        let _io = self.io_lock.lock().unwrap();
         match fs::remove_file(&self.path) {
-            Err(e) if e.kind() != ErrorKind::NotFound => {
-                return Err(crate::tr_format!(
-                    "无法清除批注草稿：{e}",
-                    "Could not clear the annotation draft: {e}"
-                ));
-            }
-            _ => *rev += 1,
+            Err(e) if e.kind() != ErrorKind::NotFound => Err(crate::tr_format!(
+                "无法清除批注草稿：{e}",
+                "Could not clear the annotation draft: {e}"
+            )),
+            _ => Ok(()),
         }
-        Ok(())
     }
     fn read(&self) -> Result<Option<Record>, String> {
         let meta = match fs::metadata(&self.path) {
@@ -222,6 +225,9 @@ impl Store {
         Ok(Some(record))
     }
     fn save(&self, ticket: u64, mut record: Record) -> Result<(), String> {
+        if self.revision.load(Ordering::Acquire) != ticket {
+            return Ok(());
+        }
         record.version = 2;
         record.pack_images();
         let mut zipped = GzEncoder::new(Vec::new(), Compression::fast());
@@ -239,8 +245,8 @@ impl Store {
         if data.len() as u64 > MAX_FILE {
             return Err(tr("批注草稿过大，请保存 PDF 副本").into());
         }
-        let revision = self.revision.lock().unwrap();
-        if *revision != ticket {
+        let _io = self.io_lock.lock().unwrap();
+        if self.revision.load(Ordering::Acquire) != ticket {
             return Ok(());
         }
         fs::create_dir_all(self.path.parent().unwrap())
@@ -264,7 +270,11 @@ impl Reader {
         draft: Option<LoadedDraft>,
         cx: &mut Context<Self>,
     ) {
+        let pending_cleanups = std::mem::take(&mut self.markup.pending_cleanup_stores);
+        self.markup.clear_images(None, cx);
         self.markup = Default::default();
+        self.markup.pending_cleanup_stores = pending_cleanups;
+        self.markup.draft_cleanup_pending = !self.markup.pending_cleanup_stores.is_empty();
         let Some(LoadedDraft { store, record }) = draft else {
             return;
         };
@@ -302,8 +312,32 @@ impl Reader {
         }
         self.markup.recovery = Some(store);
     }
+    pub(in crate::ui) fn retain_pending_draft_cleanup(&mut self, store: Option<Store>) {
+        if let Some(store) = store {
+            self.markup.pending_cleanup_stores.push(store);
+            self.markup.draft_cleanup_pending = true;
+        }
+    }
+
     pub(in crate::ui) fn clear_markup_draft(&mut self) -> Result<(), String> {
-        let result = self.markup.recovery.as_ref().map_or(Ok(()), Store::clear);
+        let mut first_err = None;
+        let mut remaining = Vec::new();
+        for store in std::mem::take(&mut self.markup.pending_cleanup_stores) {
+            if let Err(e) = store.clear() {
+                first_err.get_or_insert(e);
+                remaining.push(store);
+            }
+        }
+        self.markup.pending_cleanup_stores = remaining;
+        if let Some(store) = &self.markup.recovery
+            && let Err(e) = store.clear()
+        {
+            first_err.get_or_insert(e);
+        }
+        let result = match first_err {
+            Some(e) => Err(e),
+            None => Ok(()),
+        };
         self.markup.draft_cleanup_pending = result.is_err();
         if result.is_ok() {
             self.markup.draft_task = None;
@@ -319,17 +353,24 @@ impl Reader {
             && self.recovery_note(cx).is_none()
             && !self.forms_dirty()
         {
-            if let Err(e) = self.clear_markup_draft() {
-                self.message = e;
-                cx.notify();
-            }
+            store.revision.fetch_add(1, Ordering::AcqRel);
+            self.markup.draft_task = Some(cx.spawn(async move |reader, cx| {
+                let outcome = cx
+                    .background_executor()
+                    .spawn(async move { store.clear() })
+                    .await;
+                let _ = reader.update(cx, |r, cx| {
+                    r.markup.draft_cleanup_pending =
+                        outcome.is_err() || !r.markup.pending_cleanup_stores.is_empty();
+                    if let Err(e) = outcome {
+                        r.message = e;
+                        cx.notify();
+                    }
+                });
+            }));
             return;
         }
-        let ticket = {
-            let mut n = store.revision.lock().unwrap();
-            *n += 1;
-            *n
-        };
+        let ticket = store.revision.fetch_add(1, Ordering::AcqRel) + 1;
         self.markup.draft_task = Some(cx.spawn(async move |reader, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(250))
@@ -461,10 +502,12 @@ mod tests {
         let store = Store {
             path: dir.path().join("source-a"),
             revision: Default::default(),
+            io_lock: Default::default(),
         };
         let changed = Store {
             path: dir.path().join("source-b"),
             revision: Default::default(),
+            io_lock: Default::default(),
         };
         let record = || Record {
             version: 1,
@@ -546,6 +589,7 @@ mod tests {
         let store = Store {
             path: dir.path().join("saved"),
             revision: Default::default(),
+            io_lock: Default::default(),
         };
         store.save(0, record).unwrap();
         let mut restored = store.read().unwrap().unwrap();
@@ -569,6 +613,7 @@ mod tests {
         let store = Store {
             path: dir.path().join("legacy"),
             revision: Default::default(),
+            io_lock: Default::default(),
         };
         let mut zipped = super::GzEncoder::new(Vec::new(), super::Compression::fast());
         zipped
@@ -588,6 +633,7 @@ mod tests {
         let store = Store {
             path: dir.path().join("draft"),
             revision: Default::default(),
+            io_lock: Default::default(),
         };
         std::fs::write(&store.path, b"existing draft").unwrap();
         let lock = std::fs::File::options()

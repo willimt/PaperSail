@@ -70,7 +70,7 @@ pub(super) struct ReferencePage {
     scroll: ScrollHandle,
     pub(super) tiles: tiles::TileCache,
     destination: Option<LinkLocation>,
-    hit_rects: Vec<SearchRect>,
+    pub(super) hit_rects: Vec<SearchRect>,
 }
 
 /// Use the same geometry to place the sheet and request its visible native-resolution tiles.
@@ -145,13 +145,18 @@ impl Reader {
     pub(super) fn restore_reference(&mut self, snapshot: Option<ReferenceSnapshot>) {
         self.reference = snapshot.filter(|_| self.count > 0).map(|snapshot| {
             let scroll = ScrollHandle::new();
-            scroll.set_offset(snapshot.offset);
+            let clamped = snapshot.page < self.count;
+            scroll.set_offset(if clamped {
+                snapshot.offset
+            } else {
+                Point::default()
+            });
             ReferencePage {
                 page: snapshot.page.min(self.count - 1),
                 zoom: snapshot.zoom,
                 scroll,
                 tiles: Default::default(),
-                destination: snapshot.destination,
+                destination: clamped.then_some(snapshot.destination).flatten(),
                 hit_rects: Vec::new(),
             }
         });

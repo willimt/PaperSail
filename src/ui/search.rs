@@ -157,6 +157,9 @@ impl Reader {
         self.search.visible = false;
         self.search.results_open = false;
         self.search.reset();
+        if let Some(reference) = &mut self.reference {
+            reference.hit_rects.clear();
+        }
         self.search
             .input
             .update(cx, |input, cx| input.finish_composition(cx));
@@ -170,6 +173,9 @@ impl Reader {
 
     fn start_search(&mut self, cx: &mut Context<Self>) {
         self.search.reset();
+        if let Some(reference) = &mut self.reference {
+            reference.hit_rects.clear();
+        }
         let query = self.search.input.read(cx).value().to_owned();
         cx.notify();
         if query.trim().is_empty() || self.count == 0 {
@@ -188,16 +194,18 @@ impl Reader {
         let options = self.search.options;
         let pages = self.count;
         let pause = cx.background_executor().timer(Duration::from_millis(180));
+        const BATCH_PAGES: usize = 16;
         self.search.task = Some(cx.spawn(async move |reader, cx| {
             pause.await;
             let mut last_refresh = Instant::now();
-            for page in 0..pages {
-                // Queue at most one page so scrolling or selecting text can still reach PDFium.
+            let mut next_page = 0usize;
+            while next_page < pages {
                 let Ok(Some(reply)) = reader.update(cx, |r, _| {
                     (r.document_id == document && r.search.generation == generation).then(|| {
-                        r.worker.search_page(
+                        r.worker.search_batch(
                             document,
-                            page,
+                            next_page,
+                            BATCH_PAGES,
                             query.clone(),
                             options,
                             MAX_SEARCH_HITS - r.search.hits.len(),
@@ -209,20 +217,32 @@ impl Reader {
                 let result = reply.await;
                 let keep_searching = reader.update(cx, |r, cx| {
                     if r.document_id != document || r.search.generation != generation {
-                        return false;
+                        return None;
                     }
                     let first_new = r.search.hits.len();
+                    let mut advanced_to = next_page;
                     match result {
-                        Ok(Ok(matches)) => {
-                            r.search.limited |= matches.truncated;
-                            r.search
-                                .hits
-                                .extend(matches.hits.into_iter().map(|hit| (page, hit)));
+                        Ok(Ok(batch)) => {
+                            for (page, outcome) in batch {
+                                advanced_to = page + 1;
+                                match outcome {
+                                    Ok(matches) => {
+                                        r.search.limited |= matches.truncated;
+                                        r.search.hits.extend(
+                                            matches.hits.into_iter().map(|hit| (page, hit)),
+                                        );
+                                    }
+                                    Err(_) => r.search.skipped += 1,
+                                }
+                            }
                         }
-                        Ok(Err(_)) => r.search.skipped += 1,
+                        Ok(Err(_)) => {
+                            r.search.skipped += 1;
+                            advanced_to = (next_page + 1).min(pages);
+                        }
                         Err(_) => r.search.error = Some("PDF 工作线程已停止"),
                     }
-                    r.search.scanned = page + 1;
+                    r.search.scanned = advanced_to.max(r.search.scanned);
                     let first_match = first_new == 0 && !r.search.hits.is_empty();
                     if first_match
                         && r.interaction_generation == interaction
@@ -230,7 +250,7 @@ impl Reader {
                     {
                         r.reveal_search_hit(cx);
                     }
-                    let done = r.search.scanned == pages
+                    let done = r.search.scanned >= pages
                         || r.search.error.is_some()
                         || (r.search.hits.len() == MAX_SEARCH_HITS && r.search.limited);
                     r.search.running = !done;
@@ -238,10 +258,11 @@ impl Reader {
                         last_refresh = Instant::now();
                         cx.notify();
                     }
-                    !done
+                    (!done).then_some(advanced_to)
                 });
-                if !keep_searching.unwrap_or(false) {
-                    break;
+                match keep_searching {
+                    Ok(Some(next)) if next > next_page => next_page = next,
+                    _ => break,
                 }
             }
         }));

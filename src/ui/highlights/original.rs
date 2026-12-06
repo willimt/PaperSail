@@ -69,17 +69,27 @@ impl Reader {
                         r.worker.commit_original(r.document_id, next_id, dir)
                     })
                     .map_err(|e| e.to_string())?;
-                replace
-                    .await
-                    .map_err(|_| tr("PDF 工作线程已停止"))?
-                    .map(Some)
+                let committed = replace.await.map_err(|_| tr("PDF 工作线程已停止"))??;
+                let next_draft = match committed.0 {
+                    Some(key) => {
+                        cx.background_executor()
+                            .spawn(async move { draft::LoadedDraft::load(key) })
+                            .await
+                    }
+                    None => None,
+                };
+                Ok(Some((committed.1, next_draft)))
             }
             .await;
             let _ = this.update_in(cx, |r, w, cx| {
                 r.annotations.saving = false;
                 match result {
-                    Ok(Some((key, properties))) => {
+                    Ok(Some((properties, next_draft))) => {
+                        let old_store = r.markup.recovery.clone();
                         let cleanup = r.clear_markup_draft();
+                        if cleanup.is_err() {
+                            r.retain_pending_draft_cleanup(old_store);
+                        }
                         r.document_id = next_id;
                         r.end_snapshot();
                         r.properties = properties;
@@ -91,7 +101,7 @@ impl Reader {
                         r.tools = Default::default();
                         r.selection = Default::default();
                         r.dismiss_search(cx);
-                        r.restore_markup_draft(key.and_then(draft::LoadedDraft::load), cx);
+                        r.restore_markup_draft(next_draft, cx);
                         r.message = cleanup.map_or_else(
                             |e| {
                                 crate::tr_format!(

@@ -5,10 +5,26 @@ use windows::{
         Foundation::{GlobalFree, HWND},
         Graphics::Gdi::*,
         Storage::Xps::*,
+        System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize},
         UI::Controls::Dialogs::*,
     },
     core::{HSTRING, PCWSTR},
 };
+
+struct ComStaGuard(bool);
+impl ComStaGuard {
+    fn enter() -> Self {
+        let ok = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+        Self(ok)
+    }
+}
+impl Drop for ComStaGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe { CoUninitialize() };
+        }
+    }
+}
 
 struct PrintDialog(PRINTDLGW);
 impl Drop for PrintDialog {
@@ -30,22 +46,29 @@ impl Drop for PrintDialog {
 pub(crate) struct PreparedPrint {
     dialog: PrintDialog,
     pages: std::ops::Range<usize>,
+    copies: u16,
+    collate: bool,
 }
 
 // PrintDialog owns unique GDI and global-memory handles returned by PrintDlgW and is
-// moved exclusively to the PDF worker thread without concurrent access.
+// moved exclusively to the print thread without concurrent access.
 unsafe impl Send for PreparedPrint {}
 
-pub(crate) fn choose_print(
-    page_count: usize,
-    owner: usize,
-) -> Result<Option<PreparedPrint>, String> {
+pub(crate) struct RenderedPrintPage {
+    pub width: u32,
+    pub height: u32,
+    pub bgra: Vec<u8>,
+    pub size_pt: (f64, f64),
+}
+
+pub(crate) fn choose_print(page_count: usize) -> Result<Option<PreparedPrint>, String> {
     if page_count > u16::MAX as usize {
         return Err(tr("系统打印对话框最多处理 65535 页，请先提取需要的页面。").into());
     }
+    let _com = ComStaGuard::enter();
     let mut dialog = PrintDialog(PRINTDLGW {
         lStructSize: std::mem::size_of::<PRINTDLGW>() as u32,
-        hwndOwner: HWND(owner as _),
+        hwndOwner: HWND::default(),
         Flags: PD_RETURNDC | PD_NOSELECTION | PD_USEDEVMODECOPIESANDCOLLATE | PD_HIDEPRINTTOFILE,
         nCopies: 1,
         nMinPage: 1,
@@ -74,19 +97,46 @@ pub(crate) fn choose_print(
         (0, page_count)
     };
     Ok(Some(PreparedPrint {
+        copies: dialog.0.nCopies.max(1),
+        collate: (dialog.0.Flags & PD_COLLATE) == PD_COLLATE,
         dialog,
         pages: first..last,
     }))
 }
 
-pub(super) fn print_prepared(
+pub(crate) fn render_print_page(
     doc: &PdfDocument,
+    page: usize,
+    annotations: bool,
+) -> Result<RenderedPrintPage, String> {
+    doc.permission(4, tr("文档权限不允许打印"))?;
+    let quality = if unsafe { (doc.runtime.api.FPDF_GetDocPermissions)(doc.handle.raw) } & 2048 == 0
+    {
+        150.
+    } else {
+        300.
+    };
+    let size_pt = doc.page_size(page)?;
+    let width = doc
+        .safe_bitmap_width(page, 4096)?
+        .min((size_pt.0 * quality / 72.).ceil().max(1.) as u32);
+    let img = doc.render_with_flags(page, width, 0x800 | i32::from(annotations))?;
+    Ok(RenderedPrintPage {
+        width: img.width,
+        height: img.height,
+        bgra: img.bgra,
+        size_pt,
+    })
+}
+
+pub(crate) fn print_with_renderer(
     prepared: PreparedPrint,
     title: &str,
     actual: bool,
-    annotations: bool,
     canceled: &impl Fn() -> bool,
+    mut render_page: impl FnMut(usize) -> Result<RenderedPrintPage, String>,
 ) -> Result<String, String> {
+    let _com = ComStaGuard::enter();
     let dc = prepared.dialog.0.hDC;
     let name = HSTRING::from(title);
     let info = DOCINFOW {
@@ -95,24 +145,27 @@ pub(super) fn print_prepared(
         ..Default::default()
     };
     spool(
-        doc,
         dc,
         &info,
         prepared.pages,
+        prepared.copies,
+        prepared.collate,
         actual,
-        annotations,
         canceled,
+        &mut render_page,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn spool(
-    doc: &PdfDocument,
     dc: HDC,
     info: &DOCINFOW,
     pages: std::ops::Range<usize>,
+    copies: u16,
+    collate: bool,
     actual: bool,
-    annotations: bool,
     canceled: &impl Fn() -> bool,
+    render_page: &mut dyn FnMut(usize) -> Result<RenderedPrintPage, String>,
 ) -> Result<String, String> {
     let count = pages.len();
     if count == 0 {
@@ -124,18 +177,22 @@ fn spool(
     let caps = |index| unsafe { GetDeviceCaps(Some(dc), index) };
     let (aw, ah) = (caps(HORZRES), caps(VERTRES));
     let dpi = (caps(LOGPIXELSX) as f64, caps(LOGPIXELSY) as f64);
-    let quality = if unsafe { (doc.runtime.api.FPDF_GetDocPermissions)(doc.handle.raw) } & 2048 == 0
-    {
-        150.
+    let copies = usize::from(copies.max(1));
+    let order: Vec<usize> = if collate || copies == 1 {
+        (0..copies).flat_map(|_| pages.clone()).collect()
     } else {
-        300.
+        pages
+            .clone()
+            .flat_map(|p| std::iter::repeat_n(p, copies))
+            .collect()
     };
     let result = (|| {
-        for i in pages {
+        for i in order {
             if canceled() {
                 return Err(tr("已取消打印任务").to_owned());
             }
-            let (w, h) = doc.page_size(i)?;
+            let img = render_page(i)?;
+            let (w, h) = img.size_pt;
             let (pw, ph) = (w * dpi.0 / 72., h * dpi.1 / 72.);
             let scale = if actual {
                 1.
@@ -146,10 +203,6 @@ fn spool(
                 (pw * scale).round().max(1.) as i32,
                 (ph * scale).round().max(1.) as i32,
             );
-            let width = doc
-                .safe_bitmap_width(i, 4096)?
-                .min((w * quality / 72.).ceil().max(1.) as u32);
-            let img = doc.render_with_flags(i, width, 0x800 | i32::from(annotations))?;
             let bmi = BITMAPINFO {
                 bmiHeader: BITMAPINFOHEADER {
                     biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -210,6 +263,7 @@ fn spool(
 #[cfg(test)]
 pub(super) fn check_virtual(doc: &PdfDocument, file: &std::path::Path) {
     use windows::core::w;
+    let _com = ComStaGuard::enter();
     // Always target the built-in PDF driver by name and supply its output file.
     let dc = unsafe {
         CreateDCW(
@@ -231,5 +285,8 @@ pub(super) fn check_virtual(doc: &PdfDocument, file: &std::path::Path) {
         lpszOutput: PCWSTR(path.as_ptr()),
         ..Default::default()
     };
-    spool(doc, dc, &info, 1..2, false, true, &|| false).unwrap();
+    spool(dc, &info, 1..2, 1, false, false, &|| false, &mut |page| {
+        render_print_page(doc, page, true)
+    })
+    .unwrap();
 }

@@ -123,7 +123,7 @@ impl Default for MarkdownPreferences {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
     pub ui_font: String,
@@ -406,6 +406,20 @@ fn same_profile(actual: Option<&Path>, inherited: Option<&Path>) -> bool {
         .is_some_and(|(a, b)| a == b || a.as_os_str().eq_ignore_ascii_case(b.as_os_str()))
 }
 
+#[cfg(windows)]
+fn starts_with_profile_case_insensitive(path: &Path, prefix: &Path) -> bool {
+    let mut path_comps = path.components();
+    for p_comp in prefix.components() {
+        let Some(c_comp) = path_comps.next() else {
+            return false;
+        };
+        if !c_comp.as_os_str().eq_ignore_ascii_case(p_comp.as_os_str()) {
+            return false;
+        }
+    }
+    true
+}
+
 fn resolve_data_dir() -> Result<PathBuf, String> {
     if let Some(path) = data_dir_override() {
         let path = PathBuf::from(path);
@@ -431,7 +445,11 @@ fn resolve_data_dir() -> Result<PathBuf, String> {
             let known = shell_folder(&FOLDERID_LocalAppData, KF_FLAG_DONT_VERIFY);
             if let Some(legacy) = env::var_os("LOCALAPPDATA")
                 .map(PathBuf::from)
-                .filter(|path| profile.as_ref().is_some_and(|p| path.starts_with(p)))
+                .filter(|path| {
+                    profile
+                        .as_ref()
+                        .is_some_and(|p| starts_with_profile_case_insensitive(path, p))
+                })
                 .map(profile_directory)
                 .filter(|dir| has_profile(dir.stored()))
             {
@@ -655,12 +673,25 @@ fn copy_if_absent(source: &Path, dest: &Path) -> io::Result<()> {
         #[cfg(windows)]
         {
             use windows::{Win32::Storage::FileSystem::MoveFileW, core::HSTRING};
-            unsafe { MoveFileW(&HSTRING::from(temp.as_path()), &HSTRING::from(dest)) }
-                .map_err(io::Error::other)
+            unsafe { MoveFileW(&HSTRING::from(temp.as_path()), &HSTRING::from(dest)) }.or_else(
+                |error| {
+                    let win32 = error.code().0 & 0xffff;
+                    if (win32 == 183 || win32 == 80) && dest.is_file() {
+                        Ok(())
+                    } else {
+                        Err(io::Error::other(error))
+                    }
+                },
+            )
         }
         #[cfg(not(windows))]
         {
-            fs::hard_link(&temp, dest)
+            match fs::hard_link(&temp, dest) {
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists && dest.is_file() => {
+                    Ok(())
+                }
+                other => other,
+            }
         }
     });
     let _ = fs::remove_file(temp);
@@ -697,6 +728,30 @@ pub(crate) fn lock_data_file(path: &Path) -> io::Result<fs::File> {
 }
 
 impl Preferences {
+    pub(crate) fn peek_language() -> crate::i18n::Language {
+        if let Some(override_dir) = data_dir_override() {
+            let p = PathBuf::from(override_dir).join("preferences.json");
+            if let Ok(bytes) = fs::read(&p)
+                && let Ok(prefs) = serde_json::from_slice::<Self>(&bytes)
+            {
+                return prefs.language;
+            }
+        } else if let Some(local) = env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+            for folder in ["PaperSail", "FolioFerry", "PaperRipple"] {
+                let p = local.join(folder).join("preferences.json");
+                if let Ok(bytes) = fs::read(&p)
+                    && let Ok(prefs) = serde_json::from_slice::<Self>(&bytes)
+                {
+                    return prefs.language;
+                }
+            }
+        }
+        env::current_exe()
+            .ok()
+            .map(|exe| crate::i18n::Language::installation_default(&exe))
+            .unwrap_or_default()
+    }
+
     pub fn load() -> Result<Self, String> {
         Self::load_at(&data_dir()?.join("preferences.json"), false)
     }

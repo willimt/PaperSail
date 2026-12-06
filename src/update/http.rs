@@ -61,6 +61,7 @@ pub(crate) struct Client {
     connection: Internet,
     _session: Internet,
     secure: bool,
+    origin: (String, String, Option<u16>),
 }
 
 impl Client {
@@ -81,19 +82,33 @@ impl Client {
                 .host_str()
                 .ok_or_else(|| tr("更新源缺少主机名").to_owned())?
                 .trim_matches(['[', ']']);
-            let connection = Internet::new(WinHttpConnect(
-                session.0,
-                &HSTRING::from(host),
-                url.port_or_known_default()
-                    .ok_or_else(|| tr("无效的更新端口").to_owned())?,
-                0,
-            ))?;
+            let port = url
+                .port_or_known_default()
+                .ok_or_else(|| tr("无效的更新端口").to_owned())?;
+            let connection =
+                Internet::new(WinHttpConnect(session.0, &HSTRING::from(host), port, 0))?;
             Ok(Self {
                 connection,
                 _session: session,
                 secure: url.scheme() == "https",
+                origin: (
+                    url.scheme().to_ascii_lowercase(),
+                    host.to_ascii_lowercase(),
+                    Some(port),
+                ),
             })
         }
+    }
+
+    pub(crate) fn matches_origin(&self, url: &Url) -> bool {
+        let Some(host) = url.host_str() else {
+            return false;
+        };
+        let host = host.trim_matches(['[', ']']).to_ascii_lowercase();
+        let port = url.port_or_known_default();
+        self.origin.0 == url.scheme().to_ascii_lowercase()
+            && self.origin.1 == host
+            && self.origin.2 == port
     }
 
     pub(super) fn get(&self, url: &Url, limit: usize) -> Result<Vec<u8>, CheckError> {
@@ -111,6 +126,9 @@ impl Client {
         limit: usize,
         mut consume: impl FnMut(&[u8]) -> Result<(), String>,
     ) -> Result<(), CheckError> {
+        if !self.matches_origin(url) {
+            return Err(tr("更新资源地址超出允许的源范围。").to_owned().into());
+        }
         let path = &url[url::Position::BeforePath..url::Position::AfterQuery];
         unsafe {
             let flags = if self.secure {

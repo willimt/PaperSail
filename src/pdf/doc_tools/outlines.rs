@@ -131,11 +131,14 @@ impl OutputOutline {
         // catalog outline tree. Edit only the staged, newly generated, unencrypted PDF.
         let mut write = || -> Result<(), Box<dyn std::error::Error>> {
             file.rewind()?;
-            let mut doc = Document::load_from_with_options(&mut *file, Default::default())?;
+            let mut reader = std::io::BufReader::new(&*file);
+            let mut doc = Document::load_from_with_options(&mut reader, Default::default())?;
             self.attach(&mut doc)?;
             file.rewind()?;
             file.set_len(0)?;
-            doc.save_to(file)?;
+            let mut writer = std::io::BufWriter::new(&mut *file);
+            doc.save_to(&mut writer)?;
+            std::io::Write::flush(&mut writer)?;
             Ok(())
         };
         write().map_err(|e| {

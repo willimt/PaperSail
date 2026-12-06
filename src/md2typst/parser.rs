@@ -65,6 +65,7 @@ pub struct CompiledMarkdown {
     pub data_images: Vec<DataImageRef>,
     pub remote_images: Vec<RemoteImageRef>,
     pub warnings: Vec<String>,
+    pub token_nonce: String,
 }
 
 fn comrak_options() -> Options<'static> {
@@ -89,7 +90,14 @@ fn node_to_plain_text<'a>(node: &'a AstNode<'a>) -> String {
 
 fn collect_plain_text<'a>(node: &'a AstNode<'a>, out: &mut String) {
     match &node.data.borrow().value {
-        NodeValue::Text(t) | NodeValue::HtmlInline(t) => out.push_str(t),
+        NodeValue::Text(t) => out.push_str(t),
+        NodeValue::HtmlInline(t) => {
+            if is_html_br(t) {
+                out.push(' ');
+            } else if !is_html_comment(t) {
+                out.push_str(t);
+            }
+        }
         NodeValue::Code(c) => out.push_str(&c.literal),
         NodeValue::CodeBlock(cb) => out.push_str(&cb.literal),
         NodeValue::Math(m) => out.push_str(&m.literal),
@@ -137,7 +145,7 @@ pub fn escape_typst_text(value: &str) -> String {
         prev_slash = ch == '/';
         if matches!(
             ch,
-            '\\' | '#' | '*' | '_' | '$' | '<' | '>' | '@' | '~' | '[' | ']'
+            '\\' | '#' | '*' | '_' | '$' | '<' | '>' | '@' | '~' | '[' | ']' | '`'
         ) {
             out.push('\\');
         }
@@ -147,15 +155,23 @@ pub fn escape_typst_text(value: &str) -> String {
 }
 
 fn escape_paragraph_line_starts(typst_content: &str) -> String {
-    let mut chars = typst_content.chars();
-    let Some(first) = chars.next() else {
-        return String::new();
-    };
-    if matches!(first, '=' | '+' | '-') && chars.next().is_some_and(char::is_whitespace) {
-        format!("\\{typst_content}")
-    } else {
-        typst_content.to_string()
+    let mut out = String::with_capacity(typst_content.len());
+    for segment in typst_content.split_inclusive('\n') {
+        let indent_len = segment.len() - segment.trim_start_matches([' ', '\t']).len();
+        let trimmed = &segment[indent_len..];
+        let mut chars = trimmed.chars();
+        if let Some(first) = chars.next()
+            && matches!(first, '=' | '+' | '-')
+            && chars.next().is_some_and(char::is_whitespace)
+        {
+            out.push_str(&segment[..indent_len]);
+            out.push('\\');
+            out.push_str(trimmed);
+        } else {
+            out.push_str(segment);
+        }
     }
+    out
 }
 
 fn replace_word_command(input: &str, cmd: &str, replacement: &str) -> String {
@@ -167,8 +183,17 @@ fn replace_word_command(input: &str, cmd: &str, replacement: &str) -> String {
         let is_boundary = after
             .chars()
             .next()
-            .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_');
+            .is_none_or(|c| !c.is_ascii_alphabetic());
         if is_boundary {
+            if !replacement.is_empty()
+                && !replacement.starts_with(char::is_whitespace)
+                && out
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, ')' | ']' | '}'))
+            {
+                out.push(' ');
+            }
             out.push_str(replacement);
         } else {
             out.push_str(cmd);
@@ -179,6 +204,30 @@ fn replace_word_command(input: &str, cmd: &str, replacement: &str) -> String {
     out
 }
 
+fn find_matching_brace(s: &str) -> Option<usize> {
+    let mut depth = 1usize;
+    let mut escaped = false;
+    for (idx, ch) in s.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' {
+            escaped = true;
+            continue;
+        }
+        if ch == '{' {
+            depth += 1;
+        } else if ch == '}' {
+            depth -= 1;
+            if depth == 0 {
+                return Some(idx);
+            }
+        }
+    }
+    None
+}
+
 fn replace_single_brace_fn(input: &str, cmd: &str, format_fn: impl Fn(&str) -> String) -> String {
     let mut out = String::with_capacity(input.len());
     let mut rest = input;
@@ -186,13 +235,11 @@ fn replace_single_brace_fn(input: &str, cmd: &str, format_fn: impl Fn(&str) -> S
     while let Some(pos) = rest.find(&needle) {
         out.push_str(&rest[..pos]);
         let inner_start = &rest[pos + needle.len()..];
-        if let Some(close) = inner_start.find('}') {
+        if let Some(close) = find_matching_brace(inner_start) {
             let arg = &inner_start[..close];
-            if !arg.contains('{') {
-                out.push_str(&format_fn(arg));
-                rest = &inner_start[close + 1..];
-                continue;
-            }
+            out.push_str(&format_fn(arg));
+            rest = &inner_start[close + 1..];
+            continue;
         }
         out.push_str(&needle);
         rest = inner_start;
@@ -208,19 +255,16 @@ fn replace_frac(input: &str) -> String {
     while let Some(pos) = rest.find(needle) {
         out.push_str(&rest[..pos]);
         let after_first = &rest[pos + needle.len()..];
-        if let Some(close1) = after_first.find('}') {
+        if let Some(close1) = find_matching_brace(after_first) {
             let arg1 = &after_first[..close1];
             let after_close1 = &after_first[close1 + 1..];
-            if !arg1.contains('{')
-                && let Some(after_second) = after_close1.strip_prefix('{')
-                && let Some(close2) = after_second.find('}')
+            if let Some(after_second) = after_close1.strip_prefix('{')
+                && let Some(close2) = find_matching_brace(after_second)
             {
                 let arg2 = &after_second[..close2];
-                if !arg2.contains('{') {
-                    out.push_str(&format!("frac({arg1}, {arg2})"));
-                    rest = &after_second[close2 + 1..];
-                    continue;
-                }
+                out.push_str(&format!("frac({arg1}, {arg2})"));
+                rest = &after_second[close2 + 1..];
+                continue;
             }
         }
         out.push_str(needle);
@@ -246,8 +290,12 @@ pub fn latex_to_typst_math(latex: &str) -> String {
     let word_replacements = [
         ("\\times", "times"),
         ("\\cdot", "dot"),
+        ("\\cdots", "dots.c"),
+        ("\\ldots", "dots"),
+        ("\\dots", "dots"),
         ("\\div", "div"),
         ("\\pm", "plus.minus"),
+        ("\\mp", "minus.plus"),
         ("\\leq", "<="),
         ("\\le", "<="),
         ("\\geq", ">="),
@@ -255,37 +303,79 @@ pub fn latex_to_typst_math(latex: &str) -> String {
         ("\\neq", "!="),
         ("\\ne", "!="),
         ("\\approx", "approx"),
+        ("\\equiv", "equiv"),
         ("\\infty", "infinity"),
+        ("\\partial", "diff"),
+        ("\\nabla", "nabla"),
         ("\\to", "->"),
         ("\\rightarrow", "->"),
         ("\\leftarrow", "<-"),
         ("\\Rightarrow", "=>"),
+        ("\\Leftarrow", "arrow.l.double"),
+        ("\\Leftrightarrow", "arrow.l.r.double"),
+        ("\\iff", "<==>"),
+        ("\\implies", "==>"),
         ("\\sum", "sum"),
         ("\\prod", "product"),
         ("\\int", "integral"),
-        ("\\partial", "diff"),
+        ("\\lim", "lim"),
         ("\\forall", "forall"),
         ("\\exists", "exists"),
+        ("\\emptyset", "emptyset"),
         ("\\notin", "in.not"),
         ("\\in", "in"),
         ("\\subseteq", "subset.eq"),
         ("\\subset", "subset"),
         ("\\cup", "union"),
         ("\\cap", "sect"),
+        ("\\sin", "sin"),
+        ("\\cos", "cos"),
+        ("\\tan", "tan"),
+        ("\\log", "log"),
+        ("\\ln", "ln"),
+        ("\\exp", "exp"),
+        ("\\max", "max"),
+        ("\\min", "min"),
+        ("\\det", "det"),
         ("\\alpha", "alpha"),
         ("\\beta", "beta"),
         ("\\gamma", "gamma"),
         ("\\delta", "delta"),
+        ("\\varepsilon", "epsilon.alt"),
         ("\\epsilon", "epsilon"),
+        ("\\zeta", "zeta"),
+        ("\\eta", "eta"),
+        ("\\vartheta", "theta.alt"),
         ("\\theta", "theta"),
+        ("\\iota", "iota"),
+        ("\\kappa", "kappa"),
         ("\\lambda", "lambda"),
         ("\\mu", "mu"),
+        ("\\nu", "nu"),
+        ("\\xi", "xi"),
         ("\\pi", "pi"),
+        ("\\rho", "rho"),
         ("\\sigma", "sigma"),
+        ("\\tau", "tau"),
+        ("\\upsilon", "upsilon"),
+        ("\\varphi", "phi.alt"),
+        ("\\phi", "phi"),
+        ("\\chi", "chi"),
+        ("\\psi", "psi"),
         ("\\omega", "omega"),
+        ("\\Gamma", "Gamma"),
         ("\\Delta", "Delta"),
+        ("\\Theta", "Theta"),
+        ("\\Lambda", "Lambda"),
+        ("\\Xi", "Xi"),
+        ("\\Pi", "Pi"),
         ("\\Sigma", "Sigma"),
+        ("\\Upsilon", "Upsilon"),
+        ("\\Phi", "Phi"),
+        ("\\Psi", "Psi"),
         ("\\Omega", "Omega"),
+        ("\\qquad", "wide"),
+        ("\\quad", "quad"),
     ];
     for (cmd, rep) in word_replacements {
         out = replace_word_command(&out, cmd, rep);
@@ -295,18 +385,39 @@ pub fn latex_to_typst_math(latex: &str) -> String {
         ("\\right)", ")"),
         ("\\left[", "["),
         ("\\right]", "]"),
+        ("\\left\\{", "{"),
+        ("\\right\\}", "}"),
+        ("\\left|", "|"),
+        ("\\right|", "|"),
+        ("\\left.", ""),
+        ("\\right.", ""),
         ("\\,", " "),
         ("\\;", " "),
+        ("\\!", ""),
     ] {
         out = out.replace(pat, rep);
     }
-    out = replace_frac(&out);
-    out = replace_single_brace_fn(&out, "\\sqrt", |a| format!("sqrt({a})"));
-    out = replace_single_brace_fn(&out, "\\text", |a| {
-        format!("\"{}\"", escape_typst_string(a))
-    });
-    out = replace_single_brace_fn(&out, "^", |a| format!("^({a})"));
-    out = replace_single_brace_fn(&out, "_", |a| format!("_({a})"));
+    for (cmd, rep) in [("\\left", ""), ("\\right", "")] {
+        out = replace_word_command(&out, cmd, rep);
+    }
+    for _ in 0..8 {
+        let prev = out.clone();
+        out = replace_frac(&out);
+        out = replace_single_brace_fn(&out, "\\sqrt", |a| format!("sqrt({a})"));
+        out = replace_single_brace_fn(&out, "\\mathrm", |a| format!("upright({a})"));
+        out = replace_single_brace_fn(&out, "\\mathbf", |a| format!("bold({a})"));
+        out = replace_single_brace_fn(&out, "\\operatorname", |a| {
+            format!("op(\"{}\")", escape_typst_string(a))
+        });
+        out = replace_single_brace_fn(&out, "\\text", |a| {
+            format!("\"{}\"", escape_typst_string(a))
+        });
+        out = replace_single_brace_fn(&out, "^", |a| format!("^({a})"));
+        out = replace_single_brace_fn(&out, "_", |a| format!("_({a})"));
+        if out == prev {
+            break;
+        }
+    }
 
     if has_unknown_latex_command(&out) {
         return format!("#raw(\"{}\")", escape_typst_string(trimmed));
@@ -476,7 +587,23 @@ fn sanitize_asset_stem(stem: &str) -> String {
 
 fn is_html_comment(raw: &str) -> bool {
     let trimmed = raw.trim();
-    trimmed.starts_with("<!--") && trimmed.ends_with("-->")
+    let Some(mut rest) = trimmed.strip_prefix("<!--") else {
+        return false;
+    };
+    let Some(end) = rest.find("-->") else {
+        return false;
+    };
+    rest = rest[end + 3..].trim();
+    while !rest.is_empty() {
+        let Some(next) = rest.strip_prefix("<!--") else {
+            return false;
+        };
+        let Some(next_end) = next.find("-->") else {
+            return false;
+        };
+        rest = next[next_end + 3..].trim();
+    }
+    true
 }
 
 fn is_html_br(raw: &str) -> bool {
@@ -546,25 +673,35 @@ pub fn format_typst_image(
     link_url: Option<&str>,
 ) -> String {
     let escaped = escape_typst_string(rel_path);
-    if is_block {
-        let width_arg = match width_px {
+    let width_arg = if is_block {
+        match width_px {
             Some(w) if (50..=580).contains(&w) => {
                 let pt = ((w as f64) * 0.75).round() as u32;
                 format!(", width: {pt}pt")
             }
             _ => String::new(),
-        };
-        let img = format!("image(\"{escaped}\"{width_arg})");
-        let inner = match link_url
-            .map(str::trim)
-            .filter(|u| !u.is_empty() && !u.starts_with('#'))
-        {
-            Some(href) => format!("link(\"{}\", {img})", escape_typst_string(href)),
-            None => img,
-        };
+        }
+    } else {
+        match width_px {
+            Some(w) if (1..=580).contains(&w) => {
+                let pt = ((w as f64) * 0.75).round().max(1.0) as u32;
+                format!(", width: {pt}pt")
+            }
+            _ => String::new(),
+        }
+    };
+    let img = format!("image(\"{escaped}\"{width_arg})");
+    let inner = match link_url
+        .map(str::trim)
+        .filter(|u| !u.is_empty() && !u.starts_with('#'))
+    {
+        Some(href) => format!("link(\"{}\", {img})", escape_typst_string(href)),
+        None => img,
+    };
+    if is_block {
         format!("#block(width: 100%, breakable: false, align(center, {inner}))")
     } else {
-        format!("#box(image(\"{escaped}\"))")
+        format!("#box({inner})")
     }
 }
 
@@ -772,6 +909,8 @@ fn collect_heading_anchors<'a>(
 struct Compiler<'a> {
     source_dir: PathBuf,
     assets_rel_dir: String,
+    token_nonce: String,
+    in_link: bool,
     shift_headings: bool,
     mermaid_blocks: Vec<MermaidBlock>,
     local_assets: Vec<LocalAssetCopy>,
@@ -782,6 +921,7 @@ struct Compiler<'a> {
     asset_map: HashMap<PathBuf, String>,
     used_names: HashSet<String>,
     footnote_defs: HashMap<String, &'a AstNode<'a>>,
+    visiting_footnotes: HashSet<String>,
     heading_labels: HashMap<usize, String>,
     anchor_to_label: HashMap<String, String>,
 }
@@ -812,6 +952,10 @@ impl<'a> Compiler<'a> {
         }
         None
     }
+    fn format_token(&self, kind: &str, id: &str) -> String {
+        placeholder_token(&self.token_nonce, kind, id)
+    }
+
     fn register_remote_image(
         &mut self,
         raw_url: &str,
@@ -829,7 +973,7 @@ impl<'a> Compiler<'a> {
             width_px,
             link_url,
         });
-        format!("<<MD2TYPST_REMOTE_IMG_{id}>>")
+        self.format_token("REMOTE_IMG", &id)
     }
 
     fn register_data_image(
@@ -849,7 +993,7 @@ impl<'a> Compiler<'a> {
             width_px,
             link_url,
         });
-        format!("<<MD2TYPST_DATA_IMG_{id}>>")
+        self.format_token("DATA_IMG", &id)
     }
 
     fn register_local_image(
@@ -871,7 +1015,28 @@ impl<'a> Compiler<'a> {
             width_px,
             link_url,
         });
-        Some(format!("<<MD2TYPST_LOCAL_IMG_{id}>>"))
+        Some(self.format_token("LOCAL_IMG", &id))
+    }
+
+    fn is_supported_local_image_ext(path: &Path) -> bool {
+        path.extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|ext| {
+                matches!(
+                    ext.to_ascii_lowercase().as_str(),
+                    "png"
+                        | "jpg"
+                        | "jpeg"
+                        | "gif"
+                        | "webp"
+                        | "svg"
+                        | "bmp"
+                        | "tif"
+                        | "tiff"
+                        | "ico"
+                        | "avif"
+                )
+            })
     }
 
     fn resolve_local_asset_path(&self, raw_url: &str) -> Option<PathBuf> {
@@ -884,15 +1049,30 @@ impl<'a> Compiler<'a> {
             .and_then(|s| s.strip_suffix('>'))
             .unwrap_or(trimmed);
         let no_query = no_angles.split(['?', '#']).next().unwrap_or("");
-        if no_query.to_ascii_lowercase().starts_with("file://") {
-            Some(normalize_path(&decode_file_url(no_query)?))
+        let candidate = if no_query.to_ascii_lowercase().starts_with("file://") {
+            decode_file_url(no_query)?
         } else {
             let decoded = percent_decode(no_query);
             if decoded.is_empty() {
                 return None;
             }
-            Some(normalize_path(&self.source_dir.join(&decoded)))
+            self.source_dir.join(&decoded)
+        };
+        let norm_base = normalize_path(&self.source_dir);
+        let norm_resolved = normalize_path(&candidate);
+        if !norm_resolved.starts_with(&norm_base) {
+            return None;
         }
+        if let (Ok(canon_base), Ok(canon_resolved)) =
+            (self.source_dir.canonicalize(), norm_resolved.canonicalize())
+            && !canon_resolved.starts_with(&canon_base)
+        {
+            return None;
+        }
+        if !Self::is_supported_local_image_ext(&norm_resolved) {
+            return None;
+        }
+        Some(norm_resolved)
     }
 
     fn register_local_asset(&mut self, raw_url: &str) -> Option<(PathBuf, String)> {
@@ -968,9 +1148,15 @@ impl<'a> Compiler<'a> {
             }
             NodeValue::Link(link) => {
                 let url = link.url.trim();
+                let was_in_link = self.in_link;
+                self.in_link = true;
                 let mut label = self.render_inlines(node);
+                self.in_link = was_in_link;
                 if label.is_empty() {
                     label = escape_typst_text(url);
+                }
+                if was_in_link {
+                    return label;
                 }
                 if url.starts_with('#') {
                     if let Some(label_id) = self.resolve_anchor_label(url) {
@@ -999,13 +1185,21 @@ impl<'a> Compiler<'a> {
             NodeValue::Math(math) => {
                 let expr = latex_to_typst_math(&math.literal);
                 if expr.starts_with("#raw(") {
-                    expr
+                    if math.display_math {
+                        format!("#align(center)[{expr}]")
+                    } else {
+                        expr
+                    }
+                } else if math.display_math {
+                    format!("$ {expr} $")
                 } else {
                     format!("${expr}$")
                 }
             }
             NodeValue::FootnoteReference(fref) => {
-                if let Some(&fn_node) = self.footnote_defs.get(&fref.name) {
+                if let Some(&fn_node) = self.footnote_defs.get(&fref.name)
+                    && self.visiting_footnotes.insert(fref.name.clone())
+                {
                     let mut parts = Vec::new();
                     for child in fn_node.children() {
                         let rendered = if matches!(child.data.borrow().value, NodeValue::Paragraph)
@@ -1018,6 +1212,7 @@ impl<'a> Compiler<'a> {
                             parts.push(rendered);
                         }
                     }
+                    self.visiting_footnotes.remove(&fref.name);
                     format!("#footnote[{}]", parts.join(" ").trim())
                 } else {
                     escape_typst_text(&format!("[^{}]", fref.name))
@@ -1072,7 +1267,7 @@ impl<'a> Compiler<'a> {
             for i in 0..ncols {
                 let inner = cells
                     .get(i)
-                    .map(|&cell| compiler.render_inlines(cell))
+                    .map(|&cell| escape_paragraph_line_starts(&compiler.render_inlines(cell)))
                     .unwrap_or_default();
                 out.push(format!("[{inner}]"));
             }
@@ -1120,9 +1315,45 @@ impl<'a> Compiler<'a> {
             return out;
         }
 
+        let all_tasks = !ordered
+            && !items.is_empty()
+            && items
+                .iter()
+                .all(|item| matches!(item.data.borrow().value, NodeValue::TaskItem(_)));
+        if all_tasks {
+            let mut out = format!("{pad}#list(marker: none,");
+            for item in items {
+                let prefix_check = match item.data.borrow().value {
+                    NodeValue::TaskItem(Some(_)) => {
+                        "#box(width: 0.78em, height: 0.78em, baseline: 0.08em, radius: 1.5pt, fill: rgb(\"#2563EB\"), stroke: 0.7pt + rgb(\"#2563EB\"), align(center + horizon, text(size: 0.62em, weight: \"bold\", fill: white)[✓]))#h(0.35em)"
+                    }
+                    NodeValue::TaskItem(None) => {
+                        "#box(width: 0.78em, height: 0.78em, baseline: 0.08em, radius: 1.5pt, stroke: 0.75pt + luma(140))#h(0.35em)"
+                    }
+                    _ => "",
+                };
+                let mut parts = Vec::new();
+                for child in item.children() {
+                    let rendered = if matches!(child.data.borrow().value, NodeValue::Paragraph) {
+                        self.render_paragraph(child)
+                    } else {
+                        self.render_block(child, 0)
+                    };
+                    if !rendered.trim().is_empty() {
+                        parts.push(rendered);
+                    }
+                }
+                let joined = parts.join("\n\n");
+                out.push_str(&format!("\n{pad}  [{prefix_check}{joined}],"));
+            }
+            out.push_str(&format!("\n{pad})"));
+            return out;
+        }
+
         let marker = if ordered { "+" } else { "-" };
         let mut out = Vec::new();
         for item in items {
+            let is_task = matches!(item.data.borrow().value, NodeValue::TaskItem(_));
             let prefix_check = match item.data.borrow().value {
                 NodeValue::TaskItem(Some(_)) => {
                     "#box(width: 0.78em, height: 0.78em, baseline: 0.08em, radius: 1.5pt, fill: rgb(\"#2563EB\"), stroke: 0.7pt + rgb(\"#2563EB\"), align(center + horizon, text(size: 0.62em, weight: \"bold\", fill: white)[✓]))#h(0.35em)"
@@ -1134,11 +1365,11 @@ impl<'a> Compiler<'a> {
             };
             let item_children: Vec<&'a AstNode<'a>> = item.children().collect();
             if item_children.is_empty() {
-                out.push(
-                    format!("{pad}{marker} {prefix_check}")
-                        .trim_end()
-                        .to_string(),
-                );
+                if is_task {
+                    out.push(format!("{pad}#list(marker: none, [{prefix_check}])"));
+                } else {
+                    out.push(format!("{pad}{marker}"));
+                }
                 continue;
             }
             let first = item_children[0];
@@ -1158,7 +1389,11 @@ impl<'a> Compiler<'a> {
                 let b = self.render_block(first, indent_level + 1);
                 format!("{prefix_check}{}", b.trim_start())
             };
-            out.push(format!("{pad}{marker} {first_text}"));
+            if is_task {
+                out.push(format!("{pad}#list(marker: none, [{first_text}])"));
+            } else {
+                out.push(format!("{pad}{marker} {first_text}"));
+            }
 
             for &sub in &item_children[1..] {
                 if matches!(sub.data.borrow().value, NodeValue::List(_)) {
@@ -1444,7 +1679,7 @@ impl<'a> Compiler<'a> {
                         id: id.clone(),
                         code: cb.literal.clone(),
                     });
-                    return format!("<<MD2TYPST_MERMAID_{id}>>");
+                    return self.format_token("MERMAID", &id);
                 }
                 let mut max_ticks = 0usize;
                 let mut run = 0usize;
@@ -1503,9 +1738,26 @@ impl<'a> Compiler<'a> {
     }
 }
 
+pub fn placeholder_token(nonce: &str, kind: &str, id: &str) -> String {
+    if nonce.is_empty() {
+        format!("<<MD2TYPST_{kind}_{id}>>")
+    } else {
+        format!("<<MD2TYPST_{nonce}_{kind}_{id}>>")
+    }
+}
+
+#[cfg(test)]
 pub fn compile_markdown_to_typst(
     markdown_text: &str,
     options: &CompileMdOptions,
+) -> CompiledMarkdown {
+    compile_markdown_to_typst_with_nonce(markdown_text, options, "")
+}
+
+pub fn compile_markdown_to_typst_with_nonce(
+    markdown_text: &str,
+    options: &CompileMdOptions,
+    token_nonce: &str,
 ) -> CompiledMarkdown {
     let arena = Arena::new();
     let opts = comrak_options();
@@ -1537,6 +1789,8 @@ pub fn compile_markdown_to_typst(
     let mut compiler = Compiler {
         source_dir,
         assets_rel_dir: options.assets_rel_dir.clone(),
+        token_nonce: token_nonce.to_string(),
+        in_link: false,
         shift_headings: options.shift_headings,
         mermaid_blocks: Vec::new(),
         local_assets: Vec::new(),
@@ -1547,6 +1801,7 @@ pub fn compile_markdown_to_typst(
         asset_map: HashMap::new(),
         used_names: HashSet::new(),
         footnote_defs,
+        visiting_footnotes: HashSet::new(),
         heading_labels,
         anchor_to_label,
     };
@@ -1582,6 +1837,7 @@ pub fn compile_markdown_to_typst(
         data_images: compiler.data_images,
         remote_images: compiler.remote_images,
         warnings: compiler.warnings,
+        token_nonce: compiler.token_nonce,
     }
 }
 
@@ -1665,7 +1921,7 @@ mod tests {
 
     #[test]
     fn splits_single_newline_paragraph_images_and_parses_width_hints() {
-        let md = "如下图：\n![gcovr_xxx_detail.png](https://example.com/1.png)\n文件名较之前带上了下划线，如下图：\n![gcovr_xxx_main.png|612](https://example.com/2.png)\n后续说明。[文件](file:///C:/img/test.png)\n![小图|320](file:///C:/img/local%20pic.png)\n";
+        let md = "如下图：\n![gcovr_xxx_detail.png](https://example.com/1.png)\n文件名较之前带上了下划线，如下图：\n![gcovr_xxx_main.png|612](https://example.com/2.png)\n后续说明。[文件](file:///C:/img/test.png)\n![小图|320](file:///C:/docs/img/local%20pic.png)\n";
         let out = compile_markdown_to_typst(
             md,
             &CompileMdOptions {
@@ -1694,7 +1950,7 @@ mod tests {
         assert!(out.local_images[0].is_block);
         assert_eq!(
             out.local_assets[0].src_abs_path,
-            PathBuf::from("C:/img/local pic.png")
+            PathBuf::from("C:/docs/img/local pic.png")
         );
         assert_eq!(
             format_typst_image("spec.assets/a.png", true, Some(612), None),
@@ -1816,6 +2072,65 @@ mod tests {
         assert!(out.typst_body.contains("$frac(a, b)$"));
         assert!(out.typst_body.contains("<<MD2TYPST_MERMAID_mmd-1>>"));
         assert!(out.typst_body.contains("[✓]"));
+        assert!(!out.typst_body.contains("- #box("));
         assert_eq!(out.mermaid_blocks.len(), 1);
+    }
+
+    #[test]
+    fn handles_display_math_nested_latex_escaping_and_cyclic_footnotes() {
+        let md = "行内 $a\\times b$ 与嵌套 $\\frac{x^{2}}{y} + \\sqrt{\\alpha + \\beta}$。\n\n$$\n\\int_0^\\infty e^{-x} dx\n$$\n\n反引号 `a` 与多行：  \n= 假标题\n\n循环引用[^a] 与多注释 <!-- 1 --> 可见 <!-- 2 -->\n\n[^a]: 前段[^b]\n[^b]: 回指[^a]\n";
+        let out = compile_markdown_to_typst(
+            md,
+            &CompileMdOptions {
+                source_path: PathBuf::from("C:/docs/spec.md"),
+                assets_rel_dir: "spec.assets".into(),
+                shift_headings: false,
+                review_nav_to_quote: false,
+            },
+        );
+        assert!(out.typst_body.contains("$a times b$"));
+        assert!(
+            out.typst_body
+                .contains("$frac(x^(2), y) + sqrt(alpha + beta)$")
+        );
+        assert!(
+            out.typst_body.contains("$ integral_0^infinity e^(-x) dx $"),
+            "unexpected typst_body:\n{}",
+            out.typst_body
+        );
+        assert!(out.typst_body.contains("\\= 假标题"));
+        assert!(out.typst_body.contains("#footnote["));
+        assert!(out.typst_body.contains("可见"));
+        assert!(!is_html_comment("<!-- a --> text <!-- b -->"));
+        assert!(is_html_comment("<!-- a --> <!-- b -->"));
+        assert!(escape_typst_text("`code`").contains("\\`code\\`"));
+        assert_eq!(
+            format_typst_image(
+                "spec.assets/icon.png",
+                false,
+                Some(24),
+                Some("https://example.com")
+            ),
+            "#box(link(\"https://example.com\", image(\"spec.assets/icon.png\", width: 18pt)))"
+        );
+    }
+
+    #[test]
+    fn blocks_local_asset_path_traversal_and_non_images() {
+        let md = "![traversal](../../secret.png)\n\n![outside](file:///C:/Windows/win.png)\n\n![notimg](./notes.txt)\n\n![ok](./imgs/ok.png)\n";
+        let out = compile_markdown_to_typst(
+            md,
+            &CompileMdOptions {
+                source_path: PathBuf::from("C:/docs/spec.md"),
+                assets_rel_dir: "spec.assets".into(),
+                shift_headings: false,
+                review_nav_to_quote: false,
+            },
+        );
+        assert_eq!(out.local_assets.len(), 1);
+        assert_eq!(
+            out.local_assets[0].src_abs_path,
+            PathBuf::from("C:/docs/imgs/ok.png")
+        );
     }
 }

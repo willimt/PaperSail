@@ -163,7 +163,7 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "本地词典暂无释义" => "No definition in the local dictionary",
         "导入词典目录" => "Import dictionary folder",
         "正在加载本地词库…" => "Loading the local dictionary…",
-        "内置文字词典" => "text dictionaries",
+        "内置文字词典" => "Built-in text dictionaries",
         "重试" => "Retry",
         "划词与词条" => "Word lookup",
         "双击英文单词查词" => "Look up words on double-click",

@@ -1,7 +1,8 @@
 use crate::i18n::tr;
 use async_channel::Receiver;
+use sha2::{Digest, Sha256};
 use std::collections::hash_map::DefaultHasher;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::{File, OpenOptions};
 use std::hash::{Hash, Hasher};
 use std::io::{self, Read, Write};
@@ -30,6 +31,25 @@ use windows::core::HSTRING;
 
 const MAX_REQUEST: usize = 8 * 1024 * 1024;
 
+fn profile_pipe_suffix(override_dir: Option<&OsStr>) -> String {
+    match override_dir {
+        Some(dir) => {
+            let digest = Sha256::digest(dir.as_encoded_bytes());
+            let mut hex = String::with_capacity(16);
+            for b in &digest[..8] {
+                use std::fmt::Write as _;
+                let _ = write!(hex, "{b:02x}");
+            }
+            hex
+        }
+        None => {
+            let mut profile = DefaultHasher::new();
+            None::<OsString>.hash(&mut profile);
+            format!("{:x}", profile.finish())
+        }
+    }
+}
+
 // A named pipe elects the first reader and queues Explorer requests even while its window loads.
 pub fn connect(
     paths: &[PathBuf],
@@ -38,13 +58,9 @@ pub fn connect(
     let user = crate::preferences::current_user_sid().ok_or_else(io::Error::last_os_error)?;
     let mut session = 0;
     unsafe { ProcessIdToSessionId(std::process::id(), &mut session)? };
-    let mut profile = DefaultHasher::new();
-    crate::preferences::data_dir_override().hash(&mut profile);
     // Keep one reader per profile even while an older release is still running.
-    let name = format!(
-        r"\\.\pipe\PaperRipple.tabs.v1.{session}.{user}.{:x}",
-        profile.finish()
-    );
+    let suffix = profile_pipe_suffix(crate::preferences::data_dir_override().as_deref());
+    let name = format!(r"\\.\pipe\PaperRipple.tabs.v1.{session}.{user}.{suffix}");
     connect_at(&name, paths, launch_updated)
 }
 
@@ -54,9 +70,10 @@ fn connect_at(
     launch_updated: impl FnOnce() -> bool,
 ) -> io::Result<Option<Receiver<Vec<PathBuf>>>> {
     let name_path = Path::new(name);
+    let mut encoded: Option<Vec<u8>> = None;
     let deadline = Instant::now() + Duration::from_secs(6);
     loop {
-        match forward(name_path, paths) {
+        match forward_with_cache(name_path, paths, &mut encoded) {
             Ok(()) => return Ok(None),
             Err(e) if e.kind() == io::ErrorKind::NotFound => break,
             Err(e) if Instant::now() < deadline && retry_pipe(&e) => {
@@ -78,7 +95,7 @@ fn connect_at(
                 &wide,
                 PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
                 PIPE_REJECT_REMOTE_CLIENTS,
-                1,
+                4,
                 256,
                 65536,
                 0,
@@ -98,7 +115,7 @@ fn connect_at(
         {
             return Err(error);
         }
-        match forward(name_path, paths) {
+        match forward_with_cache(name_path, paths, &mut encoded) {
             Ok(()) => return Ok(None),
             Err(e)
                 if Instant::now() < deadline
@@ -115,11 +132,13 @@ fn retry_pipe(e: &io::Error) -> bool {
     e.raw_os_error() == Some(ERROR_PIPE_BUSY.0 as i32)
         || matches!(
             e.kind(),
-            io::ErrorKind::BrokenPipe | io::ErrorKind::UnexpectedEof
+            io::ErrorKind::BrokenPipe
+                | io::ErrorKind::ConnectionReset
+                | io::ErrorKind::UnexpectedEof
         )
 }
 
-fn forward(name: &Path, paths: &[PathBuf]) -> io::Result<()> {
+fn encode_paths(paths: &[PathBuf]) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     for path in paths {
         for unit in std::path::absolute(path)?
@@ -136,11 +155,23 @@ fn forward(name: &Path, paths: &[PathBuf]) -> io::Result<()> {
             tr("一次打开的文件路径过多"),
         ));
     }
+    Ok(bytes)
+}
+
+fn forward_with_cache(
+    name: &Path,
+    paths: &[PathBuf],
+    encoded: &mut Option<Vec<u8>>,
+) -> io::Result<()> {
     let mut pipe = OpenOptions::new()
         .read(true)
         .write(true)
         .security_qos_flags(SECURITY_IDENTIFICATION.0)
         .open(name)?;
+    let bytes = match encoded {
+        Some(existing) => existing,
+        None => encoded.insert(encode_paths(paths)?),
+    };
     let mut pid = 0;
     unsafe {
         if GetNamedPipeServerProcessId(HANDLE(pipe.as_raw_handle()), &mut pid).is_ok() {
@@ -148,13 +179,18 @@ fn forward(name: &Path, paths: &[PathBuf]) -> io::Result<()> {
         }
     }
     pipe.write_all(&(bytes.len() as u32).to_le_bytes())?;
-    pipe.write_all(&bytes)?;
+    pipe.write_all(bytes)?;
     let mut accepted = [0];
     pipe.read_exact(&mut accepted)?;
     if accepted != [1] {
         return Err(io::Error::other(tr("阅读器未接收文件列表")));
     }
     Ok(())
+}
+
+#[cfg(test)]
+fn forward(name: &Path, paths: &[PathBuf]) -> io::Result<()> {
+    forward_with_cache(name, paths, &mut None)
 }
 
 fn listen(mut pipe: File, tx: async_channel::Sender<Vec<PathBuf>>) {
@@ -220,5 +256,21 @@ mod tests {
         assert_eq!(receiver.recv_blocking().unwrap(), [document]);
         receiver.close();
         let _ = forward(Path::new(&name), &[]);
+    }
+
+    #[test]
+    fn shutdown_retry_and_deterministic_profile_pipe_suffixes() {
+        assert!(retry_pipe(&io::Error::from(io::ErrorKind::ConnectionReset)));
+        let mut legacy = DefaultHasher::new();
+        None::<OsString>.hash(&mut legacy);
+        assert_eq!(profile_pipe_suffix(None), format!("{:x}", legacy.finish()));
+        assert_eq!(
+            profile_pipe_suffix(Some(OsStr::new("D:\\Profiles\\Work"))),
+            profile_pipe_suffix(Some(OsStr::new("D:\\Profiles\\Work")))
+        );
+        assert_ne!(
+            profile_pipe_suffix(Some(OsStr::new("D:\\Profiles\\Work"))),
+            profile_pipe_suffix(Some(OsStr::new("D:\\Profiles\\Home")))
+        );
     }
 }

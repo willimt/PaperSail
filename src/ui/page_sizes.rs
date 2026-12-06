@@ -5,6 +5,7 @@ const CHUNK: usize = 128;
 #[derive(Default)]
 pub(super) struct PageSizeLoader {
     measured: Vec<bool>,
+    failures: Vec<u8>,
     first_missing: usize,
     pending_layout: std::collections::BTreeSet<usize>,
     pub(super) task: Option<Task<()>>,
@@ -12,8 +13,10 @@ pub(super) struct PageSizeLoader {
 
 impl PageSizeLoader {
     pub(super) fn new(count: usize, initial: Range<usize>) -> Self {
+        let chunks = count.div_ceil(CHUNK);
         let mut this = Self {
-            measured: vec![false; count.div_ceil(CHUNK)],
+            measured: vec![false; chunks],
+            failures: vec![0; chunks],
             ..Self::default()
         };
         for chunk in initial.start / CHUNK..initial.end.div_ceil(CHUNK) {
@@ -30,22 +33,34 @@ impl PageSizeLoader {
         count: usize,
         visible: Range<usize>,
         reference: Option<usize>,
-    ) -> Option<Range<usize>> {
+    ) -> Option<(Range<usize>, bool)> {
         if self.first_missing >= self.measured.len() {
             return None;
         }
-        let chunk = (visible.start / CHUNK..visible.end.div_ceil(CHUNK))
+        let urgent = (visible.start / CHUNK..visible.end.div_ceil(CHUNK))
             .chain(reference.map(|page| page / CHUNK))
-            .find(|&i| !self.measured[i])
-            .unwrap_or(self.first_missing);
+            .find(|&i| !self.measured[i]);
+        let (chunk, is_urgent) = match urgent {
+            Some(c) => (c, true),
+            None => (self.first_missing, false),
+        };
         let start = chunk * CHUNK;
-        Some(start..(start + CHUNK).min(count))
+        Some((start..(start + CHUNK).min(count), is_urgent))
     }
 
     fn finish(&mut self, chunk: usize) {
         self.measured[chunk] = true;
         while self.measured.get(self.first_missing) == Some(&true) {
             self.first_missing += 1;
+        }
+    }
+
+    fn fail(&mut self, chunk: usize) {
+        if let Some(count) = self.failures.get_mut(chunk) {
+            *count = count.saturating_add(1);
+            if *count >= 3 {
+                self.finish(chunk);
+            }
         }
     }
 
@@ -70,7 +85,7 @@ impl Reader {
         if self.page_sizes.task.is_some() || (self.cache.is_empty() && self.failed.is_empty()) {
             return;
         }
-        let Some(range) = self.page_sizes.next_range(
+        let Some((range, urgent)) = self.page_sizes.next_range(
             self.count,
             self.visible.clone(),
             self.reference.as_ref().map(|r| r.page),
@@ -78,7 +93,7 @@ impl Reader {
             return;
         };
         let document = self.document_id;
-        let request = self.worker.measure(document, range.clone());
+        let request = self.worker.measure(document, range.clone(), urgent);
         self.page_sizes.task = Some(cx.spawn(async move |this, cx| {
             let result = request.await;
             let _ = this.update(cx, |r, cx| {
@@ -88,8 +103,8 @@ impl Reader {
                     return;
                 }
                 let chunk = range.start / CHUNK;
-                r.page_sizes.finish(chunk);
                 if let Ok(Ok(measured)) = result {
+                    r.page_sizes.finish(chunk);
                     let anchor = r.current_position();
                     for (i, size) in range.zip(measured) {
                         if let Some(size) = size
@@ -114,6 +129,8 @@ impl Reader {
                             }
                         }
                     }
+                } else {
+                    r.page_sizes.fail(chunk);
                 }
                 // Off-screen changes accumulate until needed or the scan ends.
                 if r.page_sizes.first_missing == r.page_sizes.measured.len()
@@ -133,12 +150,21 @@ mod tests {
     #[test]
     fn measure_visible_chunks_before_scanning_offscreen_pages() {
         let mut loader = PageSizeLoader::new(300, 0..3);
-        assert_eq!(loader.next_range(300, 295..299, Some(140)), Some(256..300));
+        assert_eq!(
+            loader.next_range(300, 295..299, Some(140)),
+            Some((256..300, true))
+        );
         loader.finish(2);
-        assert_eq!(loader.next_range(300, 295..299, Some(140)), Some(128..256));
-        assert_eq!(loader.next_range(300, 295..299, None), Some(0..128));
+        assert_eq!(
+            loader.next_range(300, 295..299, Some(140)),
+            Some((128..256, true))
+        );
+        assert_eq!(
+            loader.next_range(300, 295..299, None),
+            Some((0..128, false))
+        );
         loader.finish(0);
-        assert_eq!(loader.next_range(300, 2..3, None), Some(128..256));
+        assert_eq!(loader.next_range(300, 2..3, None), Some((128..256, false)));
         loader.finish(1);
         assert_eq!(loader.next_range(300, 140..145, None), None);
         assert_eq!(PageSizeLoader::new(3, 0..3).next_range(3, 0..1, None), None);

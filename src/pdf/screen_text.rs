@@ -2,6 +2,25 @@ use super::{Api, GetProcAddress, Module, OwnedHandle, RasterRegion, Raw};
 use std::cell::RefCell;
 use std::ffi::c_int;
 
+fn has_visible_annotations(api: &Api, page: Raw) -> bool {
+    let count = unsafe { (api.FPDFPage_GetAnnotCount)(page) };
+    for i in 0..count {
+        let raw = unsafe { (api.FPDFPage_GetAnnot)(page, i) };
+        if raw.is_null() {
+            continue;
+        }
+        let annot = OwnedHandle {
+            raw,
+            close: api.FPDFPage_CloseAnnot,
+        };
+        // FPDF_ANNOT_LINK = 2; link hotspots do not paint pixels behind text.
+        if unsafe { (api.FPDFAnnot_GetSubtype)(annot.raw) } != 2 {
+            return true;
+        }
+    }
+    false
+}
+
 // These inspection and activation APIs are optional for user-supplied PDFium DLLs.
 pub(super) struct TextApi {
     is_active: unsafe extern "system" fn(Raw, *mut c_int) -> c_int,
@@ -59,6 +78,11 @@ impl TextApi {
         })
     }
 
+    pub(super) fn clear_backdrop(&self) {
+        let mut backdrop = self.backdrop.borrow_mut();
+        *backdrop = Vec::new();
+    }
+
     pub(super) fn enhance(
         &self,
         api: &Api,
@@ -78,8 +102,7 @@ impl TextApi {
         }
         // Removing every page object leaves the original opaque white bitmap untouched.
         // Form XObjects also count as visited, so nested or mixed content keeps the backdrop pass.
-        if text.objects.len() == text.visited && unsafe { (api.FPDFPage_GetAnnotCount)(page) } == 0
-        {
+        if text.objects.len() == text.visited && !has_visible_annotations(api, page) {
             strengthen_white(pixels, text.lightest_ink);
             return;
         }
@@ -141,9 +164,9 @@ impl TextApi {
                 text.lightest_ink,
             );
         }
-        if backdrop.capacity() > 16 * 1024 * 1024 {
+        if backdrop.capacity() > 4 * 1024 * 1024 {
             backdrop.clear();
-            backdrop.shrink_to(16 * 1024 * 1024);
+            backdrop.shrink_to(4 * 1024 * 1024);
         }
     }
 
@@ -412,11 +435,13 @@ mod tests {
         let path = dir.path().join("text-backdrop.pdf");
         // The existing fixture has black text and visible annotations. Change one
         // property at a time while keeping the page size and its original fonts.
-        for (name, keep_annotations, extra, needs_backdrop) in [
-            ("pure text", false, "", false),
-            ("annotated", true, "", true),
+        for (name, keep_annotations, link_only, extra, needs_backdrop) in [
+            ("pure text", false, false, "", false),
+            ("link only", true, true, "", false),
+            ("annotated", true, false, "", true),
             (
                 "colored text",
+                false,
                 false,
                 "q 1 0 0 rg BT /F1 12 Tf 40 50 Td (red) Tj ET Q",
                 true,
@@ -424,17 +449,21 @@ mod tests {
             (
                 "transparent text",
                 false,
+                false,
                 "q /Faded gs BT /F1 12 Tf 40 50 Td (gray) Tj ET Q",
                 true,
             ),
-            ("graphic", false, "q 0.8 g 20 40 100 35 re f Q", true),
-            ("nested form", false, "q /Shape Do Q", true),
+            ("graphic", false, false, "q 0.8 g 20 40 100 35 re f Q", true),
+            ("nested form", false, false, "q /Shape Do Q", true),
         ] {
             let mut copy = lopdf::Document::load(&source.path).unwrap();
             let first = copy.get_pages()[&1];
             let page = copy.get_object_mut(first).unwrap().as_dict_mut().unwrap();
             if !keep_annotations {
                 page.remove(b"Annots");
+            } else if link_only {
+                // Keep only the Link annotation (object 13) so visible annotations are absent.
+                page.set("Annots", vec![lopdf::Object::Reference((13, 0))]);
             }
             let resources = page.get_mut(b"Resources").unwrap().as_dict_mut().unwrap();
             resources.set(

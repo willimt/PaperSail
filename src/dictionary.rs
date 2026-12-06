@@ -224,7 +224,10 @@ impl Dictionary {
                 path.display()
             )
         })?;
-        let mut bytes = Vec::new();
+        let cap = file.metadata().ok().map_or(0, |m| {
+            (m.len() as usize).saturating_mul(3).min(sumatra::LIMIT)
+        });
+        let mut bytes = Vec::with_capacity(cap);
         flate2::read::GzDecoder::new(BufReader::new(file))
             .take(sumatra::LIMIT as u64 + 1)
             .read_to_end(&mut bytes)
@@ -243,7 +246,7 @@ impl Dictionary {
     pub fn custom_len(&self) -> usize {
         self.custom.len()
     }
-    pub fn remove_custom(&mut self) -> Result<(), String> {
+    pub fn remove_custom_files() -> Result<(), String> {
         let dir = data_dir()?;
         for name in ["dictionary.tsv", "dictionary.local"] {
             if let Err(error) = std::fs::remove_file(dir.join(name))
@@ -252,8 +255,11 @@ impl Dictionary {
                 return Err(error.to_string());
             }
         }
-        self.custom = Entries::default();
         Ok(())
+    }
+
+    pub fn clear_custom(&mut self) {
+        self.custom = Entries::default();
     }
 
     fn parse_local(bytes: &[u8]) -> Result<Entries, String> {

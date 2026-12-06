@@ -4,9 +4,16 @@ param(
     [string]$OutputDirectory = (Join-Path $PSScriptRoot '../dist/update-site'),
     [string]$Version,
     [switch]$PruneUnusedBlocks,
-    [string]$SigningKeyBase64
+    [string]$SigningKeyBase64,
+    [switch]$RequireSignature
 )
 $ErrorActionPreference='Stop'
+if ($RequireSignature -and [string]::IsNullOrWhiteSpace($SigningKeyBase64)) {
+    throw 'SigningKeyBase64 is required when -RequireSignature is specified.'
+}
+if ($PSBoundParameters.ContainsKey('SigningKeyBase64') -and [string]::IsNullOrWhiteSpace($SigningKeyBase64)) {
+    throw 'SigningKeyBase64 cannot be empty or whitespace when explicitly specified.'
+}
 if (!$Version) {
     $cargo = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../Cargo.toml') -Raw
     $Version = [regex]::Match($cargo,'(?ms)^\[package\]\s+.*?^version\s*=\s*"([^"]+)"').Groups[1].Value
@@ -26,7 +33,7 @@ $blocks=Join-Path $out 'blocks'
 [void][IO.Directory]::CreateDirectory($blocks)
 # Git on Windows must preserve the exact bytes addressed by each block hash.
 [IO.File]::WriteAllText((Join-Path $out '.gitattributes'),"blocks/* -text`n",[Text.UTF8Encoding]::new($false))
-$files=@('PaperSail.exe','pdfium.dll','vcruntime140.dll','PaperSail.portable','dictionaries/sumatra-text-v1.pack.gz' | ForEach-Object {Get-Item -LiteralPath (Join-Path $source $_)})
+$files=@('PaperSail.exe','pdfium.dll','vcruntime140.dll','PaperSail.portable','dictionaries/sumatra-text-v1.pack.gz','tools/mermaid.min.js.gz' | ForEach-Object {Get-Item -LiteralPath (Join-Path $source $_)})
 $files+=@(Get-ChildItem -LiteralPath (Join-Path $source 'licenses') -File -Recurse | Sort-Object FullName)
 $size=262144
 
@@ -81,7 +88,7 @@ function Write-AtomicUtf8([string]$Destination,[string]$Text) {
     } finally { if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp } }
 }
 
-if ($SigningKeyBase64) {
+if (![string]::IsNullOrWhiteSpace($SigningKeyBase64)) {
     if (!('UpdateFeedSigner' -as [type])) {
         Add-Type -LiteralPath (Join-Path $PSScriptRoot 'UpdateFeedSigner.cs')
     }
@@ -93,18 +100,41 @@ function Write-Manifest([string]$Name,[string]$Product,$Files) {
     $destination=Join-Path $out $Name
     Write-AtomicUtf8 $destination $json
     $sigPath="$destination.sig"
-    if ($SigningKeyBase64) {
+    if (![string]::IsNullOrWhiteSpace($SigningKeyBase64)) {
         [UpdateFeedSigner]::SignManifestFile($destination, $sigPath, $SigningKeyBase64)
+        if (!(Test-Path -LiteralPath $sigPath -PathType Leaf)) {
+            throw "Expected manifest signature file was not created: $sigPath"
+        }
     } elseif (Test-Path -LiteralPath $sigPath -PathType Leaf) {
         Remove-Item -LiteralPath $sigPath
     }
 }
 
+$previousReferenced=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+if ($PruneUnusedBlocks) {
+    foreach ($manifestName in @('papersail.json','folioferry.json','manifest.json')) {
+        $existingPath=Join-Path $out $manifestName
+        if (!(Test-Path -LiteralPath $existingPath -PathType Leaf)) { continue }
+        try {
+            $previousManifest=Get-Content -LiteralPath $existingPath -Raw | ConvertFrom-Json
+            foreach ($previousFile in @($previousManifest.files)) {
+                foreach ($hash in @($previousFile.blocks)) {
+                    if (![string]::IsNullOrWhiteSpace($hash)) {
+                        [void]$previousReferenced.Add("$hash.gz")
+                    }
+                }
+            }
+        } catch {
+            Write-Warning "Could not parse existing manifest '$manifestName' before pruning blocks: $_"
+        }
+    }
+}
+
 Write-Manifest 'papersail.json' 'PaperSail' $records
 # Previously installed launchers validate these exact names and allowlists
-# (which exclude the external dictionary directory).
+# (which exclude the external dictionary and tools directories).
 $folioRecords=foreach ($record in $records) {
-    if ($record.path -like 'dictionaries/*') { continue }
+    if ($record.path -like 'dictionaries/*' -or $record.path -like 'tools/*') { continue }
     $legacyPath=switch ($record.path) {
         'PaperSail.exe' { 'FolioFerry.exe' }
         'PaperSail.portable' { 'FolioFerry.portable' }
@@ -115,7 +145,7 @@ $folioRecords=foreach ($record in $records) {
 Write-Manifest 'folioferry.json' 'FolioFerry' $folioRecords
 
 $rippleRecords=foreach ($record in $records) {
-    if ($record.path -like 'dictionaries/*') { continue }
+    if ($record.path -like 'dictionaries/*' -or $record.path -like 'tools/*') { continue }
     $legacyPath=switch ($record.path) {
         'PaperSail.exe' { 'PaperRipple.exe' }
         'PaperSail.portable' { 'PaperRipple.portable' }
@@ -126,7 +156,7 @@ $rippleRecords=foreach ($record in $records) {
 Write-Manifest 'manifest.json' 'PaperRipple' $rippleRecords
 
 if ($PruneUnusedBlocks) {
-    $referenced=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $referenced=[Collections.Generic.HashSet[string]]::new($previousReferenced, [StringComparer]::OrdinalIgnoreCase)
     foreach ($record in $records) {
         foreach ($hash in $record.blocks) {
             [void]$referenced.Add("$hash.gz")

@@ -67,6 +67,7 @@ pub(crate) struct SettingsWindow {
     pub(super) reader: Entity<Reader>,
     // The chooser owns the 16 Windows custom swatches until it returns.
     pub(super) picker_swatches: Option<[COLORREF; 16]>,
+    draft_summary: Option<(usize, u64)>,
     filter: Entity<FindInput>,
     shortcut_scroll: ScrollHandle,
     owner: AnyWindowHandle,
@@ -148,6 +149,7 @@ impl SettingsWindow {
                     shortcut_scroll: ScrollHandle::new(),
                     owner,
                     picker_swatches: Some([COLORREF(0xffffff); 16]),
+                    draft_summary: None,
                     focus: cx.focus_handle(),
                     _subscriptions: subscriptions,
                     corner_subscription: None,
@@ -170,6 +172,20 @@ impl SettingsWindow {
         Ok(handle)
     }
 
+    pub(crate) fn refresh_draft_summary(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let summary = cx
+                .background_executor()
+                .spawn(async move { crate::ui::draft_summary() })
+                .await;
+            let _ = this.update(cx, |win, cx| {
+                win.draft_summary = Some(summary);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn reveal(
         &mut self,
         section: Option<usize>,
@@ -183,6 +199,7 @@ impl SettingsWindow {
             }
             r.refresh_shared_data(cx);
         });
+        self.refresh_draft_summary(cx);
         if section.is_some() && !self.filter.read(cx).value().is_empty() {
             self.filter.update(cx, |f, cx| f.clear(cx));
         }
@@ -274,7 +291,13 @@ impl Render for SettingsWindow {
         let (titlebar, body, border) = self.reader.update(cx, |r, cx| {
             (
                 r.settings_titlebar(window, cx),
-                r.settings_view(window, cx, &self.filter, &self.shortcut_scroll),
+                r.settings_view(
+                    window,
+                    cx,
+                    &self.filter,
+                    &self.shortcut_scroll,
+                    self.draft_summary,
+                ),
                 windowed_border.then(|| rgb(super::Colors::new(&r.prefs, window).line)),
             )
         });

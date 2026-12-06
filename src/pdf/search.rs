@@ -57,6 +57,8 @@ pub(crate) struct SearchOptions {
     pub whole_word: bool,
 }
 
+pub(crate) type SearchBatch = Vec<(usize, Result<PageMatches, String>)>;
+
 impl PdfDocument {
     pub(crate) fn search_page(
         &self,
@@ -66,13 +68,63 @@ impl PdfDocument {
         limit: usize,
         canceled: impl Fn() -> bool,
     ) -> Result<PageMatches, String> {
-        let mut matches = PageMatches::default();
         if query.trim().is_empty() {
-            return Ok(matches);
+            return Ok(PageMatches::default());
         }
         if query.contains('\0') {
             return Err(tr("查找文字包含无效字符").into());
         }
+        let query_utf16: Vec<_> = query.encode_utf16().chain(Some(0)).collect();
+        self.search_page_utf16(index, &query_utf16, options, limit, &canceled)
+    }
+
+    pub(crate) fn search_batch(
+        &self,
+        start_page: usize,
+        max_pages: usize,
+        query: &str,
+        options: SearchOptions,
+        mut limit: usize,
+        canceled: impl Fn() -> bool,
+    ) -> Result<SearchBatch, String> {
+        if query.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        if query.contains('\0') {
+            return Err(tr("查找文字包含无效字符").into());
+        }
+        let query_utf16: Vec<_> = query.encode_utf16().chain(Some(0)).collect();
+        let end = start_page.saturating_add(max_pages).min(self.count);
+        let mut results = Vec::new();
+        for page in start_page..end {
+            if canceled() {
+                break;
+            }
+            let outcome = self.search_page_utf16(page, &query_utf16, options, limit, &canceled);
+            let mut stop = false;
+            if let Ok(ref m) = outcome {
+                limit = limit.saturating_sub(m.hits.len());
+                if !m.hits.is_empty() || (limit == 0 && m.truncated) {
+                    stop = true;
+                }
+            }
+            results.push((page, outcome));
+            if stop {
+                break;
+            }
+        }
+        Ok(results)
+    }
+
+    fn search_page_utf16(
+        &self,
+        index: usize,
+        query: &[u16],
+        options: SearchOptions,
+        limit: usize,
+        canceled: &impl Fn() -> bool,
+    ) -> Result<PageMatches, String> {
+        let mut matches = PageMatches::default();
         let limit = limit.min(MAX_SEARCH_HITS);
         let page = self.page(index)?;
         let text = self.text_page(&page)?;
@@ -85,7 +137,6 @@ impl PdfDocument {
         if chars < 0 {
             return Err(tr("无法读取 PDF 文字层").into());
         }
-        let query: Vec<_> = query.encode_utf16().chain(Some(0)).collect();
         // FPDF_MATCHCASE and FPDF_MATCHWHOLEWORD from fpdf_text.h.
         let flags = u32::from(options.match_case) | (u32::from(options.whole_word) << 1);
         let raw = unsafe { (api.FPDFText_FindStart)(text.raw, query.as_ptr(), flags, 0) };

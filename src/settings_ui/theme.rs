@@ -1,7 +1,4 @@
-use super::{
-    Colors,
-    window::{SettingsWindow, native_handle},
-};
+use super::{Colors, window::SettingsWindow};
 use crate::{
     i18n::tr,
     preferences::{CustomTheme, Palette},
@@ -158,16 +155,6 @@ fn open_picker(dark: bool, channel: Channel, color: u32, window: &mut Window, cx
         return;
     };
     settings.update(cx, |s, cx| {
-        let owner = match native_handle(window) {
-            Ok(hwnd) => hwnd.0 as usize,
-            Err(error) => {
-                s.reader.update(cx, |r, cx| {
-                    r.message = error.to_string();
-                    cx.notify()
-                });
-                return;
-            }
-        };
         let Some(mut swatches) = s.picker_swatches.take() else {
             return;
         };
@@ -176,7 +163,7 @@ fn open_picker(dark: bool, channel: Channel, color: u32, window: &mut Window, cx
         let task = cx.background_executor().spawn(async move {
             let mut dialog = CHOOSECOLORW {
                 lStructSize: std::mem::size_of::<CHOOSECOLORW>() as u32,
-                hwndOwner: HWND(owner as _),
+                hwndOwner: HWND::default(),
                 rgbResult: COLORREF(swap_red_blue(color)),
                 lpCustColors: swatches.as_mut_ptr(),
                 Flags: CC_RGBINIT | CC_FULLOPEN,

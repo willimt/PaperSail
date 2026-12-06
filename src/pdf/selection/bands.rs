@@ -89,7 +89,10 @@ impl Run {
     }
 }
 
-pub(super) fn unify_line_bands(runs: &[Run]) -> Vec<PageBounds> {
+pub(super) fn unify_line_bands(
+    runs: &[Run],
+    canceled: &impl Fn() -> bool,
+) -> Result<Vec<PageBounds>, String> {
     let mut bands: Vec<PageBounds> = runs
         .iter()
         .enumerate()
@@ -103,7 +106,7 @@ pub(super) fn unify_line_bands(runs: &[Run]) -> Vec<PageBounds> {
         })
         .collect();
     if runs.len() < 2 {
-        return bands;
+        return Ok(bands);
     }
 
     fn same_line(runs: &[Run], bands: &[PageBounds], i: usize, j: usize) -> bool {
@@ -149,8 +152,22 @@ pub(super) fn unify_line_bands(runs: &[Run]) -> Vec<PageBounds> {
         }
     }
 
+    // Pre-sort run indices along orthogonal edges so interference checks stop once
+    // no remaining run can tighten `line_min` or `line_max`.
+    let mut by_left: Vec<usize> = (0..runs.len()).collect();
+    by_left.sort_by(|&a, &b| runs[a].bounds.left.total_cmp(&runs[b].bounds.left));
+    let mut by_right: Vec<usize> = (0..runs.len()).collect();
+    by_right.sort_by(|&a, &b| runs[a].bounds.right.total_cmp(&runs[b].bounds.right));
+    let mut by_bottom: Vec<usize> = (0..runs.len()).collect();
+    by_bottom.sort_by(|&a, &b| runs[a].bounds.bottom.total_cmp(&runs[b].bounds.bottom));
+    let mut by_top: Vec<usize> = (0..runs.len()).collect();
+    by_top.sort_by(|&a, &b| runs[a].bounds.top.total_cmp(&runs[b].bounds.top));
+
     let mut start = 0;
     while start < runs.len() {
+        if start % 256 == 0 && canceled() {
+            return Err(crate::i18n::tr("已取消文字选择").into());
+        }
         let mut end = start + 1;
         while end < runs.len() && same_line(runs, &bands, end - 1, end) {
             end += 1;
@@ -173,17 +190,32 @@ pub(super) fn unify_line_bands(runs: &[Run]) -> Vec<PageBounds> {
                     axis_min = axis_min.min(runs[i].bounds.bottom);
                     axis_max = axis_max.max(runs[i].bounds.top);
                 }
-                for (k, other) in runs.iter().enumerate() {
+                let lo = by_left.partition_point(|&k| runs[k].bounds.left < ink_max);
+                for &k in &by_left[lo..] {
                     if group.contains(&k) {
                         continue;
                     }
-                    let o = other.bounds;
+                    let o = runs[k].bounds;
+                    let candidate = ink_max + (o.left - ink_max) * 0.45;
+                    if candidate >= line_max {
+                        break;
+                    }
                     if axis_min < o.top && o.bottom < axis_max {
-                        if o.left >= ink_max {
-                            line_max = line_max.min(ink_max + (o.left - ink_max) * 0.45);
-                        } else if o.right <= ink_min {
-                            line_min = line_min.max(ink_min - (ink_min - o.right) * 0.45);
-                        }
+                        line_max = line_max.min(candidate);
+                    }
+                }
+                let hi = by_right.partition_point(|&k| runs[k].bounds.right <= ink_min);
+                for &k in by_right[..hi].iter().rev() {
+                    if group.contains(&k) {
+                        continue;
+                    }
+                    let o = runs[k].bounds;
+                    let candidate = ink_min - (ink_min - o.right) * 0.45;
+                    if candidate <= line_min {
+                        break;
+                    }
+                    if axis_min < o.top && o.bottom < axis_max {
+                        line_min = line_min.max(candidate);
                     }
                 }
                 line_min = line_min.min(ink_min);
@@ -218,17 +250,32 @@ pub(super) fn unify_line_bands(runs: &[Run]) -> Vec<PageBounds> {
                     axis_min = axis_min.min(runs[i].bounds.left);
                     axis_max = axis_max.max(runs[i].bounds.right);
                 }
-                for (k, other) in runs.iter().enumerate() {
+                let lo = by_bottom.partition_point(|&k| runs[k].bounds.bottom < ink_max);
+                for &k in &by_bottom[lo..] {
                     if group.contains(&k) {
                         continue;
                     }
-                    let o = other.bounds;
+                    let o = runs[k].bounds;
+                    let candidate = ink_max + (o.bottom - ink_max) * 0.45;
+                    if candidate >= line_max {
+                        break;
+                    }
                     if axis_min < o.right && o.left < axis_max {
-                        if o.bottom >= ink_max {
-                            line_max = line_max.min(ink_max + (o.bottom - ink_max) * 0.45);
-                        } else if o.top <= ink_min {
-                            line_min = line_min.max(ink_min - (ink_min - o.top) * 0.45);
-                        }
+                        line_max = line_max.min(candidate);
+                    }
+                }
+                let hi = by_top.partition_point(|&k| runs[k].bounds.top <= ink_min);
+                for &k in by_top[..hi].iter().rev() {
+                    if group.contains(&k) {
+                        continue;
+                    }
+                    let o = runs[k].bounds;
+                    let candidate = ink_min - (ink_min - o.top) * 0.45;
+                    if candidate <= line_min {
+                        break;
+                    }
+                    if axis_min < o.right && o.left < axis_max {
+                        line_min = line_min.max(candidate);
                     }
                 }
                 line_min = line_min.min(ink_min);
@@ -252,7 +299,7 @@ pub(super) fn unify_line_bands(runs: &[Run]) -> Vec<PageBounds> {
         }
         start = end;
     }
-    bands
+    Ok(bands)
 }
 
 #[cfg(test)]
@@ -314,7 +361,7 @@ mod tests {
         let right_cjk = run(73.5, 40., 92., 52.);
         let next_line = run(10., 22., 92., 34.);
         let runs = [left_cjk, raised_quote, right_cjk, next_line];
-        let unified = unify_line_bands(&runs);
+        let unified = unify_line_bands(&runs, &|| false).unwrap();
         assert_eq!(unified[0].bottom, unified[1].bottom);
         assert_eq!(unified[1].bottom, unified[2].bottom);
         assert_eq!(unified[0].top, unified[1].top);
@@ -328,7 +375,7 @@ mod tests {
     fn separate_columns_on_same_y_do_not_bridge() {
         let col1 = run(10., 40., 40., 52.);
         let col2 = run(80., 40., 120., 52.);
-        let unified = unify_line_bands(&[col1, col2]);
+        let unified = unify_line_bands(&[col1, col2], &|| false).unwrap();
         assert!(unified[0].right < unified[1].left);
     }
 }

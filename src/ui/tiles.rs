@@ -3,11 +3,18 @@ use crate::i18n::tr;
 use crate::pdf::RasterRegion;
 
 const TILE: u32 = 1024;
+const TILE_CACHE_BUDGET: usize = 64 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(super) struct Tile {
     page: usize,
     area: RasterRegion,
+}
+
+impl Tile {
+    fn bytes(self) -> usize {
+        self.area.width as usize * self.area.height as usize * 4
+    }
 }
 
 /// Map the intersection with the viewport into the page's physical pixel grid.
@@ -57,22 +64,42 @@ pub(super) enum Pane {
     Reference,
 }
 
+type FallbackTiles = (usize, Vec<(Tile, Arc<RenderImage>)>);
+
 #[derive(Default)]
 pub(super) struct TileCache {
     images: HashMap<Tile, Arc<RenderImage>>,
+    total_bytes: usize,
+    fallback: Option<FallbackTiles>,
     failed: HashSet<Tile>,
     pending: Option<(Tile, Task<()>)>,
 }
 
 impl TileCache {
     pub(super) fn empty_label(&self) -> Option<&'static str> {
-        self.images.is_empty().then(|| {
+        (self.images.is_empty() && self.fallback.is_none()).then(|| {
             if self.failed.is_empty() {
                 tr("正在载入")
             } else {
                 tr("页面无法显示")
             }
         })
+    }
+
+    fn drop_fallback(&mut self, window: Option<&mut Window>, cx: &mut Context<Reader>) {
+        if let Some((_, old)) = self.fallback.take() {
+            if let Some(window) = window {
+                for (_, img) in old {
+                    cx.drop_image(img, Some(window));
+                }
+            } else if !old.is_empty() {
+                cx.defer(move |cx| {
+                    for (_, img) in old {
+                        cx.drop_image(img, None);
+                    }
+                });
+            }
+        }
     }
 
     pub(super) fn invalidate_page(&mut self, page: usize, cx: &mut Context<Reader>) {
@@ -83,9 +110,13 @@ impl TileCache {
         {
             self.pending = None;
         }
+        if self.fallback.as_ref().is_some_and(|(p, _)| *p == page) {
+            self.drop_fallback(None, cx);
+        }
         self.failed.retain(|tile| tile.page != page);
         self.images.retain(|tile, image| {
             if tile.page == page {
+                self.total_bytes = self.total_bytes.saturating_sub(tile.bytes());
                 cx.drop_image(image.clone(), None);
                 false
             } else {
@@ -97,20 +128,25 @@ impl TileCache {
     pub fn clear(&mut self, window: Option<&mut Window>, cx: &mut Context<Reader>) {
         self.pending = None;
         self.failed.clear();
+        self.total_bytes = 0;
         if let Some(window) = window {
+            self.drop_fallback(Some(window), cx);
             for (_, img) in self.images.drain() {
                 cx.drop_image(img, Some(window));
             }
-        } else if !self.images.is_empty() {
-            // A preferences notification can arrive inside the reader's window
-            // update. GPUI excludes that window from App::drop_image(None)
-            // until the update returns.
-            let images = std::mem::take(&mut self.images);
-            cx.defer(move |cx| {
-                for image in images.into_values() {
-                    cx.drop_image(image, None);
-                }
-            });
+        } else {
+            self.drop_fallback(None, cx);
+            if !self.images.is_empty() {
+                // A preferences notification can arrive inside the reader's window
+                // update. GPUI excludes that window from App::drop_image(None)
+                // until the update returns.
+                let images = std::mem::take(&mut self.images);
+                cx.defer(move |cx| {
+                    for image in images.into_values() {
+                        cx.drop_image(image, None);
+                    }
+                });
+            }
         }
     }
 
@@ -121,7 +157,17 @@ impl TileCache {
             .filter(|(tile, _)| tile.page == page)
             .map(|(tile, image)| (tile.area, image.clone()))
             .collect();
-        if tiles.is_empty() {
+        let fallback: Vec<_> = self
+            .fallback
+            .as_ref()
+            .filter(|(p, _)| *p == page)
+            .map(|(_, list)| {
+                list.iter()
+                    .map(|(tile, img)| (tile.area, img.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if tiles.is_empty() && fallback.is_empty() {
             return None;
         }
         Some(
@@ -129,6 +175,21 @@ impl TileCache {
                 |_, _, _| (),
                 move |bounds, _, window, _| {
                     let scale = window.scale_factor();
+                    for (area, image) in fallback {
+                        let pw = area.page_width.max(1) as f32;
+                        let ph = area.page_height.max(1) as f32;
+                        let target = Bounds::new(
+                            point(
+                                bounds.origin.x + bounds.size.width * (area.x as f32 / pw),
+                                bounds.origin.y + bounds.size.height * (area.y as f32 / ph),
+                            ),
+                            size(
+                                bounds.size.width * (area.width as f32 / pw),
+                                bounds.size.height * (area.height as f32 / ph),
+                            ),
+                        );
+                        let _ = window.paint_image(target, Default::default(), image, 0, false);
+                    }
                     for (area, image) in tiles {
                         let target = raster_bounds(
                             bounds.origin,
@@ -151,6 +212,8 @@ impl Reader {
     pub(super) fn prepare_tiles(
         &mut self,
         view: Viewport,
+        layout_view: Viewport,
+        fit_height: Option<f32>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -162,10 +225,20 @@ impl Reader {
         let mut visible = Vec::new();
         for i in self.visible.clone() {
             let size_pt = self.sizes[i];
+            let page_view = if let Some(height) = fit_height {
+                Viewport {
+                    available_width: layout_view
+                        .available_width
+                        .min(height * (size_pt.0 / size_pt.1) as f32),
+                    ..layout_view
+                }
+            } else {
+                view
+            };
             // Composite detail only over a preview with the same embedded
             // annotations. During a mask change, drop all old tiles before
             // displaying the replacement preview and its vector overlays.
-            if view.needs_tiles(size_pt)
+            if page_view.needs_tiles(size_pt)
                 && self
                     .cache
                     .get(&i)
@@ -175,7 +248,7 @@ impl Reader {
                 let origin = point(sheet.screen_left(self.viewport_width, pan), sheet.top - y);
                 visible_tiles(
                     i,
-                    view.device_size(size_pt),
+                    page_view.device_size(size_pt),
                     size(sheet.width, sheet.height),
                     origin,
                     size(self.viewport_width, self.viewport_height),
@@ -203,13 +276,38 @@ impl Reader {
         let Some(cache) = self.pane_tiles(pane) else {
             return;
         };
+        let keep_fallback_page = matches!(pane, Pane::Reference)
+            .then(|| visible.first().map(|t| t.page))
+            .flatten();
+        if let Some((fb_page, _)) = &cache.fallback
+            && Some(*fb_page) != keep_fallback_page
+        {
+            cache.drop_fallback(Some(window), cx);
+        }
+        let mut evicted_for_zoom = Vec::new();
         cache.images.retain(|tile, image| {
             if visible.contains(tile) {
                 return true;
             }
-            cx.drop_image(image.clone(), Some(window));
+            cache.total_bytes = cache.total_bytes.saturating_sub(tile.bytes());
+            if keep_fallback_page == Some(tile.page)
+                && visible.iter().any(|v| {
+                    (v.area.page_width, v.area.page_height)
+                        != (tile.area.page_width, tile.area.page_height)
+                })
+            {
+                evicted_for_zoom.push((*tile, image.clone()));
+            } else {
+                cx.drop_image(image.clone(), Some(window));
+            }
             false
         });
+        if !evicted_for_zoom.is_empty()
+            && let Some(page) = keep_fallback_page
+        {
+            cache.drop_fallback(Some(window), cx);
+            cache.fallback = Some((page, evicted_for_zoom));
+        }
         cache.failed.retain(|tile| visible.contains(tile));
         if let Some((tile, _)) = &cache.pending
             && visible.contains(tile)
@@ -217,12 +315,29 @@ impl Reader {
             return;
         }
         cache.pending = None;
-        let Some(tile) = visible
-            .into_iter()
-            .find(|t| !cache.images.contains_key(t) && !cache.failed.contains(t))
-        else {
+        let next = visible
+            .iter()
+            .copied()
+            .find(|t| !cache.images.contains_key(t) && !cache.failed.contains(t));
+        let Some(tile) = next else {
+            cache.drop_fallback(Some(window), cx);
             return;
         };
+        while cache.total_bytes.saturating_add(tile.bytes()) > TILE_CACHE_BUDGET {
+            let victim = cache
+                .images
+                .keys()
+                .find(|k| !visible.contains(k))
+                .or_else(|| cache.images.keys().find(|k| **k != tile))
+                .copied();
+            let Some(victim) = victim else {
+                break;
+            };
+            if let Some(old) = cache.images.remove(&victim) {
+                cache.total_bytes = cache.total_bytes.saturating_sub(victim.bytes());
+                cx.drop_image(old, Some(window));
+            }
+        }
         let hidden = match pane {
             Pane::Document => self.hidden_text_boxes(tile.page),
             Pane::Reference => Vec::new(),
@@ -264,7 +379,9 @@ impl Reader {
                 }
                 match result {
                     Ok(img) => {
-                        cache.images.insert(tile, img);
+                        let replaced_bytes =
+                            cache.images.insert(tile, img).map_or(0, |_| tile.bytes());
+                        cache.total_bytes = cache.total_bytes + tile.bytes() - replaced_bytes;
                     }
                     Err(e) => {
                         cache.failed.insert(tile);

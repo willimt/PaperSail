@@ -46,6 +46,7 @@ pub(super) fn snapshot(source: &Path) -> Result<Vec<u8>, String> {
         ));
     }
     let mut out = MAGIC.to_vec();
+    let start = out.len();
     for base in pairs {
         for ext in ["idx", "dat"] {
             let path = base.with_extension(ext);
@@ -57,13 +58,19 @@ pub(super) fn snapshot(source: &Path) -> Result<Vec<u8>, String> {
                 )
             })?;
             let start = out.len();
-            let room = LIMIT.saturating_sub(start + 4);
+            if start + 4 > LIMIT {
+                return Err(crate::tr_format!(
+                    "文字词库超过 96 MiB。",
+                    "The text dictionaries exceed 96 MiB."
+                ));
+            }
+            let room = LIMIT - (start + 4);
             out.extend_from_slice(&[0; 4]);
             let size = file
                 .take(room as u64 + 1)
                 .read_to_end(&mut out)
                 .map_err(|e| e.to_string())?;
-            if size > room {
+            if size > room || out.len() > LIMIT {
                 return Err(crate::tr_format!(
                     "文字词库超过 96 MiB。",
                     "The text dictionaries exceed 96 MiB."
@@ -72,6 +79,7 @@ pub(super) fn snapshot(source: &Path) -> Result<Vec<u8>, String> {
             out[start..start + 4].copy_from_slice(&(size as u32).to_le_bytes());
         }
     }
+    let _ = start;
     Ok(out)
 }
 
@@ -124,6 +132,40 @@ fn read_record(
         .then_some((headword, phonetic))
 }
 
+fn fast_headword(record: &[u8]) -> Option<&str> {
+    let text = std::str::from_utf8(record).ok()?;
+    let mut lines = text.lines();
+    if lines.next()? != "SDICT1" {
+        return None;
+    }
+    let headword = lines.next()?.trim();
+    (!headword.is_empty()).then_some(headword)
+}
+
+fn unescape_definition(raw: &str) -> String {
+    if !raw.contains('\\') {
+        return raw.to_owned();
+    }
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('\\') => out.push('\\'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 fn entry(record: &[u8], source: EntrySource) -> Option<Entry> {
     let mut senses = Vec::new();
     let mut examples = Vec::new();
@@ -149,24 +191,34 @@ fn entry(record: &[u8], source: EntrySource) -> Option<Entry> {
     Some(Entry {
         headword: headword.into(),
         phonetic: phonetic.into(),
-        definition: senses.join("\n").replace("\\n", "\n").replace("\\\\", "\\"),
+        definition: unescape_definition(&senses.join("\n")),
         source,
     })
 }
 
-pub(super) fn key(text: &str) -> String {
-    let mut tokens = text.split_whitespace();
-    let first = tokens.next().unwrap_or("");
-    let Some(second) = tokens.next() else {
-        return first.to_lowercase();
-    };
-    let mut normalized = String::with_capacity(text.len());
-    normalized.push_str(first);
-    for token in std::iter::once(second).chain(tokens) {
-        normalized.push(' ');
-        normalized.push_str(token);
+fn push_normalized_key(text: &str, out: &mut String) {
+    let mut first = true;
+    for token in text.split_whitespace() {
+        if !first {
+            out.push(' ');
+        }
+        first = false;
+        for ch in token.chars() {
+            if ch.is_ascii() {
+                out.push(ch.to_ascii_lowercase());
+            } else {
+                for lc in ch.to_lowercase() {
+                    out.push(lc);
+                }
+            }
+        }
     }
-    normalized.to_lowercase()
+}
+
+pub(super) fn key(text: &str) -> String {
+    let mut normalized = String::with_capacity(text.len());
+    push_normalized_key(text, &mut normalized);
+    normalized
 }
 
 #[derive(Clone, Copy)]
@@ -223,7 +275,7 @@ impl Index {
                 .ok_or_else(invalid)?;
         }
         let mut data = Vec::with_capacity(data_len);
-        let mut raw_keys = String::new();
+        let mut raw_keys = String::with_capacity(data_len / 4);
         struct RawEntry {
             key_start: u32,
             key_len: u32,
@@ -232,17 +284,18 @@ impl Index {
             is_headword: bool,
             order: u32,
         }
-        let mut raw_entries = Vec::<RawEntry>::new();
-        let push_key = |k: String,
+        let mut raw_entries = Vec::<RawEntry>::with_capacity(data_len / 64);
+        let push_key = |k: &str,
                         range: (u32, u32),
                         is_headword: bool,
                         raw_keys: &mut String,
                         raw_entries: &mut Vec<RawEntry>|
          -> Result<(), String> {
-            let key_start = u32::try_from(raw_keys.len()).map_err(|_| invalid())?;
-            let key_len = u32::try_from(k.len()).map_err(|_| invalid())?;
+            let key_start_usize = raw_keys.len();
+            let key_start = u32::try_from(key_start_usize).map_err(|_| invalid())?;
+            push_normalized_key(k, raw_keys);
+            let key_len = u32::try_from(raw_keys.len() - key_start_usize).map_err(|_| invalid())?;
             let order = u32::try_from(raw_entries.len()).map_err(|_| invalid())?;
-            raw_keys.push_str(&k);
             raw_entries.push(RawEntry {
                 key_start,
                 key_len,
@@ -285,20 +338,25 @@ impl Index {
                 // LIMIT bounds every absolute offset to u32.
                 let range = ((data.len() + offset) as u32, (data.len() + end) as u32);
                 if seen.insert(range) {
-                    let (headword, _) =
-                        read_record(record, |_, _, _| {}, |_, _| {}).ok_or_else(|| {
-                            crate::tr_format!(
-                                "索引第 {} 行的释义无效。",
-                                "Invalid definition at index line {}.",
-                                line_no + 2
-                            )
-                        })?;
-                    push_key(key(headword), range, true, &mut raw_keys, &mut raw_entries)?;
+                    let headword = if matches!(source, EntrySource::General) {
+                        fast_headword(record).ok_or_else(invalid)?
+                    } else {
+                        read_record(record, |_, _, _| {}, |_, _| {})
+                            .ok_or_else(|| {
+                                crate::tr_format!(
+                                    "索引第 {} 行的释义无效。",
+                                    "Invalid definition at index line {}.",
+                                    line_no + 2
+                                )
+                            })?
+                            .0
+                    };
+                    push_key(headword, range, true, &mut raw_keys, &mut raw_entries)?;
                     if headword == alias {
                         continue;
                     }
                 }
-                push_key(key(alias), range, false, &mut raw_keys, &mut raw_entries)?;
+                push_key(alias, range, false, &mut raw_keys, &mut raw_entries)?;
             }
             if seen.is_empty() {
                 return Err(invalid());
@@ -397,5 +455,18 @@ mod tests {
                 .definition
                 .contains("跑1")
         );
+    }
+
+    #[test]
+    fn unescapes_backslash_before_n_in_single_pass_and_enforces_snapshot_limit() {
+        assert_eq!(unescape_definition(r"a\\nb\nc"), "a\\nb\nc");
+        assert_eq!(unescape_definition(r"plain"), "plain");
+
+        let dir = tempfile::tempdir().unwrap();
+        let big_idx = dir.path().join("SumatraDict.idx");
+        let big_dat = dir.path().join("SumatraDict.dat");
+        std::fs::write(&big_idx, vec![b'a'; LIMIT / 2]).unwrap();
+        std::fs::write(&big_dat, vec![b'b'; LIMIT / 2 + 1024]).unwrap();
+        assert!(snapshot(dir.path()).is_err());
     }
 }

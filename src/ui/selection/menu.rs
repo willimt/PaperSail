@@ -140,6 +140,9 @@ impl Reader {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.opening || self.markup_active() || self.notes.placing {
+            return;
+        }
         let point = self.text_point(event.position, false);
         let link = point.and_then(|p| {
             let hit = links::hit(&self.cache.get(&p.page)?.links, p.x as f32, p.y as f32)?;

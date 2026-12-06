@@ -8,7 +8,12 @@ use gpui::{Context, Div, div, prelude::*, px, rgb};
 pub(super) fn render(win: &MarkdownWindow, c: ThemeColors, cx: &Context<MarkdownWindow>) -> Div {
     let mut root = div().flex().flex_col().gap(px(10.));
 
-    if let Some(res) = &win.last_result {
+    let displayed_result = win
+        .queue
+        .get(win.selected)
+        .and_then(|q| q.last_result.as_ref())
+        .or(win.last_result.as_ref());
+    if let Some(res) = displayed_result {
         let mut quick = div().flex().flex_wrap().gap(px(8.)).items_center();
         if let Some(pdf) = res.pdf_path.clone() {
             let dir = pdf.parent().map(|p| p.to_path_buf());

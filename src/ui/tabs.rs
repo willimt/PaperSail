@@ -141,6 +141,20 @@ enum OpenOrigin<'a> {
     Reopen { index: usize, view: ClosedView },
 }
 
+#[derive(Default)]
+struct TabBarCache {
+    rem_bits: u32,
+    entries: std::collections::HashMap<u64, CachedTabText>,
+}
+
+struct CachedTabText {
+    name: String,
+    is_pdf: bool,
+    dirty: bool,
+    width: f32,
+    truncated_for_width: Option<(u32, SharedString)>,
+}
+
 pub(crate) struct Workspace {
     window_state: Option<WindowState>,
     placement_changed: bool,
@@ -157,8 +171,10 @@ pub(crate) struct Workspace {
     active: usize,
     restoring_recent: bool,
     confirming_close: bool,
+    clearing_drafts: bool,
     pending_restart: Option<PathBuf>,
     tab_menu: Option<TabMenu>,
+    tab_bar_cache: std::cell::RefCell<TabBarCache>,
 }
 
 impl Workspace {
@@ -195,8 +211,10 @@ impl Workspace {
             active: 0,
             restoring_recent: false,
             confirming_close: false,
+            clearing_drafts: false,
             pending_restart: None,
             tab_menu: None,
+            tab_bar_cache: Default::default(),
         };
         window.focus(&this.welcome.read(cx).focus);
         cx.observe_window_appearance(window, |_, window, _| window.refresh())
@@ -661,6 +679,7 @@ impl Workspace {
             }
             TabRequest::ContinueOpening => self.open_next_background(cx),
             TabRequest::ClearHistory => {
+                crate::persistence::clear_pending_session();
                 let session = self.welcome.update(cx, |r, cx| {
                     let result = r.session.clear();
                     r.message = match &result {
@@ -686,23 +705,59 @@ impl Workspace {
                 }
             }
             TabRequest::ClearUnusedDrafts => {
-                let active: std::collections::HashSet<String> = self
-                    .tabs
-                    .iter()
-                    .filter_map(|t| t.reader.read(cx).draft_filename())
-                    .collect();
-                let outcome = crate::ui::highlights::draft::clear_unused_drafts(&active);
-                self.welcome.update(cx, |r, cx| {
-                    r.message = match outcome {
-                        Ok(0) => tr("当前没有需要清理的残留批注草稿。").into(),
-                        Ok(count) => crate::tr_format!(
-                            "已清理 {count} 个残留批注草稿。",
-                            "Removed {count} unused annotation drafts."
-                        ),
-                        Err(error) => error,
-                    };
-                    cx.notify();
-                });
+                if self.clearing_drafts {
+                    return;
+                }
+                self.clearing_drafts = true;
+                let mut active = std::collections::HashSet::new();
+                let mut unresolved = Vec::new();
+                for tab in &self.tabs {
+                    if let Some(name) = tab.reader.read(cx).draft_filename() {
+                        active.insert(name);
+                    } else {
+                        unresolved.push(tab.path.clone());
+                    }
+                }
+                let settings = self.settings;
+                cx.spawn(async move |ws, cx| {
+                    let outcome = cx
+                        .background_executor()
+                        .spawn(async move {
+                            for path in unresolved {
+                                let Some(key) = crate::pdf::graphics::draft_key_for_path(&path)
+                                else {
+                                    return Err(tr(
+                                        "部分已打开文档的批注草稿键值暂无法确定，已跳过清理。",
+                                    )
+                                    .to_owned());
+                                };
+                                active.insert(key);
+                            }
+                            crate::ui::highlights::draft::clear_unused_drafts(&active)
+                        })
+                        .await;
+                    let _ = ws.update(cx, |ws, cx| {
+                        ws.clearing_drafts = false;
+                        ws.welcome.update(cx, |r, cx| {
+                            r.message = match outcome {
+                                Ok(0) => tr("当前没有需要清理的残留批注草稿。").into(),
+                                Ok(count) => crate::tr_format!(
+                                    "已清理 {count} 个残留批注草稿。",
+                                    "Removed {count} unused annotation drafts."
+                                ),
+                                Err(error) => error,
+                            };
+                            cx.notify();
+                        });
+                        if let Some(handle) = settings {
+                            let _ = handle.update(cx, |win, _, cx| {
+                                win.refresh_draft_summary(cx);
+                                cx.notify();
+                            });
+                        }
+                    });
+                })
+                .detach();
             }
             TabRequest::ReopenClosed => self.reopen_tab(window, cx),
             TabRequest::Open(paths) => self.open_paths(paths.clone(), window, cx),
@@ -718,9 +773,13 @@ impl Workspace {
                     .position(|tab| same_path(&tab.identity, &identity))
                 {
                     self.activate(existing, window, cx);
-                    if self.tabs[existing].dirty {
+                    let blocked = self.tabs[existing].dirty
+                        || self.tabs[existing].reader.read(cx).saving_annotations()
+                        || self.tabs[existing].reader.read(cx).has_edits_to_save()
+                        || self.tabs[existing].reader.read(cx).tools_busy();
+                    if blocked {
                         self.tabs[existing].reader.update(cx, |r, cx| {
-                            r.message = tr("目标 PDF 已在 PaperSail 中打开且包含未保存的批注修改，磁盘文件已更新，请先保存或放弃修改后再重新打开。").into();
+                            r.message = tr("目标 PDF 已在 PaperSail 中打开且包含未保存的批注修改或正在执行后台任务，磁盘文件已更新，请先保存、放弃修改或等待完成后再重新打开。").into();
                             cx.notify();
                         });
                     } else {
@@ -877,16 +936,43 @@ impl Workspace {
         let font_size = window.rem_size() * (12. / 16.);
         let tab_font = font(ui_font.to_owned());
         let text_system = window.text_system();
+        let rem_bits = f32::from(window.rem_size()).to_bits();
+        let mut cache = self.tab_bar_cache.borrow_mut();
+        if cache.rem_bits != rem_bits {
+            cache.entries.clear();
+            cache.rem_bits = rem_bits;
+        }
+        if cache.entries.len() > self.tabs.len().saturating_add(32) {
+            let live: std::collections::HashSet<u64> = self
+                .tabs
+                .iter()
+                .map(|t| t.reader.entity_id().as_u64())
+                .collect();
+            cache.entries.retain(|k, _| live.contains(k));
+        }
         let widths: Vec<f32> = self
             .tabs
             .iter()
             .map(|tab| {
+                let id = tab.reader.entity_id().as_u64();
                 let name = tab
                     .path
                     .file_name()
                     .unwrap_or(tab.path.as_os_str())
                     .to_string_lossy()
                     .into_owned();
+                let is_pdf = tab
+                    .path
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"));
+                if let Some(entry) = cache.entries.get(&id)
+                    && entry.name == name
+                    && entry.is_pdf == is_pdf
+                    && entry.dirty == tab.dirty
+                {
+                    return entry.width;
+                }
                 let run = TextRun {
                     len: name.len(),
                     font: tab_font.clone(),
@@ -897,12 +983,23 @@ impl Workspace {
                 };
                 let text_w = f32::from(
                     text_system
-                        .shape_line(SharedString::from(name), font_size, &[run], None)
+                        .shape_line(SharedString::from(name.clone()), font_size, &[run], None)
                         .width,
                 );
                 let chrome =
                     12. + 12. + 4. + 4. + TAB_CLOSE_WIDTH + 6. + if tab.dirty { 10. } else { 0. };
-                (text_w + chrome).ceil().clamp(TAB_MIN_WIDTH, TAB_MAX_WIDTH)
+                let width = (text_w + chrome).ceil().clamp(TAB_MIN_WIDTH, TAB_MAX_WIDTH);
+                cache.entries.insert(
+                    id,
+                    CachedTabText {
+                        name,
+                        is_pdf,
+                        dirty: tab.dirty,
+                        width,
+                        truncated_for_width: None,
+                    },
+                );
+                width
             })
             .collect();
         let (range, overflow) = visible_tab_range(&widths, self.active, available);
@@ -918,7 +1015,7 @@ impl Workspace {
             .flex_none()
             .bg(c.panel)
             .child(sidebar_header);
-        let mut wrapper = text_system.line_wrapper(tab_font, font_size);
+        let mut wrapper = None;
         // Reserve the icon, 12/4 px padding, 4 px gap, close button, and the right divider.
         for (index, tab) in self
             .tabs
@@ -928,15 +1025,11 @@ impl Workspace {
             .take(range.len())
         {
             let tab_width = widths[index].min(max_single);
-            let name_width =
-                px((tab_width - TAB_CLOSE_WIDTH - 40. - if tab.dirty { 10. } else { 0. }).max(24.));
+            let name_px =
+                (tab_width - TAB_CLOSE_WIDTH - 40. - if tab.dirty { 10. } else { 0. }).max(24.);
+            let name_width = px(name_px);
+            let name_width_bits = name_px.to_bits();
             let active = index == self.active;
-            let name = tab
-                .path
-                .file_name()
-                .unwrap_or(tab.path.as_os_str())
-                .to_string_lossy()
-                .into_owned();
             let full_path = if tab.dirty {
                 crate::tr_format!(
                     "{} · 有未保存的批注",
@@ -946,16 +1039,32 @@ impl Workspace {
             } else {
                 tab.path.display().to_string()
             };
-            let suffix = match tab.path.extension().and_then(|s| s.to_str()) {
-                Some(ext) if ext.eq_ignore_ascii_case("pdf") => format!("….{ext}"),
-                _ => "…".to_owned(),
+            let target = tab.reader.entity_id();
+            let id = target.as_u64();
+            let entry = cache
+                .entries
+                .get_mut(&id)
+                .expect("cached entry inserted above");
+            let label = match &entry.truncated_for_width {
+                Some((bits, cached)) if *bits == name_width_bits => cached.clone(),
+                _ => {
+                    let wrapper = wrapper.get_or_insert_with(|| {
+                        text_system.line_wrapper(tab_font.clone(), font_size)
+                    });
+                    let suffix = if entry.is_pdf { "….pdf" } else { "…" };
+                    let truncated = wrapper.truncate_line(
+                        entry.name.clone().into(),
+                        name_width,
+                        suffix,
+                        &mut Vec::new(),
+                    );
+                    entry.truncated_for_width = Some((name_width_bits, truncated.clone()));
+                    truncated
+                }
             };
-            let label = wrapper.truncate_line(name.into(), name_width, &suffix, &mut Vec::new());
             let select = handle.clone();
             let close = handle.clone();
             let menu = handle.clone();
-            let target = tab.reader.entity_id();
-            let id = target.as_u64();
             let menu_target = self
                 .tab_menu
                 .as_ref()
@@ -989,7 +1098,15 @@ impl Workspace {
                         });
                     })
                     .on_click(move |_, window, cx| {
-                        let _ = select.update(cx, |ws, cx| ws.activate(index, window, cx));
+                        let _ = select.update(cx, |ws, cx| {
+                            if let Some(index) = ws
+                                .tabs
+                                .iter()
+                                .position(|tab| tab.reader.entity_id() == target)
+                            {
+                                ws.activate(index, window, cx);
+                            }
+                        });
                     })
                     .child(super::header::symbol(
                         "\u{e8a5}",
@@ -1026,7 +1143,15 @@ impl Workspace {
                             .cursor_pointer()
                             .on_click(move |_, window, cx| {
                                 cx.stop_propagation();
-                                let _ = close.update(cx, |ws, cx| ws.close_tab(index, window, cx));
+                                let _ = close.update(cx, |ws, cx| {
+                                    if let Some(index) = ws
+                                        .tabs
+                                        .iter()
+                                        .position(|tab| tab.reader.entity_id() == target)
+                                    {
+                                        ws.close_tab(index, window, cx);
+                                    }
+                                });
                             })
                             .font_family("Segoe MDL2 Assets")
                             .text_size(gpui::rems(9. / 16.))
