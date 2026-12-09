@@ -224,7 +224,35 @@ impl Reader {
     }
 }
 impl Reader {
-    pub(super) fn load_summary(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn annotations_sidebar_open(&self) -> bool {
+        !self.focus_mode
+            && self.pages_open
+            && !self.search.results_open
+            && self.outline.tab == outline_panel::NavigationTab::Annotations
+            && self.count > 0
+    }
+
+    pub(in crate::ui) fn prepare_annotations_summary(&mut self, cx: &mut Context<Self>) {
+        if self.annotations_sidebar_open() && self.markup.summary_error.is_none() {
+            self.load_summary(cx);
+        }
+    }
+
+    pub(in crate::ui) fn show_annotations(&mut self, cx: &mut Context<Self>) {
+        if self.count == 0 {
+            return;
+        }
+        self.cancel_page_interaction();
+        self.cancel_bookmark_rename();
+        self.markup.close_panel();
+        self.pages_open = true;
+        self.outline.tab = outline_panel::NavigationTab::Annotations;
+        self.search.results_open = false;
+        self.load_summary(cx);
+        cx.notify();
+    }
+
+    pub(in crate::ui) fn load_summary(&mut self, cx: &mut Context<Self>) {
         if self.markup.loading || self.markup.scanned == self.count {
             return;
         }
@@ -235,8 +263,7 @@ impl Reader {
             loop {
                 let Ok(Some(rx)) = this.update(cx, |r, _| {
                     (r.document_id == id
-                        && r.markup.panel
-                        && r.markup.summary
+                        && r.annotations_sidebar_open()
                         && r.markup.scanned < r.count)
                         .then(|| r.worker.annotation_listing(id, r.markup.scanned))
                 }) else {
@@ -282,7 +309,7 @@ impl Reader {
         })
         .detach();
     }
-    pub(super) fn summary_rows(&self) -> Vec<(usize, String)> {
+    pub(super) fn summary_rows(&self) -> Vec<SummaryRow> {
         let key: SummaryCacheKey = (
             self.annotations.revision(),
             self.markup.original_rows.len(),
@@ -295,21 +322,20 @@ impl Reader {
             return rows.clone();
         }
         let mut rows = vec![];
-        let mut add = |page: usize, label: &'static str, text: &str| {
+        let mut add = |page: usize, y: Option<f32>, label: &'static str, text: &str| {
             let group = match label {
                 "高亮" | "下划线" | "删除线" | "波浪线" => 1,
                 "便签" => 2,
                 _ => 3,
             };
             if self.markup.filter == 0 || group == self.markup.filter {
-                rows.push((
+                rows.push(SummaryRow {
                     page,
-                    if text.is_empty() || text == label {
-                        tr(label).to_owned()
-                    } else {
-                        format!("{}  {text}", tr(label))
-                    },
-                ));
+                    y,
+                    group,
+                    label,
+                    text: text.to_owned(),
+                });
             }
         };
         for entry in &self.markup.original_rows {
@@ -331,6 +357,7 @@ impl Reader {
             }
             add(
                 entry.page,
+                entry.y,
                 entry.label,
                 self.annotations
                     .embedded_text(entry.page, entry.index)
@@ -338,17 +365,28 @@ impl Reader {
             );
         }
         for (mark, _) in self.annotations.highlights() {
-            for (page, _) in &mark.pages {
-                add(*page, mark.style.label(), "");
+            for (page, rects) in &mark.pages {
+                let y = rects.iter().map(|r| r.top).reduce(f32::min);
+                add(*page, y, mark.style.label(), "");
             }
         }
         for note in self.annotations.notes() {
-            add(note.page, "便签", &note.text);
+            add(note.page, Some(note.y), "便签", &note.text);
         }
         for g in self.annotations.graphics() {
-            add(g.page, g.kind.label(), g.caption.as_deref().unwrap_or(""));
+            let y = g.paths.iter().flatten().map(|[_, y]| *y).reduce(f32::min);
+            add(
+                g.page,
+                y,
+                g.kind.label(),
+                g.caption.as_deref().unwrap_or(""),
+            );
         }
-        rows.sort_by_key(|(page, _)| *page);
+        rows.sort_by(|a, b| {
+            a.page
+                .cmp(&b.page)
+                .then_with(|| a.y.unwrap_or(1.0).total_cmp(&b.y.unwrap_or(1.0)))
+        });
         *self.markup.summary_cache.borrow_mut() = Some((key, rows.clone()));
         rows
     }
@@ -374,11 +412,12 @@ impl Reader {
             "{}\r\n\r\n",
             source.file_name().unwrap_or_default().to_string_lossy()
         );
-        for (page, row) in self.summary_rows() {
+        for row in self.summary_rows() {
+            let text = row.export_text();
             out.push_str(&crate::tr_format!(
-                "第 {} 页    {row}\r\n",
-                "Page {}    {row}\r\n",
-                page + 1
+                "第 {} 页    {text}\r\n",
+                "Page {}    {text}\r\n",
+                row.page + 1
             ));
         }
         cx.spawn(async move |this, cx| {

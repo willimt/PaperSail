@@ -69,6 +69,7 @@ pub(crate) struct SettingsWindow {
     pub(super) picker_swatches: Option<[COLORREF; 16]>,
     draft_summary: Option<(usize, u64)>,
     filter: Entity<FindInput>,
+    shortcut_editor: Entity<super::shortcuts::ShortcutEditor>,
     shortcut_scroll: ScrollHandle,
     owner: AnyWindowHandle,
     focus: FocusHandle,
@@ -86,6 +87,7 @@ impl SettingsWindow {
     ) -> Result<WindowHandle<Self>> {
         let display = owner.display(cx);
         let available = display.as_ref().map_or(owner.bounds(), |d| d.bounds());
+        super::ai::ensure_ocr_languages(cx);
         let width = px(880.).min(available.size.width);
         let height = px(620.).min(available.size.height);
         let center = owner.bounds().center();
@@ -112,8 +114,10 @@ impl SettingsWindow {
         };
         let native_owner = native_handle(owner)?;
         let owner = owner.window_handle();
+        let reader_close = reader.clone();
         let handle = cx.open_window(options, move |window, cx| {
             window.on_window_should_close(cx, move |_, cx| {
+                super::ai::flush_on_close(&reader_close, cx);
                 cx.defer(move |cx| {
                     let _ = owner.update(cx, |_, w, _| w.activate_window());
                 });
@@ -121,12 +125,17 @@ impl SettingsWindow {
             });
             cx.new(|cx: &mut Context<Self>| {
                 let filter = cx.new(|cx| FindInput::with_hint("搜索设置", cx));
+                let shortcut_editor = cx.new(|_| super::shortcuts::ShortcutEditor::default());
                 let subscriptions = vec![
                     cx.observe(&reader, |_, _, cx| cx.notify()),
+                    cx.observe(&shortcut_editor, |_, _, cx| cx.notify()),
                     // Conditional actions such as removing a saved signature can remove their own tab stop.
                     cx.on_focus_lost(window, |this, window, _| window.focus(&this.focus)),
                     cx.subscribe(&filter, |this, _, _: &QueryChanged, cx| {
                         this.shortcut_scroll.set_offset(Point::default());
+                        this.shortcut_editor.update(cx, |e, cx| {
+                            e.cancel(cx);
+                        });
                         if !this.reader.read(cx).message.is_empty() {
                             this.reader.update(cx, |r, cx| {
                                 r.message.clear();
@@ -139,6 +148,10 @@ impl SettingsWindow {
                     cx.observe_window_activation(window, |this, w, cx| {
                         if w.is_window_active() {
                             this.reader.update(cx, |r, cx| r.refresh_shared_data(cx));
+                        } else {
+                            this.shortcut_editor.update(cx, |e, cx| {
+                                e.cancel(cx);
+                            });
                         }
                         cx.notify();
                     }),
@@ -146,6 +159,7 @@ impl SettingsWindow {
                 Self {
                     reader,
                     filter,
+                    shortcut_editor,
                     shortcut_scroll: ScrollHandle::new(),
                     owner,
                     picker_swatches: Some([COLORREF(0xffffff); 16]),
@@ -199,6 +213,9 @@ impl SettingsWindow {
             }
             r.refresh_shared_data(cx);
         });
+        self.shortcut_editor.update(cx, |e, cx| {
+            e.cancel(cx);
+        });
         self.refresh_draft_summary(cx);
         if section.is_some() && !self.filter.read(cx).value().is_empty() {
             self.filter.update(cx, |f, cx| f.clear(cx));
@@ -206,6 +223,58 @@ impl SettingsWindow {
         window.activate_window();
         window.focus(&self.filter.focus_handle(cx));
         cx.notify();
+    }
+
+    fn capture_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(action) = self.shortcut_editor.read(cx).recording else {
+            return;
+        };
+        window.prevent_default();
+        cx.stop_propagation();
+        if event.is_held {
+            return;
+        }
+        match crate::shortcuts::KeyChord::from_keystroke(&event.keystroke) {
+            Ok(chord) => {
+                let pending = vec![chord];
+                let conflicts = self
+                    .reader
+                    .read(cx)
+                    .prefs
+                    .shortcuts
+                    .find_conflicts(action, &pending);
+                if conflicts.is_empty() {
+                    self.reader.update(cx, |r, cx| {
+                        r.set_preference(cx, |p| p.shortcuts.set_bindings(action, pending));
+                    });
+                    self.shortcut_editor.update(cx, |e, cx| {
+                        e.cancel(cx);
+                    });
+                } else {
+                    self.shortcut_editor.update(cx, |e, cx| {
+                        e.set_conflict(
+                            super::shortcuts::ConflictPrompt {
+                                action,
+                                pending,
+                                conflicts,
+                            },
+                            cx,
+                        );
+                    });
+                }
+            }
+            Err(crate::shortcuts::CaptureError::Cancelled) => {
+                self.shortcut_editor.update(cx, |e, cx| {
+                    e.cancel(cx);
+                });
+            }
+            Err(crate::shortcuts::CaptureError::ModifierOnly) => {}
+            Err(err) => {
+                self.shortcut_editor.update(cx, |e, cx| {
+                    e.set_notice(action, err.message(), cx);
+                });
+            }
+        }
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -216,15 +285,25 @@ impl SettingsWindow {
             || m.platform
             || (searching && self.filter.read(cx).is_composing())
             || super::updates::is_composing(window, cx)
+            || super::ai::is_composing(window, cx)
         {
+            return;
+        }
+        if super::ai::is_input_focused(window, cx) {
+            if !m.control && !m.shift && key.key == "escape" {
+                window.focus(&self.focus);
+                window.prevent_default();
+                cx.stop_propagation();
+            }
             return;
         }
         match (m.control, m.shift, key.key.as_str()) {
             (false, false, "up" | "down" | "enter") if searching => {
                 let query = self.filter.read(cx).value().trim().to_lowercase();
-                let matches: Vec<_> = super::matching_categories(&query)
-                    .map(|(index, _)| index)
-                    .collect();
+                let matches: Vec<_> =
+                    super::matching_categories(&query, &self.reader.read(cx).prefs.shortcuts)
+                        .map(|(index, _)| index)
+                        .collect();
                 if !matches.is_empty() {
                     let selected = self.reader.read(cx).settings_tab;
                     let current = matches
@@ -236,6 +315,11 @@ impl SettingsWindow {
                         "down" => (current + 1).min(matches.len() - 1),
                         _ => current,
                     };
+                    if selected != matches[next] {
+                        self.shortcut_editor.update(cx, |e, cx| {
+                            e.cancel(cx);
+                        });
+                    }
                     self.reader.update(cx, |r, cx| {
                         if r.settings_tab != matches[next] {
                             r.message.clear();
@@ -252,12 +336,18 @@ impl SettingsWindow {
                 }
             }
             (false, false, "enter") if super::updates::check_from_input(window, cx) => {}
+            (false, false, "escape") if self.shortcut_editor.read(cx).has_conflict() => {
+                self.shortcut_editor.update(cx, |e, cx| {
+                    e.cancel(cx);
+                });
+            }
             (false, false, "escape") if !self.filter.read(cx).value().is_empty() => {
                 self.filter.update(cx, |field, cx| field.clear(cx));
                 window.focus(&self.filter.focus_handle(cx));
             }
             (false, false, "escape") | (true, false, "w") => {
                 if !event.is_held {
+                    super::ai::flush_on_close(&self.reader, cx);
                     window.remove_window();
                     let owner = self.owner;
                     App::defer(cx, move |cx| {
@@ -294,15 +384,20 @@ impl Render for SettingsWindow {
                 r.settings_view(
                     window,
                     cx,
-                    &self.filter,
-                    &self.shortcut_scroll,
-                    self.draft_summary,
+                    super::SettingsViewArgs {
+                        filter: &self.filter,
+                        shortcut_editor: &self.shortcut_editor,
+                        shortcut_scroll: &self.shortcut_scroll,
+                        settings_focus: &self.focus,
+                        draft_summary: self.draft_summary,
+                    },
                 ),
                 windowed_border.then(|| rgb(super::Colors::new(&r.prefs, window).line)),
             )
         });
         div()
             .id("settings-window")
+            .capture_key_down(cx.listener(Self::capture_key))
             .on_key_down(cx.listener(Self::key))
             .font_family(family)
             .size_full()

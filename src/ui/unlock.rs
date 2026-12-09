@@ -4,7 +4,7 @@ use crate::i18n::tr;
 
 pub(super) struct Prompt {
     path: PathBuf,
-    input: Entity<FindInput>,
+    pub(super) input: Entity<FindInput>,
     cancel: FocusHandle,
     confirm: FocusHandle,
     retry: bool,
@@ -43,9 +43,15 @@ impl Reader {
         let Some(prompt) = &self.unlock else {
             return false;
         };
-        if event.keystroke.modifiers.control
-            && matches!(event.keystroke.key.as_str(), "tab" | "w" | "o")
-        {
+        if self.prefs.shortcuts.matches_any_non_typing(
+            &event.keystroke,
+            &[
+                crate::shortcuts::ShortcutAction::NextTab,
+                crate::shortcuts::ShortcutAction::PrevTab,
+                crate::shortcuts::ShortcutAction::CloseTab,
+                crate::shortcuts::ShortcutAction::OpenPdf,
+            ],
+        ) {
             return false;
         }
         if prompt.input.read(cx).is_composing() {

@@ -187,6 +187,19 @@ impl Reader {
         cx.notify();
     }
 
+    pub(in crate::ui) fn bookmark_rename_focused(&self, w: &Window, cx: &App) -> bool {
+        self.library
+            .rename
+            .as_ref()
+            .is_some_and(|edit| edit.input.focus_handle(cx).is_focused(w))
+    }
+
+    pub(in crate::ui) fn bookmark_rename_composing(&self, w: &Window, cx: &App) -> bool {
+        self.library.rename.as_ref().is_some_and(|edit| {
+            edit.input.focus_handle(cx).is_focused(w) && edit.input.read(cx).is_composing()
+        })
+    }
+
     pub(in crate::ui) fn bookmark_rename_key(
         &mut self,
         e: &KeyDownEvent,
@@ -339,11 +352,23 @@ impl Reader {
 
     pub(in crate::ui) fn bookmark_list(&self, c: Colors, cx: &Context<Self>) -> AnyElement {
         if self.library.marks.is_empty() {
+            let bookmark_key = self
+                .prefs
+                .shortcuts
+                .display_primary(crate::shortcuts::ShortcutAction::ToggleBookmark);
+            let empty_hint = if bookmark_key.is_empty() {
+                tr("点击命令面板可收藏当前阅读位置").to_owned()
+            } else {
+                crate::tr_format!(
+                    "按 {bookmark_key} 收藏当前阅读位置",
+                    "Press {bookmark_key} to bookmark your reading position."
+                )
+            };
             return div()
                 .p_2()
                 .text_sm()
                 .text_color(c.muted)
-                .child(tr("按 Ctrl+D 收藏当前阅读位置"))
+                .child(empty_hint)
                 .into_any_element();
         }
         uniform_list(

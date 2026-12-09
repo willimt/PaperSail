@@ -293,7 +293,7 @@ impl Reader {
         let action = |id,
                       label: &'static str,
                       glyph: &'static str,
-                      tip: &'static str,
+                      tip: String,
                       f: fn(&mut Self, &mut Window, &mut Context<Self>)| {
             self.button(
                 id,
@@ -312,14 +312,18 @@ impl Reader {
                 d.font_family("Segoe MDL2 Assets")
                     .text_size(gpui::rems(13. / 16.))
             })
-            .tooltip(move |_, cx| cx.new(|_| tabs::HeaderTip(tip.into(), colors)).into())
+            .tooltip(move |_, cx| cx.new(|_| tabs::HeaderTip(tip.clone(), colors)).into())
         };
         if self.has_selection() {
             footer = footer.child(action(
                 "copy-selection",
                 tr("复制选区"),
                 "\u{e8c8}",
-                tr("复制选区（Ctrl+C）"),
+                self.prefs.shortcuts.format_tip(
+                    "复制选区",
+                    "Copy selection",
+                    crate::shortcuts::ShortcutAction::CopySelection,
+                ),
                 |r, _, cx| r.copy_selection(cx),
             ));
             if !self.saving_annotations() {
@@ -327,7 +331,11 @@ impl Reader {
                     "mark-selection",
                     tr("高亮"),
                     "\u{e7e6}",
-                    tr("添加高亮（Ctrl+Shift+H）"),
+                    self.prefs.shortcuts.format_tip(
+                        "添加高亮",
+                        "Highlight selection",
+                        crate::shortcuts::ShortcutAction::HighlightSelection,
+                    ),
                     |r, _, cx| r.mark_selection(cx),
                 ));
             }
@@ -340,7 +348,11 @@ impl Reader {
                 "undo-highlight",
                 tr("撤销"),
                 "\u{e7a7}",
-                tr("撤销批注（Ctrl+Z）"),
+                self.prefs.shortcuts.format_tip(
+                    "撤销批注",
+                    "Undo annotation",
+                    crate::shortcuts::ShortcutAction::UndoAnnotation,
+                ),
                 |r, _, cx| r.step_annotation_history(false, cx),
             ));
         }
@@ -349,7 +361,11 @@ impl Reader {
                 "redo-highlight",
                 tr("重做"),
                 "\u{e7a6}",
-                tr("重做批注（Ctrl+Y）"),
+                self.prefs.shortcuts.format_tip(
+                    "重做批注",
+                    "Redo annotation",
+                    crate::shortcuts::ShortcutAction::RedoAnnotation,
+                ),
                 |r, _, cx| r.step_annotation_history(true, cx),
             ));
         }
@@ -359,7 +375,11 @@ impl Reader {
                 "save-highlights",
                 tr("保存副本"),
                 "\u{e792}",
-                tr("保存带批注的 PDF 副本（Ctrl+S）"),
+                self.prefs.shortcuts.format_tip(
+                    "保存带批注的 PDF 副本",
+                    "Save an annotated PDF copy",
+                    crate::shortcuts::ShortcutAction::SaveAnnotatedCopy,
+                ),
                 |r, w, cx| {
                     r.save_annotations(w, cx);
                 },

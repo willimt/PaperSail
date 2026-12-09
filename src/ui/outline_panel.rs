@@ -12,6 +12,7 @@ pub(super) enum NavigationTab {
     Outline,
     Bookmarks,
     Pages,
+    Annotations,
 }
 
 #[derive(Default)]
@@ -215,10 +216,15 @@ impl Reader {
     }
 
     pub(super) fn navigation_tabs(&self, c: Colors, width: f32, cx: &Context<Self>) -> Div {
-        let compact = crate::i18n::language().is_english() && width < 260.;
+        let compact = if crate::i18n::language().is_english() {
+            width < 320.
+        } else {
+            width < 248.
+        };
         let mut tabs = div()
             .flex_none()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap(px(2.))
             .pb(px(6.));
@@ -226,6 +232,7 @@ impl Reader {
             (NavigationTab::Outline, "nav-outline", tr("目录")),
             (NavigationTab::Bookmarks, "nav-bookmarks", tr("书签")),
             (NavigationTab::Pages, "nav-pages", tr("页面")),
+            (NavigationTab::Annotations, "nav-annotations", tr("批注")),
         ] {
             let selected = self.outline.tab == tab;
             tabs = tabs.child(
@@ -233,7 +240,13 @@ impl Reader {
                     .id(name)
                     .tab_index(0)
                     .cursor_pointer()
-                    .px(px(if compact { 3. } else { 8. }))
+                    .px(px(if !compact {
+                        8.
+                    } else if crate::i18n::language().is_english() {
+                        4.
+                    } else {
+                        6.
+                    }))
                     .h(px(28.))
                     .flex()
                     .items_center()
@@ -251,11 +264,13 @@ impl Reader {
                     .on_click(cx.listener(move |reader, _, _, cx| {
                         reader.cancel_page_interaction();
                         reader.cancel_bookmark_rename();
-                        if tab == NavigationTab::Bookmarks {
-                            reader.show_bookmarks(cx);
-                        } else {
-                            reader.outline.tab = tab;
-                            cx.notify();
+                        match tab {
+                            NavigationTab::Bookmarks => reader.show_bookmarks(cx),
+                            NavigationTab::Annotations => reader.show_annotations(cx),
+                            _ => {
+                                reader.outline.tab = tab;
+                                cx.notify();
+                            }
                         }
                     }))
                     .child(label),

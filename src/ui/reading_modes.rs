@@ -67,9 +67,20 @@ impl Reader {
         let available = w.viewport_size().width;
         let width = (w.rem_size() * 19.).min(available - px(16.));
         let left = anchor.right().min(available - px(8.)) - width;
-        let layouts =
-            ViewMode::ALL.map(|mode| (mode.label(), mode.shortcut(), self.view_mode == mode));
-        let zen = (tr("禅模式"), "Ctrl+Shift+J", self.zen_mode);
+        let layouts = ViewMode::ALL.map(|mode| {
+            (
+                mode.label(),
+                self.prefs.shortcuts.display_primary(mode.shortcut_action()),
+                self.view_mode == mode,
+            )
+        });
+        let zen = (
+            tr("禅模式"),
+            self.prefs
+                .shortcuts
+                .display_primary(crate::shortcuts::ShortcutAction::ToggleZen),
+            self.zen_mode,
+        );
         c.popup()
             .id("reading-modes-menu")
             .absolute()
@@ -106,13 +117,15 @@ impl Reader {
                             d.child(header::symbol("\u{e73e}", 12., c.accent))
                         }))
                         .child(div().flex_1().min_w_0().child(label))
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_color(c.muted)
-                                .text_size(rems(11. / 16.))
-                                .child(shortcut),
-                        )
+                        .when(!shortcut.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .flex_none()
+                                    .text_color(c.muted)
+                                    .text_size(rems(11. / 16.))
+                                    .child(shortcut),
+                            )
+                        })
                         .on_mouse_move(cx.listener(move |r, _, _, cx| {
                             if r.reading_mode_cursor != Some(i) {
                                 r.reading_mode_cursor = Some(i);

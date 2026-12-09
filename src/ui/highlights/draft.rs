@@ -1,4 +1,5 @@
 use super::{history::Edit, *};
+use crate::dpapi::protect;
 use crate::i18n::tr;
 use crate::{
     pdf::{graphics::Picture, notes::Note},
@@ -7,7 +8,6 @@ use crate::{
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use std::{
     collections::{HashMap, HashSet},
-    ffi::c_void,
     fs,
     io::{self, BufRead as _, BufReader, BufWriter, ErrorKind, Read as _, Write},
     path::{Path, PathBuf},
@@ -121,66 +121,6 @@ impl LoadedDraft {
     }
 }
 
-#[repr(C)]
-struct Blob {
-    len: u32,
-    data: *mut u8,
-}
-#[link(name = "crypt32")]
-unsafe extern "system" {
-    fn CryptProtectData(
-        input: *const Blob,
-        description: *const u16,
-        entropy: *const Blob,
-        reserved: *const c_void,
-        prompt: *const c_void,
-        flags: u32,
-        out: *mut Blob,
-    ) -> i32;
-    fn CryptUnprotectData(
-        input: *const Blob,
-        description: *mut *mut u16,
-        entropy: *const Blob,
-        reserved: *const c_void,
-        prompt: *const c_void,
-        flags: u32,
-        out: *mut Blob,
-    ) -> i32;
-}
-#[link(name = "kernel32")]
-unsafe extern "system" {
-    fn LocalFree(ptr: *mut c_void) -> *mut c_void;
-}
-fn protect(data: &[u8], key: &[u8], encode: bool) -> Result<Vec<u8>, String> {
-    use std::ptr::{null, null_mut};
-    let src = Blob {
-        len: u32::try_from(data.len()).map_err(|_| tr("批注草稿过大"))?,
-        data: data.as_ptr().cast_mut(),
-    };
-    let entropy = Blob {
-        len: key.len() as u32,
-        data: key.as_ptr().cast_mut(),
-    };
-    let mut dest = Blob {
-        len: 0,
-        data: null_mut(),
-    };
-    let ok = unsafe {
-        if encode {
-            CryptProtectData(&src, null(), &entropy, null(), null(), 1, &mut dest)
-        } else {
-            CryptUnprotectData(&src, null_mut(), &entropy, null(), null(), 1, &mut dest)
-        }
-    };
-    if ok == 0 {
-        return Err(std::io::Error::last_os_error().to_string());
-    }
-    let bytes = unsafe { std::slice::from_raw_parts(dest.data, dest.len as usize).to_vec() };
-    unsafe {
-        LocalFree(dest.data.cast());
-    }
-    Ok(bytes)
-}
 impl Store {
     fn clear(&self) -> Result<(), String> {
         self.revision.fetch_add(1, Ordering::AcqRel);

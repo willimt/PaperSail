@@ -1,0 +1,158 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 500" width="1200" height="500" role="img" aria-labelledby="md-title">
+  <title id="md-title">Markdown → Typst / PDF 出版级排版流水线</title>
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#2563EB" />
+    </marker>
+    <style>
+      .font { font-family: 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', -apple-system, BlinkMacSystemFont, sans-serif; }
+      .title { font-size: 20px; font-weight: 700; fill: #0F172A; }
+      .subtitle { font-size: 13px; fill: #475569; }
+      .stage-num { font-size: 11px; font-weight: 700; fill: #FFFFFF; }
+      .stage-title { font-size: 14px; font-weight: 700; fill: #0F172A; }
+      .item-t { font-size: 12px; font-weight: 700; fill: #1E293B; }
+      .item-p { font-size: 11.5px; fill: #475569; }
+    </style>
+  </defs>
+
+  <rect x="4" y="4" width="1192" height="492" rx="16" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.5" />
+  <text x="36" y="40" class="font title">Markdown → Typst / PDF 出版级排版流水线</text>
+  <text x="36" y="62" class="font subtitle">从批量队列、AST 解析、离线 Mermaid 图表、模板注入到编译后阅读器标签原地无感刷新</text>
+
+  <!-- Stage 1 -->
+  <rect x="28" y="88" width="210" height="380" rx="12" fill="#FFFFFF" stroke="#BFDBFE" stroke-width="1.5" />
+  <rect x="28" y="88" width="210" height="42" rx="12" fill="#EFF6FF" />
+  <rect x="28" y="118" width="210" height="12" fill="#EFF6FF" />
+  <circle cx="48" cy="109" r="10" fill="#2563EB" />
+  <text x="48" y="113" text-anchor="middle" class="font stage-num">1</text>
+  <text x="66" y="114" class="font stage-title">多入口与 Frontmatter</text>
+
+  <rect x="42" y="144" width="182" height="92" rx="8" fill="#F8FAFC" stroke="#CBD5E1" />
+  <text x="52" y="164" class="font item-t">4 种唤起方式</text>
+  <text x="52" y="184" class="font item-p">• 直接拖入 .md/.markdown</text>
+  <text x="52" y="202" class="font item-p">• 欢迎页 / 文档工具面板</text>
+  <text x="52" y="220" class="font item-p">• 命令面板 Ctrl+Shift+P</text>
+
+  <rect x="42" y="248" width="182" height="92" rx="8" fill="#F8FAFC" stroke="#CBD5E1" />
+  <text x="52" y="268" class="font item-t">批量队列转换</text>
+  <text x="52" y="288" class="font item-p">• 统计 Mermaid 与图片数</text>
+  <text x="52" y="306" class="font item-p">• 逐份或一键全部导出</text>
+  <text x="52" y="324" class="font item-p">• 支持随时取消与诊断日志</text>
+
+  <rect x="42" y="352" width="182" height="102" rx="8" fill="#EFF6FF" stroke="#93C5FD" />
+  <text x="52" y="372" class="font item-t">YAML 元数据无损写回</text>
+  <text x="52" y="392" class="font item-p">• 可视化编辑标题/作者/目录</text>
+  <text x="52" y="410" class="font item-p">• 保留 tags 多行列表、嵌套</text>
+  <text x="52" y="428" class="font item-p">  字段、注释与 CRLF/LF</text>
+
+  <line x1="238" y1="278" x2="258" y2="278" stroke="#2563EB" stroke-width="2" marker-end="url(#arr)" />
+
+  <!-- Stage 2 -->
+  <rect x="262" y="88" width="210" height="380" rx="12" fill="#FFFFFF" stroke="#BFDBFE" stroke-width="1.5" />
+  <rect x="262" y="88" width="210" height="42" rx="12" fill="#EFF6FF" />
+  <rect x="262" y="118" width="210" height="12" fill="#EFF6FF" />
+  <circle cx="282" cy="109" r="10" fill="#2563EB" />
+  <text x="282" y="113" text-anchor="middle" class="font stage-num">2</text>
+  <text x="300" y="114" class="font stage-title">AST 与全场景图文</text>
+
+  <rect x="276" y="144" width="182" height="118" rx="8" fill="#F8FAFC" stroke="#CBD5E1" />
+  <text x="286" y="164" class="font item-t">comrak 复杂语法映射</text>
+  <text x="286" y="184" class="font item-p">• CJK 自适应跨页三线表</text>
+  <text x="286" y="202" class="font item-p">• GFM Callout 5 类提示框</text>
+  <text x="286" y="220" class="font item-p">• 任务清单与脚注排版</text>
+  <text x="286" y="238" class="font item-p">• 常见 LaTeX 数学公式映射</text>
+
+  <rect x="276" y="274" width="182" height="180" rx="8" fill="#F8FAFC" stroke="#CBD5E1" />
+  <text x="286" y="294" class="font item-t">全路径图片处理管道</text>
+  <text x="286" y="314" class="font item-p">• 相对路径与 file:/// 本地图</text>
+  <text x="286" y="332" class="font item-p">• 内嵌 Base64 位图 / SVG</text>
+  <text x="286" y="350" class="font item-p">• WinHTTP 并发下载远程图</text>
+  <text x="286" y="368" class="font item-p">  魔数识别 + URL 哈希缓存</text>
+  <text x="286" y="388" class="font item-p">• 段落大图自动居中防拉伸</text>
+  <text x="286" y="406" class="font item-p">• 兼容 Obsidian |宽度 语法</text>
+  <text x="286" y="424" class="font item-p">• 缺失或失败安全降级链接</text>
+
+  <line x1="472" y1="278" x2="492" y2="278" stroke="#2563EB" stroke-width="2" marker-end="url(#arr)" />
+
+  <!-- Stage 3 -->
+  <rect x="496" y="88" width="210" height="380" rx="12" fill="#FFFFFF" stroke="#DDD6FE" stroke-width="1.5" />
+  <rect x="496" y="88" width="210" height="42" rx="12" fill="#F5F3FF" />
+  <rect x="496" y="118" width="210" height="12" fill="#F5F3FF" />
+  <circle cx="516" cy="109" r="10" fill="#7C3AED" />
+  <text x="516" y="113" text-anchor="middle" class="font stage-num">3</text>
+  <text x="534" y="114" class="font stage-title">离线图表与页内锚点</text>
+
+  <rect x="510" y="144" width="182" height="170" rx="8" fill="#F5F3FF" stroke="#C4B5FD" />
+  <text x="520" y="164" class="font item-t" fill="#5B21B6">离线 Mermaid CDP 渲染</text>
+  <text x="520" y="186" class="font item-p">• 随包内置 mermaid.min.js.gz</text>
+  <text x="520" y="204" class="font item-p">• 批量复用单实例无头 Edge</text>
+  <text x="520" y="222" class="font item-p">• 2x / 3x 超清分辨率截图</text>
+  <text x="520" y="240" class="font item-p">• 固定宽高比自适应版心</text>
+  <text x="520" y="258" class="font item-p">• 超时保护与取消安全回退</text>
+  <text x="520" y="280" class="font item-p" fill="#6D28D9">无浏览器时退回代码块</text>
+
+  <rect x="510" y="326" width="182" height="128" rx="8" fill="#F8FAFC" stroke="#CBD5E1" />
+  <text x="520" y="346" class="font item-t">页内章节锚点映射</text>
+  <text x="520" y="366" class="font item-p">• 自动生成 &lt;md-h-N&gt; 标签</text>
+  <text x="520" y="384" class="font item-p">• 支持 [章节](#锚点)、URL</text>
+  <text x="520" y="402" class="font item-p">  编码及同名 -1/-2 后缀</text>
+  <text x="520" y="420" class="font item-p">• 导出 PDF 内可点击直达</text>
+  <text x="520" y="438" class="font item-p">• 无效站内相对路径降级文本</text>
+
+  <line x1="706" y1="278" x2="726" y2="278" stroke="#2563EB" stroke-width="2" marker-end="url(#arr)" />
+
+  <!-- Stage 4 -->
+  <rect x="730" y="88" width="210" height="380" rx="12" fill="#FFFFFF" stroke="#FCD34D" stroke-width="1.5" />
+  <rect x="730" y="88" width="210" height="42" rx="12" fill="#FFFBEB" />
+  <rect x="730" y="118" width="210" height="12" fill="#FFFBEB" />
+  <circle cx="750" cy="109" r="10" fill="#D97706" />
+  <text x="750" y="113" text-anchor="middle" class="font stage-num">4</text>
+  <text x="768" y="114" class="font stage-title">模板库与 Typst 编译</text>
+
+  <rect x="744" y="144" width="182" height="148" rx="8" fill="#F8FAFC" stroke="#CBD5E1" />
+  <text x="754" y="164" class="font item-t">三套双语 + 自定义模板</text>
+  <text x="754" y="184" class="font item-p">• 正式规格书 / 手册</text>
+  <text x="754" y="202" class="font item-p">• 现代技术文档</text>
+  <text x="754" y="220" class="font item-p">• 简洁汇报 / 纪要</text>
+  <text x="754" y="238" class="font item-p">• 导入 .typ/.zip（防 Zip Slip）</text>
+  <text x="754" y="256" class="font item-p">• 自动注入 --font-path 字体</text>
+  <text x="754" y="274" class="font item-p">• 支持复制定制与 .zip 分享</text>
+
+  <rect x="744" y="304" width="182" height="150" rx="8" fill="#FFFBEB" stroke="#FCD34D" />
+  <text x="754" y="324" class="font item-t" fill="#92400E">轻量 Typst 引擎发现</text>
+  <text x="754" y="344" class="font item-p">1. PAPERSAIL_TYPST_BIN / 手动</text>
+  <text x="754" y="362" class="font item-p">2. 便携 tools\ 目录</text>
+  <text x="754" y="380" class="font item-p">3. %LOCALAPPDATA%\PaperSail</text>
+  <text x="754" y="398" class="font item-p">4. 系统 PATH 环境变量</text>
+  <text x="754" y="422" class="font item-p" fill="#92400E">缺失时应用内 WinHTTP 一键</text>
+  <text x="754" y="440" class="font item-p" fill="#92400E">下载官方包并校验 SHA-256</text>
+
+  <line x1="940" y1="278" x2="960" y2="278" stroke="#2563EB" stroke-width="2" marker-end="url(#arr)" />
+
+  <!-- Stage 5 -->
+  <rect x="964" y="88" width="208" height="380" rx="12" fill="#FFFFFF" stroke="#6EE7B7" stroke-width="1.8" />
+  <rect x="964" y="88" width="208" height="42" rx="12" fill="#ECFDF5" />
+  <rect x="964" y="118" width="208" height="12" fill="#ECFDF5" />
+  <circle cx="984" cy="109" r="10" fill="#059669" />
+  <text x="984" y="113" text-anchor="middle" class="font stage-num">5</text>
+  <text x="1002" y="114" class="font stage-title" fill="#065F46">输出与原地无感刷新</text>
+
+  <rect x="978" y="144" width="180" height="96" rx="8" fill="#F8FAFC" stroke="#CBD5E1" />
+  <text x="988" y="164" class="font item-t">灵活输出控制</text>
+  <text x="988" y="184" class="font item-p">• 输出至同目录或自定义目录</text>
+  <text x="988" y="202" class="font item-p">• 可选保留 .typ 与资源目录</text>
+  <text x="988" y="220" class="font item-p">• 便于外部二次精修</text>
+
+  <rect x="978" y="252" width="180" height="106" rx="8" fill="#ECFDF5" stroke="#6EE7B7" />
+  <text x="988" y="272" class="font item-t" fill="#065F46">自动打开 / 原地热刷新</text>
+  <text x="988" y="292" class="font item-p">• 自动在 PaperSail 中打开</text>
+  <text x="988" y="310" class="font item-p">• 若标签已打开，原地刷新</text>
+  <text x="988" y="328" class="font item-p">  并精确保留当前页码与缩放</text>
+  <text x="988" y="346" class="font item-p">• 改完 MD 秒看 PDF 效果</text>
+
+  <rect x="978" y="370" width="180" height="84" rx="8" fill="#FEF2F2" stroke="#FECACA" />
+  <text x="988" y="390" class="font item-t" fill="#991B1B">未保存批注保护</text>
+  <text x="988" y="410" class="font item-p">若目标 PDF 标签存在未</text>
+  <text x="988" y="428" class="font item-p">保存批注，自动拦截防止</text>
+  <text x="988" y="446" class="font item-p">意外覆盖丢失修改</text>
+</svg>

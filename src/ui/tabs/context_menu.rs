@@ -180,6 +180,7 @@ impl Workspace {
             .iter()
             .position(|tab| tab.reader.entity_id() == menu.target)?;
         let c = self.current().read(cx).colors(window);
+        let shortcuts = &self.current().read(cx).prefs.shortcuts;
         let mut popup = c
             .popup()
             .id("tab-context-menu")
@@ -237,19 +238,28 @@ impl Workspace {
                         },
                     ))
                     .child(div().flex_1().child(tr(label)))
-                    .when(
-                        (action == TabMenuAction::Close && index == self.active)
-                            || action == TabMenuAction::ReopenClosed,
-                        |d| {
+                    .when_some(
+                        if action == TabMenuAction::Close && index == self.active {
+                            Some(
+                                shortcuts
+                                    .display_primary(crate::shortcuts::ShortcutAction::CloseTab),
+                            )
+                        } else if action == TabMenuAction::ReopenClosed {
+                            Some(
+                                shortcuts.display_primary(
+                                    crate::shortcuts::ShortcutAction::ReopenClosedTab,
+                                ),
+                            )
+                        } else {
+                            None
+                        }
+                        .filter(|keys| !keys.is_empty()),
+                        |d, keys| {
                             d.child(
                                 div()
                                     .text_size(gpui::rems(11. / 16.))
                                     .text_color(c.muted)
-                                    .child(if action == TabMenuAction::Close {
-                                        "Ctrl+W"
-                                    } else {
-                                        "Ctrl+Shift+T"
-                                    }),
+                                    .child(keys),
                             )
                         },
                     ),

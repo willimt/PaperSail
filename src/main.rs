@@ -1,17 +1,21 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod ai;
 mod association;
 mod dictionary;
+mod dpapi;
 mod find_input;
 mod i18n;
 mod instance;
 mod md2typst;
+mod ocr;
 mod pdf;
 mod persistence;
 mod preferences;
 mod reader;
 mod session;
 mod settings_ui;
+mod shortcuts;
 mod typography;
 mod ui;
 mod update;
@@ -57,6 +61,7 @@ fn main() {
     window_state::init_process_app_id();
     Application::new().run(move |cx: &mut App| {
         settings_ui::updates::init(&prefs, cx);
+        settings_ui::ai::init(&prefs, cx);
         cx.on_window_closed(|cx| {
             if !cx
                 .windows()

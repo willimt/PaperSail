@@ -266,6 +266,17 @@ impl Reader {
         true
     }
 
+    pub(in crate::ui) fn text_box_focused(&self, w: &Window, cx: &App) -> bool {
+        self.markup
+            .text_editor
+            .as_ref()
+            .is_some_and(|e| e.input.focus_handle(cx).is_focused(w))
+    }
+    pub(in crate::ui) fn text_box_composing(&self, w: &Window, cx: &App) -> bool {
+        self.markup.text_editor.as_ref().is_some_and(|e| {
+            e.input.focus_handle(cx).is_focused(w) && e.input.read(cx).is_composing()
+        })
+    }
     pub(super) fn text_box_key(
         &mut self,
         e: &KeyDownEvent,
@@ -279,23 +290,46 @@ impl Reader {
         }
         let key = &e.keystroke;
         match (key.modifiers.control, key.key.as_str()) {
-            (false, "escape") => {
+            (false, "escape")
+                if !key.modifiers.alt && !key.modifiers.shift && !key.modifiers.platform =>
+            {
                 self.markup.text_editor = None;
                 self.notify_annotation_change(cx);
+                w.focus(&self.focus);
+                w.prevent_default();
+                cx.stop_propagation();
+                cx.notify();
+                true
             }
-            (true, "enter") => {
+            (true, "enter")
+                if !key.modifiers.alt && !key.modifiers.shift && !key.modifiers.platform =>
+            {
                 if !self.commit_text_box(cx) {
                     return true;
                 }
+                w.focus(&self.focus);
+                w.prevent_default();
+                cx.stop_propagation();
+                cx.notify();
+                true
             }
-            (true, "s" | "w" | "tab" | "o" | "," | "p") => return false,
-            _ => return focused && key.key != "tab",
+            _ if self.prefs.shortcuts.matches_any_non_typing(
+                key,
+                &[
+                    crate::shortcuts::ShortcutAction::SaveAnnotatedCopy,
+                    crate::shortcuts::ShortcutAction::CloseTab,
+                    crate::shortcuts::ShortcutAction::NextTab,
+                    crate::shortcuts::ShortcutAction::PrevTab,
+                    crate::shortcuts::ShortcutAction::OpenPdf,
+                    crate::shortcuts::ShortcutAction::OpenSettings,
+                    crate::shortcuts::ShortcutAction::PrintDocument,
+                ],
+            ) =>
+            {
+                false
+            }
+            _ => focused && key.key != "tab",
         }
-        w.focus(&self.focus);
-        w.prevent_default();
-        cx.stop_propagation();
-        cx.notify();
-        true
     }
 
     fn hit_text_box(&self, page: usize, point: Vertex) -> Option<(TextBoxId, Graphic)> {

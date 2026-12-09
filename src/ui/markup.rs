@@ -13,8 +13,27 @@ use super::highlights::TextBoxId;
 use text_box::PageTextEditor;
 mod tools;
 
+#[derive(Clone)]
+pub(super) struct SummaryRow {
+    pub(super) page: usize,
+    pub(super) y: Option<f32>,
+    pub(super) group: u8,
+    pub(super) label: &'static str,
+    pub(super) text: String,
+}
+
+impl SummaryRow {
+    pub(super) fn export_text(&self) -> String {
+        if self.text.is_empty() || self.text == self.label {
+            tr(self.label).to_owned()
+        } else {
+            format!("{}  {}", tr(self.label), self.text)
+        }
+    }
+}
+
 type SummaryCacheKey = (u64, usize, usize, u8);
-type SummaryCacheEntry = (SummaryCacheKey, Vec<(usize, String)>);
+type SummaryCacheEntry = (SummaryCacheKey, Vec<SummaryRow>);
 type VectorCacheKey = (
     usize,
     usize,
@@ -52,13 +71,12 @@ pub(in crate::ui) struct MarkupTool {
     summary_cache: std::cell::RefCell<Option<SummaryCacheEntry>>,
     vector_cache: std::cell::RefCell<Vec<(VectorCacheKey, Arc<Vec<CachedMesh>>)>>,
     text_editor: Option<PageTextEditor>,
-    summary: bool,
     original_rows: Vec<crate::pdf::graphics::Listing>,
     scanned: usize,
     loading: bool,
     summary_error: Option<String>,
     filter: u8,
-    summary_page: usize,
+    summary_scroll: UniformListScrollHandle,
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -80,7 +98,6 @@ impl Reader {
 impl MarkupTool {
     pub(in crate::ui) fn close_panel(&mut self) {
         self.panel = false;
-        self.summary = false;
         self.pad = false;
         self.drawing_pad = false;
     }

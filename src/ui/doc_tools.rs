@@ -11,14 +11,14 @@ mod panel;
 
 #[derive(Default)]
 pub(super) struct DocumentTools {
-    visible: bool,
+    pub(super) visible: bool,
     busy: bool,
     print_dialog_active: bool,
     cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
     task: Option<Task<()>>,
     pub(super) export: Option<Rc<()>>,
     panel: Panel,
-    range: Option<Entity<FindInput>>,
+    pub(super) range: Option<Entity<FindInput>>,
     rotation: i32,
     append: Vec<PathBuf>,
     actual: bool,
@@ -271,19 +271,52 @@ impl Reader {
             cx.stop_propagation();
             return true;
         }
-        if k.modifiers.control && k.modifiers.shift && k.key == "p" {
-            self.open_palette(w, cx);
+        let typing = self
+            .tools
+            .range
+            .as_ref()
+            .is_some_and(|i| i.focus_handle(cx).is_focused(w));
+        if typing
+            && self
+                .tools
+                .range
+                .as_ref()
+                .is_some_and(|i| i.read(cx).is_composing())
+        {
+            return true;
+        }
+        if self.prefs.shortcuts.matches_in_context(
+            crate::shortcuts::ShortcutAction::ToggleCommandPalette,
+            k,
+            typing,
+        ) {
+            if !event.is_held {
+                self.open_palette(w, cx);
+            }
             cx.stop_propagation();
             return true;
         }
-        if k.modifiers.control && !k.modifiers.shift && k.key == "f" {
+        if self.prefs.shortcuts.matches_in_context(
+            crate::shortcuts::ShortcutAction::Find,
+            k,
+            typing,
+        ) {
             self.show_search(w, cx);
             cx.stop_propagation();
             return true;
         }
         // The text controls receive native character/IME input. Keep navigation
         // shortcuts from flipping the underlying PDF while the tool has focus.
-        !k.modifiers.control || !matches!(k.key.as_str(), "tab" | "w" | "o" | "s")
+        !self.prefs.shortcuts.matches_any_non_typing(
+            k,
+            &[
+                crate::shortcuts::ShortcutAction::NextTab,
+                crate::shortcuts::ShortcutAction::PrevTab,
+                crate::shortcuts::ShortcutAction::CloseTab,
+                crate::shortcuts::ShortcutAction::OpenPdf,
+                crate::shortcuts::ShortcutAction::SaveAnnotatedCopy,
+            ],
+        )
     }
     pub(super) fn print_document(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         if !self.can_start_document_tool(cx) {

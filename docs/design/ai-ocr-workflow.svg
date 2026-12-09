@@ -1,0 +1,131 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 520" width="1200" height="520" role="img" aria-labelledby="ai-title">
+  <title id="ai-title">AI 划词翻译 × 双引擎区域截图 OCR × PDF 附注闭环</title>
+  <defs>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#2563EB" />
+    </marker>
+    <marker id="arr-violet" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#7C3AED" />
+    </marker>
+    <marker id="arr-emerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#059669" />
+    </marker>
+    <style>
+      .font { font-family: 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', -apple-system, BlinkMacSystemFont, sans-serif; }
+      .title { font-size: 20px; font-weight: 700; fill: #0F172A; }
+      .subtitle { font-size: 13px; fill: #475569; }
+      .h3 { font-size: 14px; font-weight: 700; fill: #0F172A; }
+      .p { font-size: 12px; fill: #334155; }
+      .tag { font-size: 11px; font-weight: 700; }
+    </style>
+  </defs>
+
+  <rect x="4" y="4" width="1192" height="512" rx="16" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.5" />
+
+  <text x="36" y="40" class="font title">AI 划词翻译 × 双引擎区域截图 OCR × PDF 附注闭环</text>
+  <text x="36" y="62" class="font subtitle">支持文本 PDF 与扫描件/公式截图双轨入口，结果可直接编辑、对照、复制或一键存为页内 PDF 附注</text>
+
+  <!-- Track 1: Selection Translate (Top) -->
+  <rect x="32" y="88" width="760" height="156" rx="12" fill="#FFFFFF" stroke="#BFDBFE" stroke-width="1.5" />
+  <rect x="48" y="100" width="124" height="22" rx="6" fill="#EFF6FF" stroke="#BFDBFE" />
+  <text x="110" y="115" text-anchor="middle" class="font tag" fill="#1D4ED8">轨道 A · 文本划词</text>
+
+  <!-- Step A1 -->
+  <rect x="48" y="134" width="212" height="94" rx="8" fill="#F8FAFC" stroke="#CBD5E1" />
+  <text x="62" y="156" class="font h3">1. 选区触发</text>
+  <text x="62" y="176" class="font p">• 划词自动弹出快捷工具条</text>
+  <text x="62" y="194" class="font p">• 右键菜单 / 快捷键 Alt+T</text>
+  <text x="62" y="212" class="font p">• 权限检查（可复制保护）</text>
+
+  <line x1="260" y1="181" x2="288" y2="181" stroke="#2563EB" stroke-width="1.8" marker-end="url(#arr-blue)" />
+
+  <!-- Step A2 -->
+  <rect x="292" y="134" width="224" height="94" rx="8" fill="#F8FAFC" stroke="#CBD5E1" />
+  <text x="306" y="156" class="font h3">2. 文本清洗与 LRU 缓存</text>
+  <text x="306" y="176" class="font p">• 智能合并 PDF 断行与连字符</text>
+  <text x="306" y="194" class="font p">• 中英互译自动判定目标语言</text>
+  <text x="306" y="212" class="font p">• 32 条会话内 LRU 命中秒回</text>
+
+  <line x1="516" y1="181" x2="544" y2="181" stroke="#2563EB" stroke-width="1.8" marker-end="url(#arr-blue)" />
+
+  <!-- Step A3 -->
+  <rect x="548" y="134" width="228" height="94" rx="8" fill="#EFF6FF" stroke="#93C5FD" />
+  <text x="562" y="156" class="font h3">3. OpenAI 兼容流式请求</text>
+  <text x="562" y="176" class="font p">• OpenAI / DeepSeek / OpenRouter</text>
+  <text x="562" y="194" class="font p">• 支持本地 Ollama（无需密钥）</text>
+  <text x="562" y="212" class="font p">• API Key 经 Windows DPAPI 加密</text>
+
+  <!-- Track 2: Screenshot OCR (Bottom) -->
+  <rect x="32" y="264" width="760" height="224" rx="12" fill="#FFFFFF" stroke="#DDD6FE" stroke-width="1.5" />
+  <rect x="48" y="276" width="152" height="22" rx="6" fill="#F5F3FF" stroke="#DDD6FE" />
+  <text x="124" y="291" text-anchor="middle" class="font tag" fill="#6D28D9">轨道 B · 区域截图 OCR</text>
+
+  <!-- Step B1 -->
+  <rect x="48" y="310" width="212" height="160" rx="8" fill="#F8FAFC" stroke="#CBD5E1" />
+  <text x="62" y="332" class="font h3">1. 透明框选与锐利渲染</text>
+  <text x="62" y="354" class="font p">• Alt+S 启动外部压暗遮罩</text>
+  <text x="62" y="374" class="font p">• 选区内部 100% 透明清晰</text>
+  <text x="62" y="394" class="font p">• 240–300 DPI 自适应锐度</text>
+  <text x="62" y="414" class="font p">• 限制 2048 px 最长边防爆内存</text>
+  <text x="62" y="438" class="font p" fill="#64748B">亦支持直接复制或导出 PNG</text>
+
+  <line x1="260" y1="352" x2="290" y2="352" stroke="#059669" stroke-width="1.8" marker-end="url(#arr-emerald)" />
+  <line x1="260" y1="432" x2="290" y2="432" stroke="#7C3AED" stroke-width="1.8" marker-end="url(#arr-violet)" />
+
+  <!-- Branch B2a: Windows Local OCR -->
+  <rect x="294" y="310" width="276" height="74" rx="8" fill="#ECFDF5" stroke="#6EE7B7" />
+  <text x="308" y="332" class="font h3" fill="#065F46">引擎 1：Windows 本地 OCR（纯离线）</text>
+  <text x="308" y="352" class="font p">WinRT OcrEngine 本地识字 + CJK 空格清洗</text>
+  <text x="308" y="370" class="font p">仅识别可零联网，截图翻译再送入文本翻译流</text>
+
+  <!-- Branch B2b: AI Vision -->
+  <rect x="294" y="396" width="276" height="74" rx="8" fill="#F5F3FF" stroke="#C4B5FD" />
+  <text x="308" y="418" class="font h3" fill="#5B21B6">引擎 2：AI 视觉多模态模型</text>
+  <text x="308" y="438" class="font p">直传高分辨率 PNG 至多模态视觉模型</text>
+  <text x="308" y="456" class="font p">专攻数学公式、复杂表格与图表；支持独立模型名</text>
+
+  <!-- Engine Switch Box -->
+  <rect x="588" y="338" width="188" height="104" rx="8" fill="#FFFBEB" stroke="#FCD34D" />
+  <text x="602" y="362" class="font h3" fill="#92400E">一键切换引擎重试</text>
+  <text x="602" y="384" class="font p">本地 OCR 漏字或公式</text>
+  <text x="602" y="402" class="font p">错乱时，点击结果顶栏</text>
+  <text x="602" y="420" class="font p">徽章即可即时切为视觉</text>
+  <text x="602" y="436" class="font p">模型重跑该截图选区</text>
+
+  <line x1="570" y1="347" x2="586" y2="365" stroke="#059669" stroke-width="1.5" marker-end="url(#arr-emerald)" />
+  <line x1="570" y1="433" x2="586" y2="415" stroke="#7C3AED" stroke-width="1.5" marker-end="url(#arr-violet)" />
+
+  <!-- Convergence Arrows to Right Panel -->
+  <line x1="792" y1="181" x2="828" y2="210" stroke="#2563EB" stroke-width="2" marker-end="url(#arr-blue)" />
+  <line x1="792" y1="390" x2="828" y2="340" stroke="#7C3AED" stroke-width="2" marker-end="url(#arr-violet)" />
+
+  <!-- Right Column: Unified Result & Annotation Loop -->
+  <rect x="832" y="88" width="336" height="400" rx="12" fill="#FFFFFF" stroke="#6EE7B7" stroke-width="1.8" />
+  <rect x="832" y="88" width="336" height="42" rx="12" fill="#ECFDF5" />
+  <rect x="832" y="118" width="336" height="12" fill="#ECFDF5" />
+  <line x1="832" y1="130" x2="1168" y2="130" stroke="#A7F3D0" stroke-width="1" />
+  <text x="850" y="114" class="font h3" fill="#065F46">译文与识别面板（浮窗 / 停靠侧栏）</text>
+
+  <rect x="850" y="146" width="300" height="76" rx="8" fill="#F8FAFC" stroke="#CBD5E1" />
+  <text x="864" y="168" class="font h3">双展示形态自由切换</text>
+  <text x="864" y="188" class="font p">• 原地锚定浮窗（不打断阅读视野）</text>
+  <text x="864" y="206" class="font p">• 停靠右侧边栏（260–560 px 拖拽调宽）</text>
+
+  <rect x="850" y="234" width="300" height="96" rx="8" fill="#F8FAFC" stroke="#CBD5E1" />
+  <text x="864" y="256" class="font h3">交互审校与历史回溯</text>
+  <text x="864" y="276" class="font p">• 流式输出支持随时中止与强制重译</text>
+  <text x="864" y="294" class="font p">• 完成后可直接在多行文本框编辑润色</text>
+  <text x="864" y="312" class="font p">• 展开对照原文/截图 · 保留最近 10 条历史</text>
+
+  <rect x="850" y="344" width="142" height="58" rx="8" fill="#F1F5F9" stroke="#CBD5E1" />
+  <text x="921" y="368" text-anchor="middle" class="font h3">一键复制文本</text>
+  <text x="921" y="388" text-anchor="middle" class="font p">同步保留编辑内容</text>
+
+  <rect x="1004" y="344" width="146" height="58" rx="8" fill="#ECFDF5" stroke="#059669" stroke-width="1.3" />
+  <text x="1077" y="368" text-anchor="middle" class="font h3" fill="#065F46">一键存为附注</text>
+  <text x="1077" y="388" text-anchor="middle" class="font p">精准锚定选区位置</text>
+
+  <rect x="850" y="414" width="300" height="58" rx="8" fill="#EFF6FF" stroke="#93C5FD" />
+  <text x="864" y="436" class="font h3" fill="#1E3A8A">完整纳入 PDF 批注生命周期</text>
+  <text x="864" y="456" class="font p">支持 Ctrl+Z 撤销 · DPAPI 草稿保护 · 原文件写回</text>
+</svg>

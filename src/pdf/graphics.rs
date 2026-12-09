@@ -11,6 +11,7 @@ pub type Vertex = [f32; 2];
 pub struct Listing {
     pub page: usize,
     pub index: usize,
+    pub y: Option<f32>,
     pub label: &'static str,
     pub text: String,
 }
@@ -120,15 +121,41 @@ impl super::PdfDocument {
             };
             let text =
                 super::notes::string_value(api, a.raw, c"Contents", 32_768).unwrap_or_default();
+            let y = annotation_top(api, p.raw, a.raw);
             rows.push(Listing {
                 page: index,
                 index: i as usize,
+                y,
                 label,
                 text,
             });
         }
         Ok(rows)
     }
+}
+
+fn annotation_top(api: &Api, page: Raw, annot: Raw) -> Option<f32> {
+    let mut bounds = [0.; 4];
+    if unsafe { (api.FPDFAnnot_GetRect)(annot, &mut bounds) } == 0 {
+        return None;
+    }
+    let [x1, y1, x2, y2] = bounds;
+    let (x1, y1, x2, y2) = (x1.min(x2), y1.max(y2), x1.max(x2), y1.min(y2));
+    let flags = unsafe { (api.FPDFAnnot_GetFlags)(annot) };
+    let (x2, y2) = if flags & 16 != 0 {
+        let (dx, dy) = (x2 - x1, y2 - y1);
+        match unsafe { (api.FPDFPage_GetRotation)(page) } {
+            1 => (x1 - dy, y1 + dx),
+            2 => (x1 - dx, y1 - dy),
+            3 => (x1 + dy, y1 - dx),
+            _ => (x2, y2),
+        }
+    } else {
+        (x2, y2)
+    };
+    let [_, dy1] = super::links::project(api, page, x1, y1)?;
+    let [_, dy2] = super::links::project(api, page, x2, y2)?;
+    Some(dy1.min(dy2).clamp(0., 1.))
 }
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub enum Kind {

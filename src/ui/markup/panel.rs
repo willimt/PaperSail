@@ -26,6 +26,45 @@ fn section(title: &'static str, c: Colors) -> Div {
     )
 }
 
+fn single_line_preview(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for segment in text.split(['\r', '\n']) {
+        let segment = segment.trim();
+        if segment.is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        for ch in segment.chars() {
+            if ch == '\t' || ch.is_control() {
+                out.push(' ');
+            } else {
+                out.push(ch);
+            }
+        }
+    }
+    out
+}
+
+struct SummaryTip(String, Colors);
+
+impl Render for SummaryTip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.1.tooltip().max_w(px(360.)).child(self.0.clone())
+    }
+}
+
+fn tooltip_preview(text: &str) -> String {
+    let trimmed = text.trim();
+    let mut chars = trimmed.chars();
+    let mut preview: String = chars.by_ref().take(600).collect();
+    if chars.next().is_some() {
+        preview.push('…');
+    }
+    preview
+}
+
 impl Reader {
     pub(in crate::ui) fn markup_panel(
         &self,
@@ -83,64 +122,49 @@ impl Reader {
                 ));
             return Some(surface.child(strip));
         }
-        let mut tabs = row()
+        let header = row()
             .h(px(39.))
             .px(px(8.))
             .flex_none()
             .border_b_1()
-            .border_color(c.line);
-        for (id, label, summary) in [
-            ("markup-tools-tab", tr("批注工具"), false),
-            ("summary-tab", tr("批注列表"), true),
-        ] {
-            let active = self.markup.summary == summary;
-            tabs = tabs.child(
+            .border_color(c.line)
+            .child(
                 div()
-                    .id(id)
-                    .tab_index(0)
-                    .h_full()
-                    .px(px(8.))
-                    .flex()
-                    .items_center()
+                    .px(px(6.))
                     .text_size(gpui::rems(13. / 16.))
-                    .text_color(if active { c.ink } else { c.muted })
-                    .border_b_2()
-                    .border_color(if active {
-                        c.accent
-                    } else {
-                        transparent_black()
-                    })
-                    .hover(move |s| s.text_color(c.ink))
-                    .focus(move |s| s.bg(c.canvas))
-                    .cursor_pointer()
-                    .child(label)
-                    .on_click(cx.listener(move |r, _, w, cx| {
-                        r.markup.summary = summary;
-                        if summary {
-                            r.load_summary(cx);
-                        }
-                        w.focus(&r.focus);
-                        cx.notify();
-                    })),
-            );
-        }
-        tabs = tabs.child(div().flex_1()).child(self.header_button(
-            ("close-ink-panel", "\u{e711}", tr("关闭批注工具（Esc）")),
-            None,
-            false,
-            c,
-            |r, w, cx| {
-                r.markup.close_panel();
-                w.focus(&r.focus);
-                cx.notify();
-            },
-            cx,
-        ));
-        let body = if self.markup.summary {
-            self.summary_body(c, cx)
-        } else {
-            self.markup_tools(c, cx)
-        };
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(c.ink)
+                    .child(tr("批注工具")),
+            )
+            .child(div().flex_1())
+            .child(self.header_button(
+                (
+                    "open-annotations-sidebar",
+                    "\u{e8fd}",
+                    tr("在侧边栏打开批注列表"),
+                ),
+                Some(tr("批注列表")),
+                false,
+                c,
+                |r, w, cx| {
+                    r.show_annotations(cx);
+                    w.focus(&r.focus);
+                },
+                cx,
+            ))
+            .child(self.header_button(
+                ("close-ink-panel", "\u{e711}", tr("关闭批注工具（Esc）")),
+                None,
+                false,
+                c,
+                |r, w, cx| {
+                    r.markup.close_panel();
+                    w.focus(&r.focus);
+                    cx.notify();
+                },
+                cx,
+            ));
+        let body = self.markup_tools(c, cx);
         Some(
             surface
                 .w(px(if crate::i18n::language().is_english() {
@@ -149,7 +173,7 @@ impl Reader {
                     324.
                 })
                 .min(w.viewport_size().width - px(16.)))
-                .child(tabs)
+                .child(header)
                 .on_mouse_down_out(cx.listener(|r, event: &MouseDownEvent, w, cx| {
                     if r.focus_mode || !r.anchors.markup.get().contains(&event.position) {
                         r.markup.close_panel();
@@ -436,11 +460,14 @@ impl Reader {
         body
     }
 
-    fn summary_body(&self, c: Colors, cx: &Context<Self>) -> Div {
-        let rows = self.summary_rows();
-        let pages = rows.len().div_ceil(64);
-        let index = self.markup.summary_page.min(pages.saturating_sub(1));
-        let mut filters = row().p(px(3.)).bg(c.panel).rounded_md();
+    pub(in crate::ui) fn annotations_list(&self, c: Colors, cx: &Context<Self>) -> AnyElement {
+        let rows = Arc::new(self.summary_rows());
+        let mut filters = row()
+            .flex_none()
+            .p(px(2.))
+            .gap(px(2.))
+            .bg(c.muted.opacity(0.08))
+            .rounded_md();
         for (i, (id, label)) in [
             ("sum-all", tr("全部")),
             ("sum-marks", tr("标记")),
@@ -459,23 +486,32 @@ impl Reader {
                     active,
                     move |r, _, cx| {
                         r.markup.filter = i as u8;
-                        r.markup.summary_page = 0;
+                        r.markup
+                            .summary_scroll
+                            .scroll_to_item(0, ScrollStrategy::Top);
                         cx.notify();
                     },
                     cx,
                 )
                 .flex_1()
-                .px(px(4.))
-                .h(px(24.))
-                .when(active, |s| s.bg(c.paper)),
+                .min_w_0()
+                .px(px(2.))
+                .h(px(22.))
+                .text_size(gpui::rems(11. / 16.))
+                .when(active, |s| s.bg(c.paper).text_color(c.ink)),
             );
         }
-        let mut body = div().flex().flex_col().p(px(9.)).gap(px(4.)).child(filters);
-        if let Some(error) = &self.markup.summary_error {
-            body = body
+
+        let content: AnyElement = if let Some(error) = &self.markup.summary_error {
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .p(px(6.))
                 .child(
                     div()
-                        .p(px(6.))
                         .text_size(gpui::rems(12. / 16.))
                         .text_color(c.muted)
                         .child(error.clone()),
@@ -490,99 +526,122 @@ impl Reader {
                         cx.notify();
                     },
                     cx,
-                ));
-        } else if rows.is_empty() && !self.markup.loading {
-            body = body.child(
-                div()
-                    .py(px(18.))
-                    .text_size(gpui::rems(12. / 16.))
-                    .text_center()
-                    .text_color(c.muted)
-                    .child(tr("没有匹配的批注")),
-            );
-        }
-        for (i, (page, text)) in rows.iter().enumerate().skip(index * 64).take(64) {
-            let page = *page;
-            body = body.child(
-                row()
-                    .id(("summary-item", i))
-                    .tab_index(0)
-                    .h(px(27.))
-                    .px(px(6.))
-                    .cursor_pointer()
-                    .rounded_sm()
-                    .hover(move |s| s.bg(c.panel))
-                    .focus(move |s| s.bg(c.canvas))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .truncate()
-                            .text_size(gpui::rems(12. / 16.))
-                            .child(text.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_size(gpui::rems(11. / 16.))
-                            .text_color(c.muted)
-                            .child(crate::tr_format!("第 {} 页", "Page {}", page + 1)),
-                    )
-                    .on_click(cx.listener(move |r, _, w, cx| {
-                        r.markup.close_panel();
-                        r.go_to(page, cx);
-                        w.focus(&r.focus);
-                        cx.notify();
-                    })),
-            );
-        }
-        let mut footer = row().pt(px(6.)).border_t_1().border_color(c.line);
-        if pages > 1 {
-            if index > 0 {
-                footer = footer.child(self.header_button(
-                    ("summary-prev", "\u{e76b}", tr("上一组")),
-                    None,
-                    false,
-                    c,
-                    move |r, _, cx| {
-                        r.markup.summary_page = index - 1;
-                        cx.notify();
-                    },
-                    cx,
-                ));
-            }
-            footer = footer.child(format!("{}/{}", index + 1, pages));
-            if index + 1 < pages {
-                footer = footer.child(self.header_button(
-                    ("summary-next", "\u{e76c}", tr("下一组")),
-                    None,
-                    false,
-                    c,
-                    move |r, _, cx| {
-                        r.markup.summary_page = index + 1;
-                        cx.notify();
-                    },
-                    cx,
-                ));
-            }
+                ))
+                .into_any_element()
+        } else if rows.is_empty() {
+            div()
+                .flex_1()
+                .min_h_0()
+                .py(px(18.))
+                .text_size(gpui::rems(12. / 16.))
+                .text_center()
+                .text_color(c.muted)
+                .child(if self.markup.loading {
+                    tr("正在读取…")
+                } else {
+                    tr("没有匹配的批注")
+                })
+                .into_any_element()
         } else {
-            let label = if self.markup.loading {
-                crate::tr_format!(
-                    "正在读取  {} / {}",
-                    "Reading  {} / {}",
-                    self.markup.scanned,
-                    self.count
-                )
-            } else {
-                crate::tr_format!("{} 条批注", "Annotations: {}", rows.len())
-            };
-            footer = footer.child(
+            let list_rows = Arc::clone(&rows);
+            uniform_list(
+                "annotations-list",
+                rows.len(),
+                cx.processor(move |_r, range: std::ops::Range<usize>, _, cx| {
+                    range
+                        .filter_map(|i| list_rows.get(i).map(|entry| (i, entry)))
+                        .map(|(i, entry)| {
+                            let page = entry.page;
+                            let y = entry.y;
+                            let tip = tooltip_preview(&entry.export_text());
+                            let preview = if entry.text.trim().is_empty()
+                                || entry.text.trim() == entry.label
+                            {
+                                tr(entry.label).to_owned()
+                            } else {
+                                single_line_preview(&entry.text)
+                            };
+                            let (glyph, icon_color) = match entry.group {
+                                1 => ("\u{e7e6}", c.accent),
+                                2 => ("\u{e70b}", c.accent),
+                                _ => ("\u{e70f}", c.muted),
+                            };
+                            row()
+                                .id(("summary-item", i))
+                                .tab_index(0)
+                                .w_full()
+                                .h(px(27.))
+                                .px(px(6.))
+                                .overflow_hidden()
+                                .cursor_pointer()
+                                .rounded_sm()
+                                .hover(move |s| s.bg(c.muted.opacity(0.11)))
+                                .focus(move |s| s.bg(c.selection_background(0.15)))
+                                .tooltip(move |_, cx| cx.new(|_| SummaryTip(tip.clone(), c)).into())
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .font_family("Segoe MDL2 Assets")
+                                        .text_size(gpui::rems(11. / 16.))
+                                        .text_color(icon_color)
+                                        .child(glyph),
+                                )
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .flex_1()
+                                        .truncate()
+                                        .text_size(gpui::rems(12. / 16.))
+                                        .child(preview),
+                                )
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .whitespace_nowrap()
+                                        .text_size(gpui::rems(11. / 16.))
+                                        .text_color(c.muted)
+                                        .child(crate::tr_format!("第 {} 页", "Page {}", page + 1)),
+                                )
+                                .on_click(cx.listener(move |r, _, w, cx| {
+                                    if w.viewport_size().width < px(820.) {
+                                        r.pages_open = false;
+                                        w.focus(&r.focus);
+                                    }
+                                    r.go_to_at(page, y, cx);
+                                }))
+                        })
+                        .collect()
+                }),
+            )
+            .track_scroll(self.markup.summary_scroll.clone())
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .into_any_element()
+        };
+
+        let status = if self.markup.loading {
+            crate::tr_format!(
+                "正在读取  {} / {}",
+                "Reading  {} / {}",
+                self.markup.scanned,
+                self.count
+            )
+        } else {
+            crate::tr_format!("{} 条批注", "Annotations: {}", rows.len())
+        };
+        let mut footer = row()
+            .flex_none()
+            .py(px(6.))
+            .border_t_1()
+            .border_color(c.line)
+            .child(
                 div()
                     .text_size(gpui::rems(11. / 16.))
                     .text_color(c.muted)
-                    .child(label),
-            );
-        }
-        footer = footer.child(div().flex_1());
+                    .child(status),
+            )
+            .child(div().flex_1());
         if self.markup.scanned == self.count && !rows.is_empty() {
             footer = footer.child(self.header_button(
                 ("summary-save", "\u{e74e}", tr("导出当前列表为文本")),
@@ -593,6 +652,54 @@ impl Reader {
                 cx,
             ));
         }
-        body.child(footer)
+
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .pt(px(5.))
+            .border_t_1()
+            .border_color(c.line)
+            .gap(px(6.))
+            .child(filters)
+            .child(content)
+            .child(footer)
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{single_line_preview, tooltip_preview};
+
+    #[test]
+    fn single_line_preview_keeps_single_line_intact() {
+        assert_eq!(single_line_preview("便签  单行内容"), "便签  单行内容");
+    }
+
+    #[test]
+    fn single_line_preview_collapses_newlines_and_blank_lines() {
+        let input = "便签  1. 全局禁用中断 (DINT 或 SETC INTM)\r\n2. 清除该中断的 PIEIER 位。\n\n3. 等待 5 个周期\r4. 清除 CPU IFR 位。";
+        assert_eq!(
+            single_line_preview(input),
+            "便签  1. 全局禁用中断 (DINT 或 SETC INTM) 2. 清除该中断的 PIEIER 位。 3. 等待 5 个周期 4. 清除 CPU IFR 位。"
+        );
+    }
+
+    #[test]
+    fn single_line_preview_normalizes_tabs_and_controls() {
+        let input = "\t第一行\t项\x07\n  \n\t第二行";
+        assert_eq!(single_line_preview(input), "第一行 项  第二行");
+    }
+
+    #[test]
+    fn tooltip_preview_trims_and_caps_long_text() {
+        assert_eq!(tooltip_preview("  多行\n内容  "), "多行\n内容");
+        let long = "a".repeat(605);
+        let truncated = tooltip_preview(&long);
+        assert_eq!(truncated.chars().count(), 601);
+        assert!(truncated.ends_with('…'));
     }
 }

@@ -892,13 +892,18 @@ impl Render for Workspace {
             .size_full()
             .relative()
             .capture_key_down(cx.listener(|ws, e: &KeyDownEvent, window, cx| {
-                let k = &e.keystroke;
-                if k.modifiers.control
-                    && k.modifiers.shift
-                    && !k.modifiers.alt
-                    && !k.modifiers.platform
-                    && k.key == "t"
-                {
+                let reader = ws.current().read(cx);
+                if reader.is_text_input_composing(window, cx) {
+                    return;
+                }
+                let guarded = ws.tab_menu.is_some()
+                    || reader.is_text_input_focused(window, cx)
+                    || reader.has_active_menu();
+                if reader.prefs.shortcuts.matches_for_capture(
+                    crate::shortcuts::ShortcutAction::ReopenClosedTab,
+                    &e.keystroke,
+                    guarded,
+                ) {
                     if !e.is_held {
                         ws.reopen_tab(window, cx);
                     }

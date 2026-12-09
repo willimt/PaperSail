@@ -108,6 +108,7 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "图片签名" => "Image signature",
         "图章" => "Stamp",
         "在页面上添加便签" => "Add a note to the page",
+        "在侧边栏打开批注列表" => "Open annotations in the sidebar",
         "复制选区" => "Copy selection",
         "复制选区（Ctrl+C）" => "Copy selection (Ctrl+C)",
         "多边形" => "Polygon",
@@ -285,6 +286,7 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "正在保存批注，请稍候。" => "Saving annotations. Please wait.",
         "正在保存文档，请稍后再试。" => "Saving the document. Try again shortly.",
         "正在处理…" => "Working…",
+        "正在读取…" => "Loading…",
         "此 PDF 的权限禁止添加批注" => "This PDF does not permit annotations",
         "此 PDF 的权限限制了文字复制。" => "This PDF does not permit copying text.",
         "此 PDF 的权限限制了添加便签。" => "This PDF does not permit adding notes.",
@@ -427,6 +429,102 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "高亮缺少页面" => "Missing page for highlight",
         "高亮选区坐标无效" => "Invalid highlight selection coordinates",
         "高亮选区面积为零" => "The highlight selection has no area",
+        "数据超出加密大小限制" => "Data exceeds the encryption size limit",
+        "请先填写接口 Base URL。" => "Enter the API Base URL first.",
+        "请先填写模型名称。" => "Enter a model name first.",
+        "无法序列化翻译请求。" => "Could not serialize the translation request.",
+        "已取消翻译。" => "Translation cancelled.",
+        "AI 未返回任何译文内容。" => "The AI returned no translation.",
+        "正在保存 PDF，请稍候再添加便签。" => {
+            "Wait for the PDF save to finish before adding a note."
+        }
+        "译文为空或包含无效字符，无法保存为附注。" => {
+            "Translation is empty or contains invalid characters."
+        }
+        "译文超过 PDF 便签长度上限，请缩短后重试。" => {
+            "Translation exceeds the PDF note length limit."
+        }
+        "AI 翻译" => "AI Translate",
+        "AI 翻译选中文本" => "Translate selection with AI",
+        "切换翻译侧栏" => "Toggle translation sidebar",
+        "中文" => "ZH",
+        "取消固定，切回浮窗" => "Unpin to floating popup",
+        "固定到右侧栏" => "Pin to right sidebar",
+        "关闭翻译" => "Close translation",
+        "▾ 收起原文" => "▾ Hide source",
+        "▸ 查看清洗后原文" => "▸ Show cleaned source",
+        "尚未配置第三方 AI 接口与模型。" => {
+            "Third-party AI endpoint and model are not configured."
+        }
+        "请先在「设置 → AI 与翻译」填写 OpenAI 兼容接口地址、密钥和模型名称。" => {
+            "Open Settings → AI & Translation to configure your OpenAI-compatible endpoint, API key, and model."
+        }
+        "前往设置" => "Open Settings",
+        "正在请求 AI 生成译文…" => "Requesting AI translation…",
+        "正在流式输出…" => "Streaming…",
+        "停止" => "Stop",
+        "已取消本次翻译。" => "Translation cancelled.",
+        "检查设置" => "Check Settings",
+        "在文档中选中段落并点击「AI 翻译」，译文会显示在此处。" => {
+            "Select a paragraph in the document and click AI Translate to view the translation here."
+        }
+        "记录:" => "History:",
+        "复制译文" => "Copy translation",
+        "重新翻译" => "Retranslate",
+        "已存为附注" => "Saved as note",
+        "存为附注" => "Save as note",
+        "此 PDF 的权限限制了文字复制，无法发送至 AI 翻译。" => {
+            "This PDF does not permit copying text for AI translation."
+        }
+        "API 密钥包含无效的换行或控制字符。" => {
+            "API key contains invalid newline or control characters."
+        }
+        "流式响应单行超出大小限制。" => "SSE response line exceeded the size limit.",
+        "翻译连接意外中断，请重试。" => {
+            "Translation connection was interrupted unexpectedly. Please retry."
+        }
+        "已复制" => "Copied",
+        "已取消本次识别。" => "OCR cancelled.",
+        "本地 OCR" => "Local OCR",
+        "AI 视觉" => "AI Vision",
+        "点击切换为 AI 视觉模型重试" => "Switch to AI Vision and retry",
+        "点击切换为 Windows 本地 OCR 重试" => "Switch to Windows Local OCR and retry",
+        "切换截图识别引擎（本地 OCR / AI 视觉）" => {
+            "Switch OCR engine (Local OCR / AI Vision)"
+        }
+        "区域截图与 OCR 翻译（Alt+S）" => "Capture region, OCR & AI translate (Alt+S)",
+        "识别文字" => "OCR Text",
+        "截图翻译" => "Capture & Translate",
+        "截图识别" => "Screenshot OCR",
+        "▸ 查看识别原文" => "▸ Show recognized text",
+        "复制文字" => "Copy text",
+        "重新识别" => "Re-recognize",
+        "正在渲染截图区域…" => "Rendering captured region…",
+        "正在本地 OCR 识别文字…" => "Recognizing text with Windows OCR…",
+        "正在使用 AI 视觉模型识别…" => "Recognizing text with AI Vision…",
+        "正在使用 AI 视觉模型翻译…" => "Translating screenshot with AI Vision…",
+        "连接意外中断，请重试。" => {
+            "Connection was interrupted unexpectedly. Please retry."
+        }
+        "截图区域无效，无法识别。" => "Invalid capture region for OCR.",
+        "截图图像数据长度无效。" => "Invalid captured image buffer length.",
+        "无法解析截图图像数据。" => "Could not decode captured image data.",
+        "请先填写模型名称或视觉模型名称。" => {
+            "Enter a model name or vision model name first."
+        }
+        "提示：当前模型可能不支持图像输入，请在「设置 → AI 与翻译」填写视觉模型，或切换为「Windows 本地 OCR」。" => {
+            "Tip: This model may not support image inputs. Set a vision model or switch to Windows Local OCR in Settings → AI & Translation."
+        }
+        "未检测到可用的 Windows 本地 OCR 语言包，请在 Windows「设置 → 时间和语言」安装语言包，或在 PaperSail 设置中切换为「AI 视觉模型」。" => {
+            "No Windows OCR language packs are installed. Install one in Windows Settings → Time & Language, or switch to AI Vision in PaperSail Settings."
+        }
+        "未在截图区域识别到文字，请尝试放大选区或在设置中切换为「AI 视觉模型」。" => {
+            "No text detected in the captured region. Try enlarging the selection or switching to AI Vision in Settings."
+        }
+        "请求内容过大，超出发送限制。" => "Request payload is too large to send.",
+        "当前有未保存的修改或后台任务正在进行，暂时无法从磁盘重新加载。" => {
+            "Cannot reload from disk while there are unsaved changes or active background tasks."
+        }
         _ => return None,
     })
 }

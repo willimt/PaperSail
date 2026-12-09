@@ -3,7 +3,7 @@ use crate::find_input::{FindInput, QueryChanged};
 use crate::i18n::tr;
 
 pub(super) struct PageEntry {
-    input: Entity<FindInput>,
+    pub(super) input: Entity<FindInput>,
     pub(super) invalid: bool,
     _blur: Subscription,
     _changes: Subscription,
@@ -110,12 +110,22 @@ impl Reader {
             return true;
         }
         let key = &e.keystroke;
-        if key.modifiers.alt || key.modifiers.platform {
-            return true;
+        if self.prefs.shortcuts.matches_any_non_typing(
+            key,
+            &[
+                crate::shortcuts::ShortcutAction::NextTab,
+                crate::shortcuts::ShortcutAction::PrevTab,
+                crate::shortcuts::ShortcutAction::CloseTab,
+                crate::shortcuts::ShortcutAction::OpenPdf,
+                crate::shortcuts::ShortcutAction::Find,
+                crate::shortcuts::ShortcutAction::GoToPage,
+                crate::shortcuts::ShortcutAction::ToggleCommandPalette,
+            ],
+        ) {
+            return false;
         }
-        if key.modifiers.control {
-            return !(matches!(key.key.as_str(), "tab" | "w" | "o" | "f" | "g")
-                || (key.modifiers.shift && key.key == "p"));
+        if key.modifiers.alt || key.modifiers.platform || key.modifiers.control {
+            return true;
         }
         if key.key == "tab" {
             return false;
@@ -181,9 +191,13 @@ impl Reader {
                 .cursor(CursorStyle::IBeam)
                 .hover(move |d| d.border_color(c.accent))
                 .focus(move |d| d.border_color(c.accent))
-                .tooltip(move |_, cx| {
-                    cx.new(|_| tabs::HeaderTip(tr("输入页码并按 Enter 跳转（Ctrl+G）").into(), c))
-                        .into()
+                .tooltip({
+                    let tip = self.prefs.shortcuts.format_tip(
+                        "输入页码并按 Enter 跳转",
+                        "Enter a page number and press Enter",
+                        crate::shortcuts::ShortcutAction::GoToPage,
+                    );
+                    move |_, cx| cx.new(|_| tabs::HeaderTip(tip.clone(), c)).into()
                 })
                 .on_click(cx.listener(|r, _, w, cx| r.edit_page_number(w, cx)))
                 .on_key_down(cx.listener(|r, e: &KeyDownEvent, w, cx| {

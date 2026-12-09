@@ -1,108 +1,341 @@
 <div align="center">
-  <img src="assets/icons/PaperSail.png" alt="PaperSail 图标" width="72" />
+  <img src="assets/icons/PaperSail.png" alt="PaperSail 图标" width="84" />
   <h1>PaperSail</h1>
-  <p>面向 Windows x64 的原生 PDF 阅读器与 Markdown 排版工作台，基于 Rust、GPUI 与 PDFium 构建。<br />轻量低内存、秒级启动，专注多文档对照阅读、离线查词、可逆原文档批注与 Markdown → Typst/PDF 出版级导出。</p>
+  <p><strong>面向 Windows x64 的原生 PDF 阅读器 · AI 研读助手 · Markdown 出版级排版工作台</strong></p>
+  <p>基于 Rust、GPUI 与 PDFium 纯原生构建，拒绝 WebView / Electron 臃肿体积。<br />集合<strong>多文档对照阅读、离线词典、AI 划词与双引擎 OCR、可逆原文档批注、Markdown → Typst/PDF 排版</strong>于一体。</p>
+  <p>
+    <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D4?style=flat-square" alt="Platform: Windows 10/11 x64" />
+    <img src="https://img.shields.io/badge/Built%20with-Rust%20%2B%20GPUI%20%2B%20PDFium-1D4ED8?style=flat-square" alt="Built with Rust + GPUI + PDFium" />
+    <img src="https://img.shields.io/badge/Portable%20ZIP-~25.6%20MB-059669?style=flat-square" alt="Portable ZIP ~25.6 MB" />
+    <img src="https://img.shields.io/badge/Privacy-Offline%20First%20%2B%20DPAPI-6D28D9?style=flat-square" alt="Privacy: Offline First + DPAPI" />
+    <img src="https://img.shields.io/badge/Version-v1.8.0-334155?style=flat-square" alt="Version v1.8.0" />
+  </p>
   <p>
     <strong>简体中文</strong> ·
     <a href="README.en.md">English</a> ·
-    <a href="#安装与下载">安装与下载</a> ·
-    <a href="https://github.com/willimt/PaperSail/releases/latest">最新发行版</a> ·
-    <a href="https://github.com/willimt/PaperSail/issues">反馈问题</a>
+    <a href="#一为什么选择-papersail核心优势">核心优势</a> ·
+    <a href="#二核心功能详解">功能详解</a> ·
+    <a href="#三安装与下载">安装与下载</a> ·
+    <a href="#四设置中心与快捷键指南">设置与快捷键</a> ·
+    <a href="#五隐私安全与增量更新">隐私与更新</a> ·
+    <a href="#六项目结构与从源码构建">源码构建</a>
   </p>
 </div>
 
 ---
 
-[特性一览](#特性一览) · [安装与下载](#安装与下载) · [快捷键与鼠标操作](#快捷键与鼠标操作) · [设置、安全与增量更新](#设置安全与增量更新) · [从源码构建](#从源码构建) · [作者与第三方许可](#作者与第三方许可)
+## 一、为什么选择 PaperSail？（核心优势）
 
-## 特性一览
+PaperSail 专为长篇技术手册、学术论文、工程规范与个人知识写作打造，将传统需要「PDF 阅读器 + 翻译软件 + 截图 OCR 工具 + Markdown 排版器」四个软件才能完成的研读与输出链路，浓缩进一个 **~25.6 MB** 的原生桌面应用中：
 
-### 阅读体验与多文档对照
+1. **纯原生 Rust + GPUI GPU 渲染，彻底告别 Electron 臃肿**
+   - 直接调用系统 GPU 加速与 PDFium C++ 内核，无浏览器内核、无广告、无常驻后台进程。
+   - 便携压缩包约 **25.6 MB** 即可开箱运行；PDF 工作线程采用 **P0（可见页与实时交互）> P1（缩略图与目录锚点）> P2（全文搜索与批注扫描）** 三级优先级调度，高倍率缩放自动切换有界分块缓存。
+   - **Release 实测性能目标**：10 MB 百页文本 PDF 首屏清晰渲染 `P95 ≤ 1.5 s`、预取滚动帧间隔 `P95 ≤ 20 ms`、300 页文本样本进程专用内存 `≤ 350 MiB`。
 
-![PaperSail 分栏参考页对照视图：左侧阅读第 2 页正文，右侧固定第 1 页图解与河道示意图，支持独立缩放与右侧滚动条拖拽](docs/design/reference-reading.png)
+2. **专为论文与技术手册设计的对照研读工作区**
+   - **固定参考页独立分栏**：可将任意目录项、文内链接或查找命中固定到分栏一侧，两侧独立缩放与滚动；核对图 1、公式附录或引脚定义时无需反复来回翻页。
+   - **四合一导航侧栏与会话全恢复**：集目录（支持同页多章节精确锚点高亮）、个人书签、页面缩略图与全文档批注列表于一栏；支持鼠标前进/后退侧键跳转历史，重启或 `Ctrl+Shift+T` 恢复标签时连同页内位置、缩放与参考页一并还原。
 
-- **多标签与四种阅读布局**：支持连续滚动、单页浏览、双页并排与双页含封面布局；提供高对比度文字增强、全屏（`F11`）与专注模式（`Ctrl+Shift+J`）。
-- **右侧可拖拽进度条与导航历史**：阅读区右侧提供平滑可拖拽的垂直进度滚动条，实时映射阅读进度；支持目录大纲、个人书签、页面缩略图，以及通过 `Alt+←` / `Alt+→` 或**鼠标侧键（前进 / 后退）**在跳转历史间快速往返。
-- **固定参考页对照**：在目录项上右键「在参考页打开」，或通过工具栏与搜索结果将任意页面或章节固定至分栏一侧，两侧独立缩放与滚动，适合论文图表核对、公式对照与跨章节阅读。
-- **优先级调度与高倍分块缓存**：PDF 工作线程按「可见页与交互 > 后台缩略图与全文搜索」三级优先级异步调度；高倍率缩放采用有界分块缓存按需渲染，保持低内存占用与流畅滚动。
+3. **离线词典 × AI 流式翻译 × 双引擎截图 OCR 闭环**
+   - **毫秒级离线查词**：随包内置 `SumatraDict` 压缩词包与有序二分索引（`P95 ≤ 100 ms`），支持词形还原、音标显示及优先命中的自定义 UTF-8 TSV 术语表。
+   - **AI 划词翻译与透明框选 OCR**：兼容 OpenAI / DeepSeek / OpenRouter / 本地 Ollama 流式翻译，智能合并 PDF 断行与连字符；`Alt+S` 外部压暗、内部 100% 透明清晰框选支持 **Windows WinRT 本地纯离线 OCR** 与 **AI 视觉多模态模型** 双引擎一键切换重试（专攻公式、表格与图表）。
+   - **直通原文档附注**：识别与译文结果可直接编辑润色、对照原文，并**一键存为对应页 PDF 附注**（支持 `Ctrl+Z` 撤销与原子写回原文档）。
 
-### 文本选择、检索与离线查词
+4. **可逆原文档批注、自由文本框与页面整理工具**
+   - 覆盖 6 色文字标记（高亮/下划线/波浪线/删除线）、矢量画笔、矩形/椭圆/箭头、页内便签，以及**可自由选择字体字号、系统拾色器改色、拖拽左右边缘自由拉宽自动重排的页内文本框**。
+   - 支持 3 槽位预存手写签名、导入 PNG/JPEG 图片签名、保留既有 PDF 表单值、另存批注副本与原文件原子写回，并内置页面重排、旋转、合并、逐页拆分与非阻塞系统打印。
+
+5. **内置 Markdown → Typst / PDF 出版级排版工作台**
+   - 支持拖入批量转换、三套中英双语专业模板与自定义 `.typ`/`.zip` 模板库（防 Zip Slip 校验与 `--font-path` 字体注入）、YAML Frontmatter 可视化无损写回、离线 Mermaid `2x`/`3x` 高清渲染、并发远程图片缓存与页内章节锚点跳转。
+   - 转换完成后自动打开或**保留当前页码与缩放原地无感刷新**目标 PDF 标签（存在未保存批注时自动拦截保护），形成「写 Markdown → 导出专业 PDF → 原地审阅批注」的完整闭环。
+
+6. **离线优先、DPAPI 本机加密与可验证增量更新**
+   - 核心阅读、搜索、批注、签名、离线查词、Windows 本地 OCR 与本地排版 **100% 离线执行、零遥测**。
+   - 未保存批注草稿与 AI API 密钥均通过 **Windows DPAPI** 本机加密保存，绝不明文落盘。
+   - 安装版与便携版均支持并发分块增量更新、SHA-256 校验、可选 Windows CNG `ECDSA P-256` 清单验签，以及 40+ 快捷键可视化录制改键。
+
+### 核心能力与性能目标速览
+
+| 维度 | PaperSail 设计方案 | 关键指标 / 特性细节 |
+| --- | --- | --- |
+| **渲染与界面架构** | Rust + GPUI 0.2.2 + PDFium + `lopdf` + `lyon` | 纯原生 GPU 加速，无 WebView；4 种阅读布局 + 禅模式 + 8 大主题/自定义配色 |
+| **响应与资源目标** | 三级优先级异步队列 + 有界分块缓存 | 便携包 `~25.6 MB` · 首屏 `P95 ≤ 1.5 s` · 滚动帧间隔 `P95 ≤ 20 ms` · 300 页内存 `≤ 350 MiB` |
+| **对照与高效导航** | 固定参考页分栏 + 四合一侧栏 + 历史栈 | 两侧独立缩放滚动；支持同页多章节锚点、鼠标 X1/X2 侧键往返、标签/位置会话全恢复 |
+| **查词、AI 与 OCR** | `SumatraDict` + OpenAI 兼容 + WinRT OCR / 视觉模型 | 查词 `P95 ≤ 100 ms`；32 条翻译 LRU 缓存；双引擎 OCR 一键重试；结果一键存为 PDF 附注 |
+| **批注与文档工具** | 矢量墨迹/图形 + 自重排文本框 + 签名 + `lopdf` | 6 色标记、3 槽位手写/图片签名、表单兼容、重排/旋转/合并/逐页拆分、非阻塞打印 |
+| **Markdown 出版** | `comrak` AST + 离线 Mermaid CDP + `Typst` | 无损 Frontmatter 写回、`2x`/`3x` Mermaid、跨页三线表/Callout/锚点、原地无感热刷新 |
+| **安全与更新机制** | 离线优先 + Windows DPAPI + 并发分块更新 | 草稿 90 天自动清理、API Key 独立加密、SHA-256 / CNG 验签、设置页一键热重启 |
+
+![PaperSail 原生系统架构与三级优先级调度](docs/design/architecture-overview.svg)
+
+---
+
+## 二、核心功能详解
+
+### 2.1 多标签阅读、智能导航与分栏参考页对照
+
+![PaperSail 分栏参考页对照视图：左侧阅读正文，右侧固定参考页并支持独立缩放与滚动条拖拽](docs/design/reference-reading.png)
+
+- **多标签工作区与四种阅读布局**：
+  - 顶部标签栏支持多文档并行阅读、拖拽/右键管理（关闭其他、关闭右侧、复制路径、在资源管理器中显示），以及 `Ctrl+Shift+T` 恢复刚关闭的标签。
+  - 提供 **连续滚动（`Ctrl+1`）**、**单页浏览（`Ctrl+2`，支持 `Wheel` 翻页与 `Alt+Wheel` 放大后页内滚动）**、**双页并排（`Ctrl+3`）** 与 **双页并排 · 单独显示封面（`Ctrl+4`）** 四种布局，配合 **全屏（`F11`）** 与隐藏所有工具条的 **禅模式（`Ctrl+Shift+J`）**。
+- **固定参考页对照视图**：
+  - 在**目录大纲项、文内内部链接或查找结果**上右键选择「在参考页打开」，或通过工具栏 / 命令面板将当前页固定至右侧分栏。
+  - 两侧各自维护独立的缩放比例与垂直滚动位置；关闭并恢复标签时会自动还原参考页状态。
+- **四合一可调宽导航侧栏（`F12`）**：
+  - 拖拽侧栏右边缘自由调整宽度（216 px 至自适应上限）并自动记忆：
+    1. **目录**：支持一键全部展开/折叠；当前阅读到同一页的不同章节时，自动按垂直锚点精确高亮当前小节。
+    2. **书签**：支持添加、右键重命名与定位个人阅读书签。
+    3. **页面缩略图**：按 P1 中优先级后台渲染全文档缩略图网格，点击即跳。
+    4. **批注列表**：汇总全文档标记、便签与图文批注，支持按类别筛选、悬浮查看完整预览并导出纯文本摘要。
+- **平滑进度条、导航历史与命令面板**：
+  - 阅读区右侧提供可拖拽的垂直进度条实时映射阅读进度；支持 `Alt+←` / `Alt+→` 或**鼠标左侧前进/后退侧键**在跳转历史间往返。
+  - 按 `Ctrl+Shift+P` 呼出命令面板，可模糊检索全部命令，也可直接输入页码数字按 `Enter` 直达目标页。
+- **小字增强与高倍分块渲染**：
+  - 「设置 → 阅读」支持开启「增强文字对比度」，针对细笔画与扫描件小字提升锐度与可读性；高倍缩放（最高 `400%`）或超长图幅自动切换有界分块缓存，兼顾清晰度与内存可控。
+
+---
+
+### 2.2 文本选择、精确全文检索与离线查词
 
 ![PaperSail 柔圆角文本选区高亮与离线英汉词典原地查词浮窗](docs/design/offline-lookup.png)
 
-- **自然统一的文本选区高亮**：同行字符与中英文标点保持统一行高与平滑无缝合并渲染，支持柔和圆角高亮显示。
-- **全文检索与透明框选截图**：`Ctrl+F` 即时高亮并列出命中上下文；区域截图工具采用外部柔和压暗、选区内完全透明清晰的视野设计，支持高分辨率导出 PNG 或直接复制到剪贴板。
-- **离线外文查词与自定义词表**：选中英文单词或短语按 `Ctrl+Shift+D`（或在「设置 → 词典与查词」开启双击查词）即可原地弹出释义。内置随包分发的 `dictionaries/sumatra-text-v1.pack.gz`（支持 `PAPERSAIL_DICTIONARY_PACK` 覆盖），并可导入优先命中的 UTF-8 TSV 个人/团队术语表。[词典来源说明](assets/dictionary/SumatraDict-NOTICE.txt)
+- **柔圆角统一行高选区与划词快捷条**：
+  - 同行文字与中英文标点自动对齐行高并合并为平滑连续的柔圆角选区，避免传统阅读器逐字块高低参差的割裂感。
+  - 拖选文本后可按偏好自动弹出轻量划词浮条，一键触发 **AI 翻译**、**复制文本**、**高亮** 或 **查词**。
+- **精确全文检索与上下文预览（`Ctrl+F`）**：
+  - 支持「区分大小写」与「整词匹配」开关，实时在页面叠加高亮全部命中项（当前命中橙色、其余命中浅黄色）。
+  - 可展开左侧搜索结果栏查看每处命中的前后文语境，支持 `F3` / `Shift+F3` 跳转上下项，或右键命中项直接在参考页打开。
+- **内置 SumatraDict 离线英汉查词与自定义术语表**：
+  - 选中英文单词或短语后按 `Ctrl+Shift+D`、右键「查词」，或在「设置 → 词典与查词」开启**双击英文单词自动查词**，即可在原文旁原地弹出释义卡片。
+  - 随包内置 `dictionaries/sumatra-text-v1.pack.gz`（支持通过 `PAPERSAIL_DICTIONARY_PACK` 环境变量覆盖），采用紧凑有序索引执行二分查找，支持**英文词形原形回查**（如复数/过去式/分词还原）与音标展示。
+  - 支持在设置中导入个人或团队 **UTF-8 TSV 词表**（每行格式：`英文词条<Tab>中文释义[<Tab>音标]`），查询时**优先命中自定义词表**。[词典来源与许可说明](assets/dictionary/SumatraDict-NOTICE.txt)
 
-### 批注编辑与文档工具
+---
 
-![PaperSail 深色 Zed 工作区：多标签阅读、左侧页面缩略图导航与右侧批注工具及签名面板|1000](docs/design/reader-workspace.png)
+### 2.3 AI 划词翻译与双引擎区域截图 OCR
 
-- **完整批注与自由排版文本框**：支持多色荧光高亮、下划线/删除线/波浪线、附注、手绘笔迹与几何图形；页内文本框支持独立选择字体与字号、预设色块与系统拾色器改色，以及左右拖拽边缘自由拉伸宽度与自动重排。
-- **手写签名、加密解锁与修改保存**：支持在设置中预存 3 个手写签名位并一键插入页面；支持受密码保护 PDF 的解锁阅读，以及批注副本（`Ctrl+S`）与原文件写回保存。
-- **页面整理与非阻塞系统打印**：内置页面旋转、删除、重排、合并等文档工具；打印对话框在独立系统线程打开，提交打印作业时不阻塞当前阅读窗口。
+![PaperSail AI 划词翻译与双引擎区域截图 OCR 闭环流程](docs/design/ai-ocr-workflow.svg)
 
-### Markdown 转 Typst / PDF 排版输出
+PaperSail 将「文本划词翻译」与「扫描件 / 公式 / 图表区域识别」深度整合进同一套阅读工作流，无需切出窗口即可完成「选区 → 识别/翻译 → 润色 → 落盘为 PDF 附注」全闭环：
 
-![PaperSail 原生 Markdown 转 Typst / PDF 转换窗口：左侧支持多文件队列，右侧提供模板切换、YAML Frontmatter 元数据编辑、输出设置与 Typst 引擎状态检测](docs/design/markdown-converter.png)
+- **OpenAI 兼容多服务商接入与本地私钥加密**：
+  - 在「设置（`Ctrl+,`）→ AI 与翻译」内置 **OpenAI**、**DeepSeek**、**OpenRouter** 与 **Ollama（本地 `http://127.0.0.1:11434/v1`，免密钥）** 一键预设，亦支持任意 OpenAI 兼容中转/私有化端点与「测试连接」延迟检测。
+  - API 密钥使用 **Windows DPAPI** 单独加密存储在 `ai-secret.bin`，不会以明文形式写入 `preferences.json`。
+- **流式划词翻译（`Alt+T` / 划词浮条 / 右键菜单）**：
+  - 发送前自动清洗 PDF 换行断词与连字符连接，保留专业术语与列表结构；支持「自动互译（中文段落译英文、其余译简体中文）」「简体中文」「English」及自定义系统提示词。
+  - 支持流式实时输出、随时取消、强制重译，以及会话内 **32 条 LRU 翻译缓存**命中即出。
+- **透明框选截图与双引擎 OCR（`Alt+S`）**：
+  - 启动区域截图后，仅压暗选区外部遮罩，**选区内部保持 100% 透明清晰视野**，方便精确对齐公式角标与表格边线。
+  - 支持切换 `150 DPI` / `300 DPI` 直接复制图片到剪贴板或保存高分辨率 PNG，也可在悬浮条直接触发 **「识别文字」** 或 **「截图翻译」**（自动采用 240–300 DPI 锐利渲染并限制最长边 `2048 px`）：
+    - **Windows 本地 OCR（默认）**：调用系统 WinRT `OcrEngine` **纯离线识字**，内置 CJK 字符间多余空格智能清洗算法（保留英文单词间空格），支持在设置中枚举并选择已安装的 Windows OCR 语言包。
+    - **AI 视觉多模态模型**：将高清截图直接提交至支持 `image_url` 的视觉模型（可在设置中单独填写 `视觉模型名称`，留空则复用主模型），专攻**数学公式、复杂双栏表格、架构图与手写扫描件**。
+  - **单次截图双引擎一键切换**：若本地 OCR 遇到公式乱码或漏字，无需重新框选，直接点击结果面板顶部的引擎徽章即可切换至 AI 视觉模型重跑同一选区。
+- **浮窗 / 停靠对照栏与一键存为 PDF 附注**：
+  - 结果可在选区旁原地浮窗展示，或一键停靠至**右侧可调宽对照侧栏（260–560 px）**；支持展开折叠原文/截图、直接在多行编辑框中修改润色、回溯最近 10 条记录。
+  - 点击 **「存为附注」** 即可将最终文本精确锚定为当前 PDF 页面的原生批注便签，支持 `Ctrl+Z` 撤销并与文档一起保存写回。
 
-- **多入口呼出与原地无感刷新**：直接将 `.md` / `.markdown` 文件拖入窗口，或从欢迎页、文档工具面板与命令面板（`Ctrl+Shift+P`）打开独立转换窗口；支持多文件批量队列，转换完成后自动在 PaperSail 打开或保留当前阅读位置原地刷新目标 PDF（若该标签页有未保存批注会自动拦截保护）。
-- **三套双语内置模板与自定义模板库**：内置 **正式规格书 / 手册**、**现代技术文档** 与 **简洁汇报 / 纪要**（中英文界面自适应）；支持导入单文件 `.typ` 或 `.zip` 模板包（自动校验防 Zip Slip 与路径穿越，并向 Typst 注入模板目录 `--font-path` 以加载自带字体），支持复制定制、导出 `.zip` 分享，以及占位符模式与通用 Typst 模板兼容模式。
-- **YAML Frontmatter 可视化编辑与无损写回**：自动解析文档头与首个一级标题生成封面、目录、副标题、作者与日期；支持将调整后的排版参数写回 Markdown Frontmatter，按块原样保留多行列表（如 `tags`）、嵌套字段、注释及 CRLF/LF 换行格式。
-- **富文本、Mermaid 图表与图文链接完整还原**：
-  - **离线 Mermaid 渲染**：随包内置 `tools/mermaid.min.js.gz`，在批量转换中复用单实例无头 Edge / Chrome（CDP）按 `2x` / `3x` 分辨率截图并用固定宽高比适配版心，支持超时保护与随时取消回退。
-  - **复杂 Markdown 排版**：支持 CJK 自适应列宽三线表/斑马纹表格（超长表格支持跨页续排）、任务清单、脚注、GFM Callout 提示框（`NOTE`/`TIP`/`IMPORTANT`/`WARNING`/`CAUTION`）以及常见 LaTeX 数学公式映射。
-  - **全场景图片处理**：支持相对路径、`file:///` 本地图片、内嵌 `data:image/`（Base64 位图与 SVG），并自动并发下载 Markdown 中的远程 `http(s)://` 图片（按文件魔数识别格式并基于 URL 哈希复用缓存，失败时安全降级为链接）；自动将段落中的大图拆分为居中防截断块避免两端对齐拉伸文字，同时兼容 Obsidian `|宽度` 写法。
-  - **页内章节锚点跳转**：自动为标题生成 `<md-h-N>` 标签，使 `[章节名](#流程图)`、URL 编码锚点及同名 `-1`/`-2` 锚点导出 PDF 后可点击直达对应章节；无效相对站内路径则安全退回普通文本。
-- **轻量引擎发现与一键下载**：主安装包不捆绑 `typst.exe` 以保持体积极简；按「环境变量 `PAPERSAIL_TYPST_BIN` / 手动指定 → 便携 `tools\` 目录 → `%LOCALAPPDATA%\PaperSail\tools\` → 系统 `PATH`」自动探测，缺失时支持应用内通过 WinHTTP 一键下载官方发行包并校验 SHA-256。
+---
 
-## 安装与下载
+### 2.4 完整批注、手写签名与文档整理工具
 
-适用于 **64 位 Windows 10 / 11**，无需预先安装任何运行时环境。
+![PaperSail 深色 Zed 工作区：多标签阅读、左侧页面缩略图导航与右侧批注工具及签名面板](docs/design/reader-workspace.png)
 
-| 获取方式 | 下载地址与说明 |
+- **文本标记与多色编辑**：
+  - 支持 **高亮、下划线、波浪线、删除线** 四种文字标记与 **6 种预设颜色**（黄、绿、粉等默认与黄/绿/蓝/紫/红/深灰选区调色板）；点击已有标记可随时更换颜色或按 `Delete` 移除。
+- **矢量绘图与自由排版文本框**：
+  - 批注工具面板提供 **画笔（自由墨迹）、矩形、椭圆、箭头**，支持墨黑、朱红、靛蓝、松绿 4 色笔触与细线（`1.4 pt`）/ 粗线（`2.8 pt`）线宽切换。
+  - 支持插入 **页内便签（`Ctrl+Shift+N`）** 与 **自由文本框**：文本框支持独立设置字体与字号、预设色块与 Windows 系统拾色器改色，以及**拖拽左右边缘自由拉伸宽度并自动重排换行**，提交时持久化为兼容标准 PDF 阅读器的图形与文本标注。
+- **手写签名与图片签名**：
+  - 内置手写签名画板，可在「设置 → 批注与手写签名」中预存 **3 个常用手写签名槽位**，审阅文档时一键调用并放置到页面任意位置；同时支持导入透明或白底 PNG / JPEG 图片作为签章。
+- **批注列表、摘要导出与可逆双轨保存**：
+  - 支持全局 `Ctrl+Z` / `Ctrl+Y` 多步撤销重做；在侧栏「批注」标签可按「全部 / 标记 / 便签 / 图文」筛选全部批注并导出为纯文本摘要。
+  - 保存时完整保留 PDF 原有交互式表单值；支持 **`Ctrl+S` 另存批注副本**，也支持通过命令面板「保存到原文件…」执行临时文件原子替换写回原文档（并发防冲突、外部修改检测与密码加密 PDF 解锁）。
+- **文档整理与非阻塞系统打印**：
+  - 点击顶部工具栏「文档工具」可执行：
+    - **文档属性**：查看标题、作者、页数、PDF 版本、安全权限等元信息并一键复制文件路径。
+    - **整理页面**：按自定义页序规则（如 `3,1-2,6-4`）重排或剔除页面、执行 `0° / 90° / 180° / 270°` 顺时针旋转、追加合并多个 PDF，以及将文档**逐页拆分为独立 PDF** 到指定目录。
+    - **非阻塞打印（`Ctrl+P`）**：支持选择「适合纸张 / 原始尺寸」与「是否打印批注」，并在独立系统线程打开 Windows 原生打印对话框，不卡顿当前阅读窗口。
+
+---
+
+### 2.5 Markdown → Typst / PDF 出版级排版工作台
+
+![PaperSail 原生 Markdown 转 Typst / PDF 转换窗口：支持多文件队列、模板切换、YAML Frontmatter 元数据编辑、输出设置与 Typst 引擎状态检测](docs/design/markdown-converter.png)
+
+PaperSail 不止是阅读器，还内置了一套完整的原生 **Markdown → Typst / PDF** 批量排版出版流水线：
+
+![Markdown 到 Typst / PDF 出版级排版流水线](docs/design/md2typst-pipeline.svg)
+
+- **四入口呼出与批量队列转换**：
+  - 直接将 `.md` / `.markdown` 文件拖入主窗口，或从欢迎页、文档工具面板与命令面板（`Ctrl+Shift+P`）打开独立转换窗口。
+  - 左侧支持多文件队列，自动统计每篇文档包含的 Mermaid 图表数与图片数，支持单份或全部批量转换，并在底部与「日志与诊断」标签页实时展示耗时与诊断输出。
+- **内置三套双语模板与自定义模板库**：
+  - 每套内置模板均支持中英文自适应与封面/目录/标题层级自动配置：
+
+| 模板 ID | 中文名称 | 英文名称 | 适用场景 |
+| --- | --- | --- | --- |
+| `formal-spec` | **正式规格书 / 手册** | Formal Spec / Manual | 架构设计说明书、产品规格书、技术白皮书与正式交付手册 |
+| `tech-doc` | **现代技术文档** | Modern Tech Doc | API 文档、开发指南、工程笔记与带丰富代码块的技术资料 |
+| `brief-report` | **简洁汇报 / 纪要** | Brief Report / Minutes | 周报、项目评审纪要、轻量总结与单页快速汇报 |
+
+  - 支持在「模板管理」标签导入单文件 `.typ` 或 `.zip` 模板包（内置 Zip Slip 与路径穿越安全校验，并向 Typst 自动注入 `--font-path` 加载模板自带字体）、复制预设模板二次定制、导出 `.zip` 分享，以及免 `$body$` 占位符的通用 Typst 模板兼容模式。
+- **YAML Frontmatter 可视化编辑与无损写回**：
+  - 自动解析 YAML 文档头与首个一级标题生成封面、目录深度（1–4 级）、副标题、作者与日期；支持将窗口内修改的参数**无损写回 Markdown Frontmatter**，精确保留 `tags` 多行列表、嵌套字段、YAML 注释与原始 `CRLF/LF` 换行风格。
+- **富文本语法、离线 Mermaid 与全场景图片还原**：
+  - **离线 Mermaid 渲染**：随包内置 `tools/mermaid.min.js.gz`，批量转换中复用单实例无头 Edge / Chrome（CDP）按 `2x` / `3x` 超清分辨率截图，以固定宽高比适配版心，支持超时保护、随时取消或无浏览器时安全退回代码块。
+  - **复杂排版元素**：支持 CJK 自适应列宽三线表/斑马纹长表格（自动跨页续排不截断）、任务清单、脚注、GFM Callout 提示框（`NOTE`/`TIP`/`IMPORTANT`/`WARNING`/`CAUTION`）及常见 LaTeX 数学公式映射。
+  - **全路径图片管道**：统一支持相对路径、`file:///` 本地图片、内嵌 `data:image/`（Base64 位图与 SVG）以及远程 `http(s)://` 图片（通过 WinHTTP 并发下载，按文件魔数校验格式并基于 URL 哈希缓存复用，失败时安全降级为可点击链接）；自动将段落内大图提升为居中防截断块避免两端对齐拉伸文字，同时兼容 Obsidian `![[...]]` / `|宽度` 写法。
+  - **页内章节锚点跳转**：自动为所有标题生成 `<md-h-N>` 标签，使 `[章节名](#流程图)`（反引号内示例语法）、URL 编码锚点及同名 `-1`/`-2` 锚点导出 PDF 后点击即可直达对应章节；无效站内相对路径安全降级为普通文本。
+- **轻量 Typst 引擎发现、一键下载与原地无感刷新**：
+  - 主发行包不捆绑 `typst.exe` 以保持体积极简，转换窗口按「环境变量 `PAPERSAIL_TYPST_BIN` / 手动指定 → 便携 `tools\` 目录 → `%LOCALAPPDATA%\PaperSail\tools\` → 系统 `PATH`」自动探测，缺失时可在窗口内通过 WinHTTP 一键下载官方发行包并校验 SHA-256。
+  - 导出完成后可自动在 PaperSail 打开，若目标 PDF 已在标签页打开则**保留当前页码与缩放原地刷新**（若该标签页存在未保存批注会自动拦截防止覆盖）。
+
+---
+
+## 三、安装与下载
+
+### 系统要求
+- **操作系统**：64 位 **Windows 10 / 11**（x64）
+- **运行依赖**：**零前置运行时要求**（已内嵌原生可执行文件、PDFium 内核、离线词典与 Mermaid 运行脚本；仅在启用 Markdown 中的 Mermaid 渲染或 Typst 编译时按需使用本机 Edge/Chrome 与 `typst.exe`）。
+
+### 下载方式
+
+| 获取方式 | 下载地址与适用场景 |
 | --- | --- |
-| 安装版（推荐） | [下载 `PaperSail-windows-x64-setup.exe`](https://github.com/willimt/PaperSail/releases/latest/download/PaperSail-windows-x64-setup.exe)<br />支持自定义安装目录、开始菜单/桌面快捷方式与 Windows「已安装的应用」卸载，亦支持 `/VERYSILENT` 静默部署。 |
-| 便携版 ZIP | [下载 `PaperSail-windows-x64.zip`](https://github.com/willimt/PaperSail/releases/latest/download/PaperSail-windows-x64.zip)<br />完整解压后直接运行 `PaperSail.exe`（请保持同目录下的 `pdfium.dll`、`dictionaries\`、`tools\` 与 `licenses\` 完整）。 |
+| **安装版 EXE（推荐）** | [**下载 `PaperSail-windows-x64-setup.exe`**](https://github.com/willimt/PaperSail/releases/latest/download/PaperSail-windows-x64-setup.exe)<br />提供图形化向导，支持自定义安装目录、开始菜单/桌面快捷方式、在 Windows「已安装的应用」中规范卸载，亦支持 `/VERYSILENT` 静默部署。 |
+| **便携版 ZIP（~25.6 MB）** | [**下载 `PaperSail-windows-x64.zip`**](https://github.com/willimt/PaperSail/releases/latest/download/PaperSail-windows-x64.zip)<br />免安装解压即用，直接运行 `PaperSail.exe`（请保持同目录下的 `pdfium.dll`、`vcruntime140.dll`、`dictionaries\`、`tools\` 与 `licenses\` 完整）。 |
 
-> 历史版本的完整变更日志与校验包可在 [GitHub Releases](https://github.com/willimt/PaperSail/releases) 查看。
+> 历史版本的完整变更日志与校验包可在 [GitHub Releases](https://github.com/willimt/PaperSail/releases) 查看；如需将 PaperSail 设为默认 PDF 阅读器，可在「设置 → 文件与隐私」一键跳转系统默认应用完成注册关联。
 
-## 快捷键与鼠标操作
+### 高级环境变量配置（可选）
 
-可在 **设置（`Ctrl+,`）→ 快捷键** 中按功能名称或按键组合实时检索全部快捷键；常用操作如下：
-
-| 操作 | 快捷键 / 鼠标 |
+| 环境变量 | 作用说明 |
 | --- | --- |
-| 打开 PDF / 关闭当前标签 / 恢复刚关闭标签 | `Ctrl+O` / `Ctrl+W` / `Ctrl+Shift+T` |
+| `PAPERSAIL_DATA_DIR` | 覆盖本机用户数据目录（默认 `%LOCALAPPDATA%\PaperSail`，须为绝对路径） |
+| `PAPERSAIL_DICTIONARY_PACK` | 指定外置离线词典包路径，覆盖随包的 `dictionaries\sumatra-text-v1.pack.gz` |
+| `PAPERSAIL_TYPST_BIN` | 指定 `typst.exe` 可执行文件路径，优先于自动探测与默认目录 |
+| `PAPERSAIL_MERMAID_BROWSER` | 指定渲染 Mermaid 所用的 Edge / Chrome 浏览器可执行文件路径 |
+| `PAPERSAIL_MERMAID_JS` | 覆盖随包的 `tools\mermaid.min.js.gz` 脚本路径 |
+| `PAPERSAIL_UPDATE_PUBKEY` | 编译期注入 Base64 编码的 ECDSA P-256 公钥，启用更新清单强制验签 |
+
+---
+
+## 四、设置中心与快捷键指南
+
+![PaperSail 原生设置窗口：提供外观主题、明暗模式、中英双语与字体等可视化配置](docs/design/native-settings-window.png)
+
+按 `Ctrl+,` 打开原生设置窗口，顶部搜索栏支持**按功能名称、英文关键词或直接输入按键组合（如 `ctrl+s`、`Shift+Tab`、`Ctrl+滚轮`）实时筛选分类与快捷键**：
+
+### 设置 8 大分类一览
+
+| 分类 | 核心配置项 |
+| --- | --- |
+| **外观** | 4 套配色（**Zed** / **雾蓝** / **暖墨** / **自定义**可分别调色底色与强调色）、明暗模式（跟随系统/浅色/深色，PDF 纸面保持文档原色）、**简体中文 / English** 双语切换、8–16 pt 任意系统界面字体 |
+| **阅读** | 默认页面布局（连续滚动 / 单页 / 双页 / 双页含封面）、默认缩放（75% / 100% / 125% / 150%）、增强文字对比度、记住阅读位置、启动时恢复上次打开标签 |
+| **批注与手写签名** | 默认高亮颜色（黄/绿/粉）、画笔颜色（墨黑/朱红/靛蓝/松绿）与线宽（细/粗）、**3 个常用手写签名槽位**画板录制与切换管理 |
+| **词典与查词** | 双击英文单词查词开关、内置词库状态管理、匹配单词原形、显示音标、导入或移除优先命中的 UTF-8 TSV 自定义词表 |
+| **AI 与翻译** | OpenAI / DeepSeek / OpenRouter / 本地 Ollama 一键预设、Base URL、DPAPI 加密 API Key 管理、模型/视觉模型名称、连通性测速、默认目标语言、划词快捷工具条开关、侧栏默认停靠开关、**OCR 引擎切换（Windows 本地 OCR / AI 视觉模型）** 与本地语言包选择、自定义系统提示词与超时 |
+| **文件与隐私** | 一键打开本机数据目录、注册为 Windows 默认 PDF 应用、清除阅读历史记录、查看并手动清理未写回的离线批注草稿 |
+| **快捷键** | 全量快捷键分组浏览、**点击直接录制新快捷键**、同作用域冲突检测与一键替换、单条清除/恢复默认与全部恢复默认 |
+| **更新与关于** | 自动检查更新开关、更新清单地址配置、并发增量下载安装与 **「立即重启」**、GitHub 仓库链接与第三方许可查看 |
+
+### 常用快捷键与鼠标操作
+
+> 以下为默认绑定，其中绝大多数均可直接在 **设置（`Ctrl+,`）→ 快捷键** 中自定义改键。
+
+#### 文件、标签与工作区
+| 操作 | 默认快捷键 / 鼠标 |
+| --- | --- |
+| 打开 PDF / 关闭当前标签 / 恢复刚关闭的标签 | `Ctrl+O` / `Ctrl+W` / `Ctrl+Shift+T` |
 | 切换下一个 / 上一个标签页 | `Ctrl+Tab` / `Ctrl+Shift+Tab` |
-| 页内查找 / 跳转到指定页 | `Ctrl+F` / `Ctrl+G` |
-| 跳转历史后退 / 前进 | `Alt+←` / `Alt+→` 或 鼠标左侧后退 / 前进键 |
-| 添加书签 / 查询选中词释义 | `Ctrl+D` / `Ctrl+Shift+D` |
-| 连续滚动 / 单页 / 双页 / 双页含封面 | `Ctrl+1` / `Ctrl+2` / `Ctrl+3` / `Ctrl+4` |
-| 专注模式 / 全屏阅读 / 导航侧栏 | `Ctrl+Shift+J` / `F11` / `F12` |
-| 撤销 / 重做批注编辑 | `Ctrl+Z` / `Ctrl+Y` |
 | 保存带批注副本 / 打印文档 | `Ctrl+S` / `Ctrl+P` |
 | 打开命令面板 / 打开设置窗口 | `Ctrl+Shift+P` / `Ctrl+,` |
 
-## 设置、安全与增量更新
+#### 阅读布局、缩放与导航
+| 操作 | 默认快捷键 / 鼠标 |
+| --- | --- |
+| 连续滚动 / 单页 / 双页 / 双页含封面 | `Ctrl+1` / `Ctrl+2` / `Ctrl+3` / `Ctrl+4` |
+| 禅模式 / 全屏阅读 / 显示或收起导航侧栏 | `Ctrl+Shift+J` / `F11` / `F12` |
+| 放大 / 缩小 / 恢复 100% 缩放 | `Ctrl++`（`Ctrl+=`） / `Ctrl+-` / `Ctrl+0`（或 `Ctrl+滚轮` 以指针为中心缩放） |
+| 上一页 / 下一页 / 上一组 / 下一组 / 首页 / 末页 | `←` / `→` / `Page Up` / `Page Down` / `Home` / `End` |
+| 单页布局翻页 / 单页放大后页内滚动 | `滚轮` / `Alt+滚轮` |
+| 跳转历史后退 / 前进 | `Alt+←` / `Alt+→` 或 **鼠标左侧后退 / 前进侧键** |
+| 输入页码跳转 / 添加或移除本页书签 | `Ctrl+G` / `Ctrl+D` |
 
-![PaperSail 原生设置窗口：提供外观、阅读、批注与手写签名、词典与查词、文件与隐私、快捷键及更新与关于七大分类](docs/design/native-settings-window.png)
+#### 查找、离线查词、AI 翻译与区域截图 OCR
+| 操作 | 默认快捷键 / 鼠标 |
+| --- | --- |
+| 打开文档查找 / 下一处匹配 / 上一处匹配 | `Ctrl+F` / `F3` / `Shift+F3` |
+| 复制选中文字 / 离线查词 | `Ctrl+C` / `Ctrl+Shift+D`（或开启双击查词 / 右键菜单） |
+| AI 翻译选中段落 | `Alt+T`（或划词快捷浮条 / 右键菜单） |
+| 启动区域截图与 OCR 识别翻译 | `Alt+S`（截图模式下：`Ctrl+C` 复制图片、`Ctrl+S` 保存 PNG、`Esc` 退出） |
 
-按 `Ctrl+,` 打开原生设置窗口，支持**简体中文 / English**、**Zed / 雾蓝 / 暖墨 / 自定义配色**、跟随系统明暗模式以及 8–16 pt 任意系统字体。
+#### 批注与编辑
+| 操作 | 默认快捷键 |
+| --- | --- |
+| 高亮选中文字 / 删除选中的文字标记 | `Ctrl+Shift+H` / `Delete` |
+| 撤销 / 重做批注编辑 | `Ctrl+Z` / `Ctrl+Y`（或 `Ctrl+Shift+Z`） |
+| 开启或关闭添加便签模式 | `Ctrl+Shift+N` |
+| 确认便签或文本框编辑 / 换行 / 取消 / 删除本地便签 | `Ctrl+Enter` / `Enter` / `Esc` / `Ctrl+Shift+Delete` |
 
-- **全本地离线核心**：PDF 解析、渲染、搜索、批注编辑、查词与本地 Markdown/Mermaid 排版均在本机完成；仅在主动/定时检查更新、点击「自动下载 Typst」，或转换包含远程 `http(s)://` 图片链接的 Markdown 文档时才会按需发起网络请求。
-- **可配置本机数据目录**：偏好设置、阅读位置、书签、签名与离线草稿默认存放在 `%LOCALAPPDATA%\PaperSail`（可通过 `PAPERSAIL_DATA_DIR` 覆盖），可在「设置 → 文件与隐私」一键打开。
-- **DPAPI 加密草稿保护**：未正式写回原 PDF 的离线批注草稿通过 Windows DPAPI 加密保存在本机；启动时自动清理超过 90 天未修改的旧草稿，也可随时手动清理残留草稿。
-- **增量更新、一键重启与任务栏一致启动**：
-  - 安装版与便携版均支持应用内并发分块增量更新，所有分块校验 SHA-256（构建期注入 `PAPERSAIL_UPDATE_PUBKEY` 时进一步执行基于 Windows CNG 的 ECDSA P-256 清单验签）。
-  - 更新就绪后可直接在设置界面点击 **「立即重启」**，待批注与进度安全落盘后自动切换至新版本。
-  - 窗口声明统一的 Windows `AppUserModelID` 与根启动器重启动命令，无论从桌面、开始菜单还是任务栏固定快捷方式启动，都会自动引导至最新激活版本。
+---
 
-## 从源码构建
+## 五、隐私安全与增量更新
+
+![PaperSail 离线隐私边界、DPAPI 本地加密与增量更新校验架构](docs/design/security-update-architecture.svg)
+
+### 透明的网络访问边界
+- **核心功能 100% 本地离线**：PDF 打开、密码解锁、渲染、全文搜索、批注编辑、签名、离线词典查词、Windows 本地 OCR 以及本地 Markdown / Mermaid 排版均在本机完成，**零遥测、零静默数据上报**。
+- **仅以下 4 类明确操作按需联网**：
+  1. 主动或定时检查软件更新与下载更新分块（可在设置关闭）；
+  2. 在 Markdown 转换界面主动点击「自动下载 Typst」；
+  3. 转换包含远程 `http(s)://` 图片链接的 Markdown 文档；
+  4. 用户主动触发 AI 翻译或 AI 视觉多模态识别（若指向本地 Ollama 则全程仅回环本机通信）。
+
+### Windows DPAPI 本地加密与原子持久化
+- **未保存批注草稿加密**：未正式写回原 PDF 的离线批注草稿通过 Windows DPAPI（`CryptProtectData`）按当前 Windows 用户加密保存在本机 `drafts\`；启动时自动清理超过 90 天未修改的旧草稿，也可在「设置 → 文件与隐私」随时手动清理。
+- **AI 密钥独立封装**：API 密钥通过带独立熵值的 Windows DPAPI 写入 `ai-secret.bin`，不会以明文落盘至任何 JSON 配置。
+- **本机数据目录可控**：偏好设置、会话标签、书签、自定义词表与手写签名默认存放在 `%LOCALAPPDATA%\PaperSail`（便携根启动器旁支持 `PaperSailData\<SID>` 隔离目录，亦可通过 `PAPERSAIL_DATA_DIR` 指定绝对路径），所有配置文件均采用同目录临时文件 + 原子替换写入。
+
+### 可验证增量更新与任务栏一致启动
+- **并发分块与双重校验**：安装版与便携版均支持应用内并发分块增量更新，自动复用本地已通过 `.verified` 校验的文件块，所有下载分块均校验 `SHA-256`；编译期注入 `PAPERSAIL_UPDATE_PUBKEY` 时，进一步执行基于 Windows CNG 的 `ECDSA P-256` 清单签名验证。
+- **热切换与一致启动**：更新就绪后可直接在设置界面点击 **「立即重启」**，待批注、草稿与阅读进度安全落盘后自动重启至新版本；窗口声明统一的 Windows `AppUserModelID` 与根启动器自动重定向，确保从桌面、开始菜单或任务栏固定图标启动时永远运行最新激活版本。
+
+---
+
+## 六、项目结构与从源码构建
+
+### 仓库结构概览
+
+```text
+PaperSail/
+├── src/
+│   ├── main.rs                 # 应用入口、单实例通信与主窗口启动
+│   ├── reader.rs               # 3 级优先级 PDF 异步工作线程与缓存调度
+│   ├── pdf/                    # PDFium FFI、文本选区、搜索、表单、页面工具与非阻塞打印
+│   ├── ui/                     # GPUI 原生工作区：标签、参考页、侧栏、批注/文本框、截图与译文面板
+│   ├── ai/ & src/ai.rs         # OpenAI 兼容 WinHTTP 流式客户端、LRU 缓存与 DPAPI 密钥管理
+│   ├── ocr.rs                  # Windows WinRT 本地 OCR 与 CJK 空格清洗、图像 DPI 自适应
+│   ├── dictionary/             # SumatraDict 有序索引二分查找、词形还原与自定义 TSV 导入
+│   ├── md2typst/               # comrak AST、无损 Frontmatter、离线 Mermaid CDP、远程图与 Typst 管道
+│   ├── settings_ui/            # 原生设置窗口（8 大分类与实时快捷键录制/冲突检测）
+│   ├── shortcuts.rs            # 40+ 可自定义快捷键模型、作用域冲突校验与持久化
+│   ├── dpapi.rs & update/      # Windows DPAPI 加解密、并发分块增量更新与 CNG ECDSA P-256 验签
+│   ├── i18n/ & preferences/    # 简体中文 / English 双语字典、主题配色与用户偏好存储
+│   └── session.rs, persistence.rs, association.rs, typography.rs, window_state.rs ...
+├── assets/                     # 图标、SumatraDict 词包、Mermaid JS、3 套内置 Typst 模板与许可说明
+├── docs/                       # 仓库维护指南、开发计划与架构/界面配图（docs/design/）
+├── scripts/                    # PDFium 拉取、便携/安装版打包、MSIX 与更新源签名脚本
+└── packaging/windows/          # Inno Setup 配置与 Windows 应用清单资源
+```
+
+更多模块映射与 CI 工作流细节请参阅 [仓库维护指南](docs/README.md) 与 [开发计划](docs/开发计划.md)。
 
 ### 本地开发与测试
 
-在 Windows x64 上安装 **Rust stable（MSVC 工具链）**、Visual Studio **使用 C++ 的桌面开发**工作负载以及 Windows SDK，然后在仓库根目录执行：
+在 **Windows x64** 上安装 **Rust stable（MSVC 工具链）**、Visual Studio **使用 C++ 的桌面开发** 工作负载以及 **Windows SDK**，然后在仓库根目录执行：
 
 ```powershell
 .\scripts\get-pdfium.ps1
@@ -112,21 +345,24 @@ cargo test --locked
 cargo run --locked
 ```
 
-`get-pdfium.ps1` 会拉取固定版本的 PDFium 并校验 SHA-256 后写入 `vendor/pdfium/`。
+- `.\scripts\get-pdfium.ps1` 会拉取固定版本的 PDFium 并校验 SHA-256 后写入 `vendor/pdfium/`。
 
 ### 打包发行产物
 
-一键构建便携压缩包与 Windows 安装程序（安装程序需要 Inno Setup 6.5 或更高版本）：
+一键构建便携压缩包与 Windows 安装程序（安装程序需要 **Inno Setup 6.5+**）：
 
 ```powershell
 .\scripts\build-release.ps1
 ```
 
-产物输出至 `%LOCALAPPDATA%\PaperSail\Releases\Current`（包含 `PaperSail\`、`PaperSail-windows-x64.zip` 与 `PaperSail-windows-x64-setup.exe`）；若本地已缓存 Cargo 依赖与 PDFium，可传入 `-Offline`。模块结构、CI 工作流及更新源签名说明详见 [仓库维护指南](docs/README.md) 与 [开发计划](docs/开发计划.md)。
+- 产物输出至项目根目录下的 `dist\`（包含 `PaperSail\`、`PaperSail-windows-x64.zip` 与 `PaperSail-windows-x64-setup.exe`）。
+- 若本地已缓存 Cargo 依赖与 PDFium，可传入 `-Offline` 跳过联网检查。
 
-## 作者与第三方许可
+---
 
-PaperSail 由 **willimt** 独立开发与维护（© 2026 willimt）。每个发行包内均附带完整的 `licenses\` 目录，说明 PDFium、Rust 依赖与词典数据的来源及授权（也可在「设置 → 更新与关于 → 查看许可」中打开）：
+## 七、作者与第三方许可
+
+PaperSail 由 **willimt** 独立开发与维护（© 2026 willimt）。每个发行包内均附带完整的 `licenses\` 目录，说明 PDFium、Rust 依赖与内置资源的数据来源及授权（也可在「设置 → 更新与关于 → 查看许可」中直接打开）：
 
 - [SumatraDict 来源说明](assets/dictionary/SumatraDict-NOTICE.txt)
 - [ECDICT 许可说明](assets/dictionary/ECDICT-NOTICE.txt)

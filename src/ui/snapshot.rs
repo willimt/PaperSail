@@ -2,7 +2,7 @@ use super::*;
 
 mod output;
 
-pub(super) const BAR_HEIGHT: f32 = 36.;
+const BAR_HEIGHT: f32 = 36.;
 
 #[derive(Clone, Copy)]
 struct Region {
@@ -55,6 +55,9 @@ impl Reader {
         self.page_entry = None;
         self.palette.open = false;
         self.selection = Default::default();
+        self.translation.toolbar_at = None;
+        self.definition = None;
+        self.close_translation_popup_if_open();
         self.message.clear();
         self.snapshot = Some(Snapshot {
             region: None,
@@ -63,6 +66,27 @@ impl Reader {
         });
         w.focus(&self.focus);
         cx.notify();
+    }
+
+    pub(super) fn toggle_snapshot(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.snapshot.is_some() {
+            self.end_snapshot();
+            w.focus(&self.focus);
+            cx.notify();
+        } else {
+            self.start_snapshot(w, cx);
+        }
+    }
+
+    fn snapshot_ocr_ready(&self, page: usize, bounds: [f32; 4], dpi: u16) -> bool {
+        self.sizes.get(page).is_some_and(|&size| {
+            crate::pdf::snapshot_region(
+                size,
+                bounds,
+                crate::ocr::effective_ocr_dpi(size, bounds, dpi),
+            )
+            .is_ok()
+        })
     }
 
     pub(super) fn end_snapshot(&mut self) {
@@ -206,6 +230,122 @@ impl Reader {
                         sheet_left + sel_x + sel_w,
                         sheet.top + sel_y + sel_h,
                     ))
+                    .when(
+                        self.snapshot.as_ref().is_some_and(|s| {
+                            !s.dragging
+                                && self.snapshot_output.is_none()
+                                && self.snapshot_ocr_ready(region.page, region.bounds(), s.dpi)
+                        }),
+                        |d| {
+                            let export_ready = self.snapshot.as_ref().is_some_and(|s| {
+                                crate::pdf::snapshot_region(
+                                    self.sizes[region.page],
+                                    region.bounds(),
+                                    s.dpi,
+                                )
+                                .is_ok()
+                            });
+                            let scroll_y = -f32::from(self.scroll.offset().y);
+                            let view_h = f32::from(self.scroll.bounds().size.height).max(240.);
+                            let bar_h = 32.;
+                            let below = sheet.top + sel_y + sel_h + 6.;
+                            let bar_y = if below + bar_h <= scroll_y + view_h - 6. {
+                                below
+                            } else {
+                                (sheet.top + sel_y - 6. - bar_h).max(scroll_y + BAR_HEIGHT + 18.)
+                            };
+                            let bar_w = if crate::i18n::language().is_english() {
+                                350.
+                            } else {
+                                258.
+                            };
+                            let bar_x = (sheet_left + sel_x)
+                                .clamp(pan + 8., (pan + self.viewport_width - bar_w).max(pan + 8.));
+                            d.child(
+                                div()
+                                    .id("snapshot-mini-bar")
+                                    .absolute()
+                                    .left(px(bar_x))
+                                    .top(px(bar_y))
+                                    .h(px(bar_h))
+                                    .px(px(5.))
+                                    .rounded(px(6.))
+                                    .bg(c.paper)
+                                    .border_1()
+                                    .border_color(c.line)
+                                    .shadow_md()
+                                    .occlude()
+                                    .cursor_default()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.))
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .child(
+                                        div()
+                                            .id("snap-mini-translate")
+                                            .h(px(23.))
+                                            .px_2()
+                                            .rounded(px(4.))
+                                            .bg(c.accent)
+                                            .text_size(gpui::rems(12. / 16.))
+                                            .text_color(c.on_accent)
+                                            .flex()
+                                            .items_center()
+                                            .cursor_pointer()
+                                            .hover(|s| s.opacity(0.9))
+                                            .on_click(cx.listener(|r, _, w, cx| {
+                                                r.submit_snapshot_ocr(true, w, cx);
+                                            }))
+                                            .child(tr("截图翻译")),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("snap-mini-ocr")
+                                            .h(px(23.))
+                                            .px_2()
+                                            .rounded(px(4.))
+                                            .border_1()
+                                            .border_color(c.line)
+                                            .bg(c.panel)
+                                            .text_size(gpui::rems(12. / 16.))
+                                            .text_color(c.ink)
+                                            .flex()
+                                            .items_center()
+                                            .cursor_pointer()
+                                            .hover(move |s| s.border_color(c.accent))
+                                            .on_click(cx.listener(|r, _, w, cx| {
+                                                r.submit_snapshot_ocr(false, w, cx);
+                                            }))
+                                            .child(tr("识别文字")),
+                                    )
+                                    .child(div().mx(px(1.)).h(px(15.)).w(px(1.)).bg(c.line))
+                                    .child(
+                                        self.header_button(
+                                            ("snap-mini-copy", "\u{e8c8}", tr("复制图片")),
+                                            None,
+                                            false,
+                                            c,
+                                            |r, w, cx| r.submit_snapshot(false, w, cx),
+                                            cx,
+                                        )
+                                        .when(!export_ready, |d| d.opacity(0.4).cursor_default()),
+                                    )
+                                    .child(
+                                        self.header_button(
+                                            ("snap-mini-save", "\u{e74e}", tr("保存 PNG…")),
+                                            None,
+                                            false,
+                                            c,
+                                            |r, w, cx| r.submit_snapshot(true, w, cx),
+                                            cx,
+                                        )
+                                        .when(!export_ready, |d| d.opacity(0.4).cursor_default()),
+                                    ),
+                            )
+                        },
+                    )
             })
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(
@@ -245,30 +385,96 @@ impl Reader {
         }
     }
 
+    fn submit_snapshot_ocr(&mut self, translate: bool, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(s) = &self.snapshot else { return };
+        if self.snapshot_output.is_some() || s.dragging {
+            return;
+        }
+        let Some(region) = self.visible_snapshot_region(s) else {
+            return;
+        };
+        let bounds = region.bounds();
+        if !self.snapshot_ocr_ready(region.page, bounds, s.dpi) {
+            return;
+        }
+        let page = region.page;
+        let dpi = s.dpi;
+        let note_anchor = super::translation::NoteAnchor {
+            page,
+            x: bounds[2].clamp(0.02, 0.96),
+            y: bounds[1].clamp(0.02, 0.96),
+        };
+        let popup_anchor = if let Some(sheet) = self.layout.sheets.get(page) {
+            let scroll_bounds = self.scroll.bounds();
+            let offset = self.scroll.offset();
+            let x = sheet.screen_left(self.viewport_width, -f32::from(offset.x))
+                + bounds[2] * sheet.width;
+            let y = f32::from(offset.y) + sheet.top + bounds[3] * sheet.height;
+            let p = scroll_bounds.origin + point(px(x), px(y));
+            if scroll_bounds.contains(&p) {
+                p
+            } else {
+                scroll_bounds.center()
+            }
+        } else {
+            self.scroll.bounds().center()
+        };
+
+        self.end_snapshot();
+        w.focus(&self.focus);
+        self.start_screenshot_task(
+            super::translation::ScreenshotCapture {
+                page,
+                bounds,
+                dpi,
+                engine_override: None,
+            },
+            translate,
+            None,
+            popup_anchor,
+            note_anchor,
+            cx,
+        );
+    }
+
     pub(super) fn snapshot_key(
         &mut self,
         event: &KeyDownEvent,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.snapshot.is_none() {
+        if self.snapshot.is_none()
+            || self.palette.open
+            || self.is_text_input_focused(w, cx)
+            || self.is_text_input_composing(w, cx)
+        {
             return false;
         }
         let k = &event.keystroke;
-        if k.modifiers.alt || k.modifiers.platform || k.modifiers.shift {
-            return false;
-        }
-        match (k.modifiers.control, k.key.as_str()) {
-            (false, "escape") => {
+        let shortcuts = &self.prefs.shortcuts;
+        if shortcuts.matches(crate::shortcuts::ShortcutAction::ToggleSnapshot, k) {
+            if !event.is_held {
                 self.end_snapshot();
                 w.focus(&self.focus);
+                cx.notify();
             }
-            (true, "c" | "s") => {
-                if !event.is_held {
-                    self.submit_snapshot(k.key == "s", w, cx);
-                }
+            cx.stop_propagation();
+            w.prevent_default();
+            return true;
+        }
+        if !k.modifiers.modified() && k.key == "escape" {
+            self.end_snapshot();
+            w.focus(&self.focus);
+        } else if shortcuts.matches(crate::shortcuts::ShortcutAction::SnapshotCopy, k) {
+            if !event.is_held {
+                self.submit_snapshot(false, w, cx);
             }
-            _ => return false,
+        } else if shortcuts.matches(crate::shortcuts::ShortcutAction::SnapshotSave, k) {
+            if !event.is_held {
+                self.submit_snapshot(true, w, cx);
+            }
+        } else {
+            return false;
         }
         cx.stop_propagation();
         w.prevent_default();
@@ -292,9 +498,14 @@ impl Reader {
                     crate::pdf::snapshot_region(self.sizes[r.page], r.bounds(), s.dpi),
                 )
             });
+        let ocr_ready = matches!(&area, Some((p, _)) if {
+            let bounds = self.visible_snapshot_region(s).unwrap().bounds();
+            self.snapshot_ocr_ready(*p, bounds, s.dpi)
+        }) && !s.dragging
+            && self.snapshot_output.is_none();
         let ready =
             matches!(&area, Some((_, Ok(_)))) && !s.dragging && self.snapshot_output.is_none();
-        let label_buttons = w.viewport_size().width >= px(520.);
+        let label_buttons = self.reading_width(w) >= 740.;
         let hint = if !self.message.is_empty() {
             self.message.clone()
         } else if let Some((page, result)) = area {
@@ -312,17 +523,38 @@ impl Reader {
             tr("拖动框选页面区域").into()
         };
         let mut bar = div()
-            .w_full()
+            .id("snapshot-bar")
+            .max_w_full()
             .h(px(BAR_HEIGHT))
             .flex_none()
-            .px_2()
+            .px(px(8.))
             .gap_1()
             .flex()
             .items_center()
-            .bg(c.panel)
-            .border_b_1()
+            .rounded(px(8.))
+            .bg(c.paper)
+            .border_1()
             .border_color(c.line)
-            .child(div().flex_1().min_w_0().truncate().text_xs().child(hint));
+            .shadow_md()
+            .occlude()
+            .cursor_default()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .min_w_0()
+                    .max_w(px(220.))
+                    .truncate()
+                    .pr(px(4.))
+                    .text_xs()
+                    .text_color(if self.message.is_empty() {
+                        c.muted
+                    } else {
+                        c.ink
+                    })
+                    .child(hint),
+            )
+            .child(div().mx(px(2.)).h(px(14.)).w(px(1.)).bg(c.line));
         for (dpi, id, label) in [
             (150, "snapshot-150", "150 DPI"),
             (300, "snapshot-300", "300 DPI"),
@@ -347,13 +579,67 @@ impl Reader {
                 .child(label),
             );
         }
-        for (save, id, glyph, text) in [
-            (false, "snapshot-copy", "\u{e8c8}", tr("复制图片")),
-            (true, "snapshot-save", "\u{e74e}", tr("保存 PNG…")),
+        let engine_label = match self.prefs.ai.ocr_engine {
+            crate::preferences::AiOcrEngine::WindowsLocal => tr("本地 OCR"),
+            crate::preferences::AiOcrEngine::AiVision => tr("AI 视觉"),
+        };
+        bar = bar
+            .child(
+                self.header_control(
+                    "snapshot-ocr-engine",
+                    tr("切换截图识别引擎（本地 OCR / AI 视觉）"),
+                    self.prefs.ai.ocr_engine == crate::preferences::AiOcrEngine::AiVision,
+                    c,
+                    |r, _, cx| {
+                        let next = match r.prefs.ai.ocr_engine {
+                            crate::preferences::AiOcrEngine::WindowsLocal => {
+                                crate::preferences::AiOcrEngine::AiVision
+                            }
+                            crate::preferences::AiOcrEngine::AiVision => {
+                                crate::preferences::AiOcrEngine::WindowsLocal
+                            }
+                        };
+                        r.set_preference(cx, |p| p.ai.ocr_engine = next);
+                    },
+                    cx,
+                )
+                .px_1()
+                .child(engine_label),
+            )
+            .child(div().mx(px(2.)).h(px(14.)).w(px(1.)).bg(c.line));
+        for (translate, id, glyph, text) in [
+            (false, "snapshot-ocr", "\u{e8d2}", tr("识别文字")),
+            (true, "snapshot-translate", "\u{e8f2}", tr("截图翻译")),
         ] {
             bar = bar.child(
                 self.header_button(
                     (id, glyph, text),
+                    label_buttons.then_some(text),
+                    false,
+                    c,
+                    move |r, w, cx| r.submit_snapshot_ocr(translate, w, cx),
+                    cx,
+                )
+                .when(!ocr_ready, |d| d.opacity(0.4).cursor_default()),
+            );
+        }
+        let copy_tip = self.prefs.shortcuts.format_tip(
+            "复制图片",
+            "Copy image",
+            crate::shortcuts::ShortcutAction::SnapshotCopy,
+        );
+        let save_tip = self.prefs.shortcuts.format_tip(
+            "保存 PNG…",
+            "Save PNG…",
+            crate::shortcuts::ShortcutAction::SnapshotSave,
+        );
+        for (save, id, glyph, text, tip) in [
+            (false, "snapshot-copy", "\u{e8c8}", tr("复制图片"), copy_tip),
+            (true, "snapshot-save", "\u{e74e}", tr("保存 PNG…"), save_tip),
+        ] {
+            bar = bar.child(
+                self.header_button(
+                    (id, glyph, tip),
                     label_buttons.then_some(text),
                     false,
                     c,
@@ -363,7 +649,7 @@ impl Reader {
                 .when(!ready, |d| d.opacity(0.4).cursor_default()),
             );
         }
-        bar.child(self.header_button(
+        let bar = bar.child(self.header_button(
             ("snapshot-cancel", "\u{e711}", tr("取消")),
             None,
             false,
@@ -374,7 +660,16 @@ impl Reader {
                 cx.notify();
             },
             cx,
-        ))
+        ));
+        div()
+            .absolute()
+            .top(px(10.))
+            .left_0()
+            .right_0()
+            .px(px(12.))
+            .flex()
+            .justify_center()
+            .child(bar)
     }
 }
 

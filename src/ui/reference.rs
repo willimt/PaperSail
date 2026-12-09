@@ -288,7 +288,9 @@ impl Reader {
 
     pub(super) fn reference_width(&self, window: &Window) -> f32 {
         if self.reference.is_some() {
-            (self.document_area_width(window) / 2.).floor()
+            ((self.document_area_width(window) - self.translation_sidebar_width(window)).max(1.)
+                / 2.)
+                .floor()
         } else {
             0.
         }

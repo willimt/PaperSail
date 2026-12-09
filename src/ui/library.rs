@@ -16,6 +16,12 @@ pub(super) struct Library {
     request: Option<(usize, Task<()>)>,
 }
 
+impl Library {
+    pub(super) fn menu_open(&self) -> bool {
+        self.menu.is_some()
+    }
+}
+
 impl Reader {
     pub(super) fn clear_marks(&mut self) {
         self.library.marks.clear();

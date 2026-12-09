@@ -55,6 +55,10 @@ impl Reader {
     }
 
     pub(super) fn welcome_view(&self, c: Colors, cx: &Context<Self>) -> AnyElement {
+        let open_key = self
+            .prefs
+            .shortcuts
+            .display_primary(crate::shortcuts::ShortcutAction::OpenPdf);
         let mut content = div()
             .w_full()
             .max_w(px(440.))
@@ -97,12 +101,14 @@ impl Reader {
                             .font_weight(FontWeight::MEDIUM)
                             .child(tr("打开 PDF 文档")),
                     )
-                    .child(
-                        div()
-                            .text_size(gpui::rems(11. / 16.))
-                            .text_color(c.muted)
-                            .child("Ctrl+O"),
-                    )
+                    .when(!open_key.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .text_size(gpui::rems(11. / 16.))
+                                .text_color(c.muted)
+                                .child(open_key),
+                        )
+                    })
                     .on_click(cx.listener(|r, _, w, cx| r.pick(w, cx))),
             )
             .child(

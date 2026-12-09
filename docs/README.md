@@ -42,7 +42,7 @@ cargo test --locked real_sumatra_english_and_chinese_dictionaries -- --ignored
 
 ## Windows 打包与更新源
 
-日常构建运行 [build-release.ps1](../scripts/build-release.ps1)（构建前请先关闭正在运行中的 `Releases\Current\PaperSail\PaperSail.exe` 以免文件占用）。安装版与便携版共用 `%LOCALAPPDATA%\PaperSail\Releases\Current`。
+日常构建运行 [build-release.ps1](../scripts/build-release.ps1)（构建前请先关闭正在运行中的 `dist\PaperSail\PaperSail.exe` 以免文件占用）。安装版与便携版共用项目根目录下的 `dist\`。
 
 | 产物 | 构建入口与说明 |
 | --- | --- |

@@ -26,11 +26,13 @@ pub(super) struct Selection {
     pub(super) desired: Option<SelectionQuery>,
     pub(super) result: Option<TextSelection>,
     pub(super) error: Option<String>,
-    task: Option<Task<()>>,
+    pub(super) task: Option<Task<()>>,
     copy_requested: bool,
     mark_requested: Option<crate::pdf::highlights::TextStyle>,
     pending_lookup: Option<LookupAction>,
-    menu_at: Option<Point<Pixels>>,
+    pub(super) toolbar_pending: Option<Point<Pixels>>,
+    pub(super) translate_requested: Option<Option<Point<Pixels>>>,
+    pub(super) menu_at: Option<Point<Pixels>>,
     menu_reference: Option<menu::MenuReference>,
     menu_selected: usize,
     mark_color: Option<[u8; 3]>,
@@ -40,6 +42,8 @@ impl Selection {
     pub(super) fn end_gesture(&mut self) {
         self.press = None;
         self.pending_lookup = None;
+        self.toolbar_pending = None;
+        self.translate_requested = None;
         self.menu_at = None;
         self.menu_reference = None;
         self.copy_requested = false;
@@ -113,6 +117,8 @@ impl Reader {
                 cx.notify();
             } else if !value.text.is_empty() {
                 cx.write_to_clipboard(ClipboardItem::new_string(value.text.clone()));
+                self.hide_selection_toolbar();
+                cx.notify();
             }
         }
     }
@@ -199,6 +205,13 @@ impl Reader {
         self.drag_to(event.position, cx);
         let press = self.selection.press.take().unwrap();
         if press.dragging {
+            if self.prefs.ai.selection_toolbar {
+                if self.selection.task.is_some() {
+                    self.selection.toolbar_pending = Some(event.position);
+                } else {
+                    self.show_selection_toolbar(event.position, cx);
+                }
+            }
             cx.stop_propagation();
             return;
         }
@@ -240,7 +253,18 @@ impl Reader {
                 .prefs
                 .lookup_enabled
                 .then_some(LookupAction::DoubleClick(event.position));
+            if !self.prefs.lookup_enabled && self.prefs.ai.selection_toolbar {
+                self.selection.toolbar_pending = Some(event.position);
+            }
             self.request_selection(SelectionQuery::Word(end), cx);
+            if !self.prefs.lookup_enabled
+                && self.prefs.ai.selection_toolbar
+                && self.selection.task.is_none()
+                && self.has_selection()
+                && let Some(pos) = self.selection.toolbar_pending.take()
+            {
+                self.show_selection_toolbar(pos, cx);
+            }
         }
     }
 
@@ -263,6 +287,16 @@ impl Reader {
                 } else {
                     // A lost native capture must not carry a drag into the next click.
                     r.sidebar_drag = None;
+                    cx.notify();
+                }
+                cx.stop_propagation();
+                return;
+            }
+            if r.translation.sidebar_drag.is_some() {
+                if event.pressed_button == Some(MouseButton::Left) {
+                    r.resize_translation_sidebar(event.position.x, w, false, cx);
+                } else {
+                    r.translation.sidebar_drag = None;
                     cx.notify();
                 }
                 cx.stop_propagation();
@@ -296,6 +330,11 @@ impl Reader {
             }
             if event.button == MouseButton::Left && r.sidebar_drag.is_some() {
                 r.resize_sidebar(event.position.x, w, true, cx);
+                cx.stop_propagation();
+                return;
+            }
+            if event.button == MouseButton::Left && r.translation.sidebar_drag.is_some() {
+                r.resize_translation_sidebar(event.position.x, w, true, cx);
                 cx.stop_propagation();
                 return;
             }
@@ -397,12 +436,28 @@ impl Reader {
                             if let Some(style) = r.selection.mark_requested.take() {
                                 r.mark_selection_with(style, cx);
                             }
+                            if let Some(anchor) = r.selection.translate_requested.take() {
+                                r.translate_selection_at(anchor, cx);
+                            }
+                            if let Some(anchor) = r.selection.toolbar_pending.take()
+                                && !r
+                                    .selection
+                                    .result
+                                    .as_ref()
+                                    .is_none_or(|s| s.text.is_empty())
+                                && r.selection.menu_at.is_none()
+                                && r.definition.is_none()
+                            {
+                                r.show_selection_toolbar(anchor, cx);
+                            }
                         }
                         Err(error) => {
                             r.selection.result = None;
                             r.selection.copy_requested = false;
                             r.selection.mark_requested = None;
                             r.selection.pending_lookup = None;
+                            r.selection.toolbar_pending = None;
+                            r.selection.translate_requested = None;
                             r.selection.error = Some(error);
                         }
                     }

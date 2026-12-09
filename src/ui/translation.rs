@@ -1,0 +1,2463 @@
+use super::*;
+use crate::ai::{
+    self, StreamEvent, TranslationCache,
+    http::CancelToken,
+    text::{MAX_TRANSLATE_CHARS, clean_pdf_paragraph, resolve_target_language, truncate_for_limit},
+};
+use crate::find_input::{FindInput, QueryChanged};
+use crate::i18n::tr;
+use crate::pdf::selection::SelectionQuery;
+use crate::preferences::{AiOcrEngine, AiTargetLanguage};
+use std::collections::VecDeque;
+use std::sync::Arc;
+
+const HISTORY_LIMIT: usize = 10;
+const SIDEBAR_MIN_WIDTH: f32 = 260.;
+const SIDEBAR_DEFAULT_WIDTH: f32 = 340.;
+const SIDEBAR_MAX_WIDTH: f32 = 560.;
+const NARROW_SIDEBAR_BREAKPOINT: f32 = 720.;
+
+#[derive(Clone, Copy, PartialEq, Default)]
+pub(super) enum DisplayMode {
+    #[default]
+    Hidden,
+    Popup(Point<Pixels>),
+    Sidebar,
+}
+
+#[derive(Clone, PartialEq)]
+pub(super) enum TranslationStatus {
+    Loading,
+    Streaming,
+    Done,
+    Cancelled,
+    Error(String),
+    Unconfigured,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum EntryKind {
+    #[default]
+    SelectionTranslate,
+    ScreenshotOcr,
+    ScreenshotTranslate,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct NoteAnchor {
+    pub page: usize,
+    pub x: f32,
+    pub y: f32,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct ScreenshotCapture {
+    pub page: usize,
+    pub bounds: [f32; 4],
+    pub dpi: u16,
+    pub engine_override: Option<AiOcrEngine>,
+}
+
+struct VisionRequest {
+    kind: EntryKind,
+    png: Arc<Vec<u8>>,
+    target_language: AiTargetLanguage,
+    anchor: NoteAnchor,
+    source_region: Option<ScreenshotCapture>,
+    popup_anchor: Point<Pixels>,
+}
+
+#[derive(Clone)]
+pub(super) struct TranslationEntry {
+    pub id: u64,
+    pub kind: EntryKind,
+    pub ocr_engine: Option<AiOcrEngine>,
+    pub cleaned_text: String,
+    pub truncated: bool,
+    pub target_language: AiTargetLanguage,
+    pub translated_text: String,
+    pub status: TranslationStatus,
+    pub loading_message: Option<String>,
+    pub anchor: NoteAnchor,
+    pub source_region: Option<ScreenshotCapture>,
+    pub source_png: Option<Arc<Vec<u8>>>,
+    pub saved_as_note: bool,
+    pub copied_feedback: bool,
+    pub note_feedback: Option<(bool, String)>,
+    pub show_source: bool,
+}
+
+enum ScreenshotWorkerEvent {
+    Progress(String),
+    SourcePng(Arc<Vec<u8>>),
+    OcrReady {
+        cleaned_text: String,
+        truncated: bool,
+        target_language: AiTargetLanguage,
+    },
+    Stream(StreamEvent),
+}
+
+pub(super) struct SidebarResize {
+    initial_width: f32,
+    start_x: f32,
+    width: f32,
+}
+
+pub(super) struct TranslationState {
+    pub(super) mode: DisplayMode,
+    pub(super) toolbar_at: Option<Point<Pixels>>,
+    pub(super) active: Option<TranslationEntry>,
+    pub(super) history: VecDeque<TranslationEntry>,
+    cache: TranslationCache,
+    task: Option<Task<()>>,
+    cancel: Option<Arc<CancelToken>>,
+    pub(super) sidebar_drag: Option<SidebarResize>,
+    editor: Entity<FindInput>,
+    scroll: ScrollHandle,
+    next_id: u64,
+}
+
+impl Drop for TranslationState {
+    fn drop(&mut self) {
+        if let Some(cancel) = self.cancel.take() {
+            cancel.cancel();
+        }
+    }
+}
+
+impl TranslationState {
+    pub(super) fn new(cx: &mut Context<Reader>) -> Self {
+        let editor = cx.new(|cx| FindInput::multiline(String::new(), "", cx));
+        cx.subscribe(&editor, |r, editor, _: &QueryChanged, cx| {
+            let edited = editor.read(cx).value().to_owned();
+            if let Some(active) = r.translation.active.as_mut()
+                && !matches!(
+                    active.status,
+                    TranslationStatus::Loading | TranslationStatus::Streaming
+                )
+                && active.translated_text != edited
+            {
+                active.translated_text = edited;
+                active.copied_feedback = false;
+                active.saved_as_note = false;
+                active.note_feedback = None;
+                let snapshot = active.clone();
+                r.translation.record_history(&snapshot);
+                cx.notify();
+            }
+        })
+        .detach();
+        Self {
+            mode: DisplayMode::Hidden,
+            toolbar_at: None,
+            active: None,
+            history: VecDeque::new(),
+            cache: TranslationCache::default(),
+            task: None,
+            cancel: None,
+            sidebar_drag: None,
+            editor,
+            scroll: ScrollHandle::new(),
+            next_id: 0,
+        }
+    }
+
+    fn record_history(&mut self, entry: &TranslationEntry) {
+        let mut stored = entry.clone();
+        stored.source_png = None;
+        stored.loading_message = None;
+        if let Some(pos) = self.history.iter().position(|item| item.id == stored.id) {
+            self.history[pos] = stored;
+            return;
+        }
+        self.history.push_front(stored);
+        while self.history.len() > HISTORY_LIMIT {
+            self.history.pop_back();
+        }
+    }
+}
+
+fn bounded_sidebar_width(desired: f32, available_width: f32) -> f32 {
+    let max_width = (available_width - 260.).clamp(220., SIDEBAR_MAX_WIDTH);
+    let min_width = SIDEBAR_MIN_WIDTH.min(max_width);
+    desired.clamp(min_width, max_width)
+}
+
+impl Reader {
+    pub(super) fn show_selection_toolbar(&mut self, anchor: Point<Pixels>, cx: &mut Context<Self>) {
+        if !self.prefs.ai.selection_toolbar
+            || !self.has_selection()
+            || self.selection.menu_at.is_some()
+            || self.definition.is_some()
+        {
+            return;
+        }
+        self.translation.toolbar_at = Some(anchor);
+        cx.notify();
+    }
+
+    pub(super) fn hide_selection_toolbar(&mut self) {
+        self.translation.toolbar_at = None;
+    }
+
+    fn translation_editor_visible(&self) -> bool {
+        self.translation.mode != DisplayMode::Hidden
+            && self.translation.active.as_ref().is_some_and(|e| {
+                matches!(e.status, TranslationStatus::Done)
+                    || (matches!(
+                        e.status,
+                        TranslationStatus::Cancelled | TranslationStatus::Error(_)
+                    ) && !e.translated_text.is_empty())
+            })
+    }
+
+    pub(super) fn translation_editor_focused(&self, window: &Window, cx: &App) -> bool {
+        self.translation_editor_visible()
+            && self.translation.editor.focus_handle(cx).is_focused(window)
+    }
+
+    pub(super) fn translation_editor_composing(&self, window: &Window, cx: &App) -> bool {
+        self.translation_editor_focused(window, cx)
+            && self.translation.editor.read(cx).is_composing()
+    }
+
+    fn sync_translation_editor(&self, text: &str, cx: &mut Context<Self>) {
+        if self.translation.editor.read(cx).value() != text {
+            self.translation
+                .editor
+                .update(cx, |input, cx| input.set_value_at_top(text, cx));
+        }
+    }
+
+    fn open_translation_surface(&mut self, popup_anchor: Point<Pixels>) {
+        if matches!(self.translation.mode, DisplayMode::Sidebar) || self.prefs.ai.open_in_sidebar {
+            self.translation.mode = DisplayMode::Sidebar;
+        } else {
+            self.translation.mode = DisplayMode::Popup(popup_anchor);
+        }
+    }
+
+    fn selection_anchor_point(&self) -> Point<Pixels> {
+        let bounds = self.scroll.bounds();
+        let fallback = bounds.center();
+        let Some(query) = self.selection.desired else {
+            return fallback;
+        };
+        let focus = match query {
+            SelectionQuery::Range { focus, .. } | SelectionQuery::Word(focus) => focus,
+        };
+        let Some(sheet) = self.layout.sheets.get(focus.page) else {
+            return fallback;
+        };
+        let offset = self.scroll.offset();
+        let x = sheet.screen_left(self.viewport_width, -f32::from(offset.x))
+            + focus.x as f32 * sheet.width;
+        let y = f32::from(offset.y) + sheet.top + focus.y as f32 * sheet.height;
+        let p = bounds.origin + point(px(x), px(y));
+        if bounds.contains(&p) { p } else { fallback }
+    }
+
+    fn selection_note_anchor(&self) -> NoteAnchor {
+        if let Some(selected) = &self.selection.result
+            && let Some((page, runs)) = selected.pages.last()
+            && let Some(run) = runs.last()
+        {
+            return NoteAnchor {
+                page: *page,
+                x: run.band.right.clamp(0.02, 0.96),
+                y: run.band.top.clamp(0.02, 0.96),
+            };
+        }
+        NoteAnchor {
+            page: self.page.min(self.count.saturating_sub(1)),
+            x: 0.85,
+            y: 0.2,
+        }
+    }
+
+    pub(super) fn translate_selection(&mut self, cx: &mut Context<Self>) {
+        self.translate_selection_at(None, cx);
+    }
+
+    pub(super) fn translate_selection_at(
+        &mut self,
+        anchor: Option<Point<Pixels>>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.count == 0 {
+            return;
+        }
+        if self.selection.task.is_some() {
+            self.selection.translate_requested = Some(anchor);
+            return;
+        }
+        let Some(selected) = self.selection.result.as_ref() else {
+            return;
+        };
+        if selected.text.trim().is_empty() {
+            return;
+        }
+        let popup_anchor = anchor.unwrap_or_else(|| self.selection_anchor_point());
+        self.translation.toolbar_at = None;
+        self.selection.menu_at = None;
+        self.definition = None;
+
+        let note_anchor = self.selection_note_anchor();
+        let raw_text = selected.text.clone();
+
+        if !selected.can_copy {
+            self.cancel_translation_request();
+            self.translation.next_id += 1;
+            let entry = TranslationEntry {
+                id: self.translation.next_id,
+                kind: EntryKind::SelectionTranslate,
+                ocr_engine: None,
+                cleaned_text: String::new(),
+                truncated: false,
+                target_language: AiTargetLanguage::ZhCn,
+                translated_text: String::new(),
+                status: TranslationStatus::Error(
+                    tr("此 PDF 的权限限制了文字复制，无法发送至 AI 翻译。").into(),
+                ),
+                loading_message: None,
+                anchor: note_anchor,
+                source_region: None,
+                source_png: None,
+                saved_as_note: false,
+                copied_feedback: false,
+                note_feedback: None,
+                show_source: false,
+            };
+            self.translation.active = Some(entry);
+            self.open_translation_surface(popup_anchor);
+            cx.notify();
+            return;
+        }
+
+        let cleaned_full = clean_pdf_paragraph(&raw_text);
+        if cleaned_full.trim().is_empty() {
+            return;
+        }
+        let (limited, truncated) = truncate_for_limit(&cleaned_full, MAX_TRANSLATE_CHARS);
+        let cleaned_text = limited.to_owned();
+        let target_language = resolve_target_language(self.prefs.ai.target_language, &cleaned_text);
+
+        self.translation.next_id += 1;
+        let entry = TranslationEntry {
+            id: self.translation.next_id,
+            kind: EntryKind::SelectionTranslate,
+            ocr_engine: None,
+            cleaned_text,
+            truncated,
+            target_language,
+            translated_text: String::new(),
+            status: TranslationStatus::Loading,
+            loading_message: None,
+            anchor: note_anchor,
+            source_region: None,
+            source_png: None,
+            saved_as_note: false,
+            copied_feedback: false,
+            note_feedback: None,
+            show_source: false,
+        };
+        self.start_translation_entry(entry, false, popup_anchor, cx);
+    }
+
+    pub(super) fn start_screenshot_task(
+        &mut self,
+        capture: ScreenshotCapture,
+        translate: bool,
+        target_override: Option<AiTargetLanguage>,
+        popup_anchor: Point<Pixels>,
+        anchor: NoteAnchor,
+        cx: &mut Context<Self>,
+    ) {
+        let ScreenshotCapture {
+            page,
+            bounds,
+            dpi: preferred_dpi,
+            engine_override,
+        } = capture;
+        if self.count == 0 || page >= self.sizes.len() {
+            return;
+        }
+        self.cancel_translation_request();
+        self.translation.scroll.set_offset(Point::default());
+        self.translation.toolbar_at = None;
+        self.selection.menu_at = None;
+        self.definition = None;
+        self.open_translation_surface(popup_anchor);
+
+        let engine = engine_override.unwrap_or(self.prefs.ai.ocr_engine);
+        let kind = if translate {
+            EntryKind::ScreenshotTranslate
+        } else {
+            EntryKind::ScreenshotOcr
+        };
+        let target_language = target_override.unwrap_or(self.prefs.ai.target_language);
+        let dpi = crate::ocr::effective_ocr_dpi(self.sizes[page], bounds, preferred_dpi);
+        self.translation.next_id += 1;
+        let mut entry = TranslationEntry {
+            id: self.translation.next_id,
+            kind,
+            ocr_engine: Some(engine),
+            cleaned_text: String::new(),
+            truncated: false,
+            target_language,
+            translated_text: String::new(),
+            status: TranslationStatus::Loading,
+            loading_message: Some(tr("正在渲染截图区域…").into()),
+            anchor,
+            source_region: Some(ScreenshotCapture {
+                page,
+                bounds,
+                dpi,
+                engine_override: Some(engine),
+            }),
+            source_png: None,
+            saved_as_note: false,
+            copied_feedback: false,
+            note_feedback: None,
+            show_source: false,
+        };
+
+        let needs_ai = translate || engine == AiOcrEngine::AiVision;
+        let missing_model = if engine == AiOcrEngine::AiVision {
+            ai::effective_vision_model(&self.prefs.ai).is_empty()
+        } else {
+            self.prefs.ai.model.trim().is_empty()
+        };
+        if needs_ai && (self.prefs.ai.base_url.trim().is_empty() || missing_model) {
+            entry.status = TranslationStatus::Unconfigured;
+            entry.loading_message = None;
+            self.translation.active = Some(entry);
+            cx.notify();
+            return;
+        }
+
+        let api_key = if needs_ai {
+            match ai::load_api_key() {
+                Ok(key) => key,
+                Err(err) => {
+                    entry.status = TranslationStatus::Error(crate::tr_format!(
+                        "无法读取本机加密密钥：{err}",
+                        "Could not read the encrypted API key: {err}"
+                    ));
+                    entry.loading_message = None;
+                    self.translation.active = Some(entry);
+                    cx.notify();
+                    return;
+                }
+            }
+        } else {
+            String::new()
+        };
+
+        let snapshot_rx = match self.snapshot_image(page, bounds, dpi, cx) {
+            Ok(rx) => rx,
+            Err(err) => {
+                entry.status = TranslationStatus::Error(err);
+                entry.loading_message = None;
+                self.translation.active = Some(entry);
+                cx.notify();
+                return;
+            }
+        };
+
+        let entry_id = entry.id;
+        let ai_prefs = self.prefs.ai.clone();
+        let ai_prefs_for_cache = ai_prefs.clone();
+        self.translation.active = Some(entry);
+
+        let cancel = Arc::new(CancelToken::new());
+        let worker_cancel = cancel.clone();
+        let task_cancel = cancel.clone();
+        self.translation.cancel = Some(cancel);
+
+        self.translation.task = Some(cx.spawn(async move |this, cx| {
+            let shot = match snapshot_rx.await {
+                Ok(Ok(shot)) => shot,
+                Ok(Err(err)) => {
+                    let _ = this.update(cx, |r, cx| {
+                        r.finish_screenshot_error(entry_id, err, &task_cancel, cx);
+                    });
+                    return;
+                }
+                Err(_) => {
+                    let _ = this.update(cx, |r, cx| {
+                        r.finish_screenshot_error(
+                            entry_id,
+                            tr("PDF 工作线程已停止。").into(),
+                            &task_cancel,
+                            cx,
+                        );
+                    });
+                    return;
+                }
+            };
+            if task_cancel.is_cancelled() {
+                return;
+            }
+
+            let (tx, rx) = async_channel::unbounded();
+            std::thread::spawn(move || {
+                let (w, h, bgra) = match crate::ocr::resize_bgra_if_needed(
+                    shot.width,
+                    shot.height,
+                    shot.bgra,
+                    crate::ocr::MAX_OCR_EDGE,
+                ) {
+                    Ok(img) => img,
+                    Err(err) => {
+                        let _ = tx.send_blocking(ScreenshotWorkerEvent::Stream(
+                            StreamEvent::Error(err),
+                        ));
+                        return;
+                    }
+                };
+                if worker_cancel.is_cancelled() {
+                    let _ = tx.send_blocking(ScreenshotWorkerEvent::Stream(StreamEvent::Cancelled));
+                    return;
+                }
+
+                match engine {
+                    AiOcrEngine::WindowsLocal => {
+                        let _ = tx.send_blocking(ScreenshotWorkerEvent::Progress(
+                            tr("正在本地 OCR 识别文字…").into(),
+                        ));
+                        let raw_text = match crate::ocr::recognize_bgra(
+                            w,
+                            h,
+                            &bgra,
+                            &ai_prefs.ocr_language,
+                        ) {
+                            Ok(text) => text,
+                            Err(err) => {
+                                let _ = tx.send_blocking(ScreenshotWorkerEvent::Stream(
+                                    StreamEvent::Error(err),
+                                ));
+                                return;
+                            }
+                        };
+                        if worker_cancel.is_cancelled() {
+                            let _ = tx.send_blocking(ScreenshotWorkerEvent::Stream(
+                                StreamEvent::Cancelled,
+                            ));
+                            return;
+                        }
+                        if raw_text.trim().is_empty() {
+                            let _ = tx.send_blocking(ScreenshotWorkerEvent::Stream(
+                                StreamEvent::Error(
+                                    tr("未在截图区域识别到文字，请尝试放大选区或在设置中切换为「AI 视觉模型」。").into(),
+                                ),
+                            ));
+                            return;
+                        }
+                        if !translate {
+                            let _ = tx.send_blocking(ScreenshotWorkerEvent::Stream(
+                                StreamEvent::Delta(raw_text),
+                            ));
+                            let _ = tx.send_blocking(ScreenshotWorkerEvent::Stream(
+                                StreamEvent::Done,
+                            ));
+                            return;
+                        }
+
+                        let cleaned_full = clean_pdf_paragraph(&raw_text);
+                        let (limited, truncated) =
+                            truncate_for_limit(&cleaned_full, MAX_TRANSLATE_CHARS);
+                        let cleaned_text = limited.to_owned();
+                        let resolved_target =
+                            resolve_target_language(target_language, &cleaned_text);
+                        let _ = tx.send_blocking(ScreenshotWorkerEvent::OcrReady {
+                            cleaned_text: cleaned_text.clone(),
+                            truncated,
+                            target_language: resolved_target,
+                        });
+                        let _ = tx.send_blocking(ScreenshotWorkerEvent::Progress(
+                            tr("正在请求 AI 生成译文…").into(),
+                        ));
+                        ai::stream_translate(
+                            &ai_prefs,
+                            &api_key,
+                            &cleaned_text,
+                            resolved_target,
+                            &worker_cancel,
+                            &mut |event| {
+                                let _ = tx.send_blocking(ScreenshotWorkerEvent::Stream(event));
+                            },
+                        );
+                    }
+                    AiOcrEngine::AiVision => {
+                        let _ = tx.send_blocking(ScreenshotWorkerEvent::Progress(
+                            if translate {
+                                tr("正在使用 AI 视觉模型翻译…")
+                            } else {
+                                tr("正在使用 AI 视觉模型识别…")
+                            }
+                            .into(),
+                        ));
+                        let png = match crate::ocr::bgra_to_png(w, h, &bgra) {
+                            Ok(bytes) => Arc::new(bytes),
+                            Err(err) => {
+                                let _ = tx.send_blocking(ScreenshotWorkerEvent::Stream(
+                                    StreamEvent::Error(err),
+                                ));
+                                return;
+                            }
+                        };
+                        let _ = tx.send_blocking(ScreenshotWorkerEvent::SourcePng(png.clone()));
+                        ai::stream_vision(
+                            &ai_prefs,
+                            &api_key,
+                            &png,
+                            translate.then_some(target_language),
+                            &worker_cancel,
+                            &mut |event| {
+                                let _ = tx.send_blocking(ScreenshotWorkerEvent::Stream(event));
+                            },
+                        );
+                    }
+                }
+            });
+
+            while let Ok(event) = rx.recv().await {
+                let mut should_stop = false;
+                let updated = this.update(cx, |r, cx| {
+                    let mut sync_text: Option<String> = None;
+                    let Some(active) = r.translation.active.as_mut() else {
+                        should_stop = true;
+                        return;
+                    };
+                    if active.id != entry_id {
+                        should_stop = true;
+                        return;
+                    }
+                    match event {
+                        ScreenshotWorkerEvent::Progress(msg) => {
+                            active.loading_message = Some(msg);
+                        }
+                        ScreenshotWorkerEvent::SourcePng(png) => {
+                            active.source_png = Some(png);
+                        }
+                        ScreenshotWorkerEvent::OcrReady {
+                            cleaned_text,
+                            truncated,
+                            target_language,
+                        } => {
+                            active.cleaned_text = cleaned_text;
+                            active.truncated = truncated;
+                            active.target_language = target_language;
+                        }
+                        ScreenshotWorkerEvent::Stream(stream_event) => match stream_event {
+                            StreamEvent::Delta(delta) => {
+                                active.loading_message = None;
+                                active.translated_text.push_str(&delta);
+                                active.status = TranslationStatus::Streaming;
+                            }
+                            StreamEvent::Done => {
+                                active.loading_message = None;
+                                active.status = TranslationStatus::Done;
+                                sync_text = Some(active.translated_text.clone());
+                                if active.kind == EntryKind::ScreenshotTranslate
+                                    && !active.cleaned_text.is_empty()
+                                {
+                                    let cache_key = TranslationCache::key(
+                                        &active.cleaned_text,
+                                        &ai_prefs_for_cache,
+                                        active.target_language,
+                                    );
+                                    r.translation
+                                        .cache
+                                        .insert(cache_key, active.translated_text.clone());
+                                }
+                                let snapshot = active.clone();
+                                r.translation.record_history(&snapshot);
+                                r.translation.task = None;
+                                r.translation.cancel = None;
+                                should_stop = true;
+                            }
+                            StreamEvent::Cancelled => {
+                                active.loading_message = None;
+                                active.status = TranslationStatus::Cancelled;
+                                if !active.translated_text.is_empty() {
+                                    sync_text = Some(active.translated_text.clone());
+                                }
+                                r.translation.task = None;
+                                r.translation.cancel = None;
+                                should_stop = true;
+                            }
+                            StreamEvent::Error(err) => {
+                                active.loading_message = None;
+                                if r.translation
+                                    .cancel
+                                    .as_ref()
+                                    .is_some_and(|c| c.is_cancelled())
+                                {
+                                    active.status = TranslationStatus::Cancelled;
+                                } else {
+                                    active.status = TranslationStatus::Error(err);
+                                }
+                                if !active.translated_text.is_empty() {
+                                    sync_text = Some(active.translated_text.clone());
+                                }
+                                r.translation.task = None;
+                                r.translation.cancel = None;
+                                should_stop = true;
+                            }
+                        },
+                    }
+                    if let Some(text) = sync_text {
+                        r.sync_translation_editor(&text, cx);
+                    }
+                    cx.notify();
+                });
+                if updated.is_err() || should_stop {
+                    break;
+                }
+            }
+
+            let _ = this.update(cx, |r, cx| {
+                r.finish_screenshot_error(
+                    entry_id,
+                    tr("连接意外中断，请重试。").into(),
+                    &task_cancel,
+                    cx,
+                );
+            });
+        }));
+        cx.notify();
+    }
+
+    fn finish_screenshot_error(
+        &mut self,
+        entry_id: u64,
+        fallback_err: String,
+        task_cancel: &Arc<CancelToken>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut partial = None;
+        if let Some(active) = self.translation.active.as_mut()
+            && active.id == entry_id
+            && matches!(
+                active.status,
+                TranslationStatus::Loading | TranslationStatus::Streaming
+            )
+        {
+            active.loading_message = None;
+            if task_cancel.is_cancelled() {
+                active.status = TranslationStatus::Cancelled;
+            } else {
+                active.status = TranslationStatus::Error(fallback_err);
+            }
+            if !active.translated_text.is_empty() {
+                partial = Some(active.translated_text.clone());
+            }
+            self.translation.task = None;
+            self.translation.cancel = None;
+        } else {
+            return;
+        }
+        if let Some(text) = partial {
+            self.sync_translation_editor(&text, cx);
+        }
+        cx.notify();
+    }
+
+    fn start_vision_entry(&mut self, request: VisionRequest, cx: &mut Context<Self>) {
+        let VisionRequest {
+            kind,
+            png,
+            target_language,
+            anchor,
+            source_region,
+            popup_anchor,
+        } = request;
+        self.cancel_translation_request();
+        self.translation.scroll.set_offset(Point::default());
+        self.open_translation_surface(popup_anchor);
+        let translate = kind == EntryKind::ScreenshotTranslate;
+        self.translation.next_id += 1;
+        let mut entry = TranslationEntry {
+            id: self.translation.next_id,
+            kind,
+            ocr_engine: Some(AiOcrEngine::AiVision),
+            cleaned_text: String::new(),
+            truncated: false,
+            target_language,
+            translated_text: String::new(),
+            status: TranslationStatus::Loading,
+            loading_message: Some(
+                if translate {
+                    tr("正在使用 AI 视觉模型翻译…")
+                } else {
+                    tr("正在使用 AI 视觉模型识别…")
+                }
+                .into(),
+            ),
+            anchor,
+            source_region,
+            source_png: Some(png.clone()),
+            saved_as_note: false,
+            copied_feedback: false,
+            note_feedback: None,
+            show_source: false,
+        };
+
+        if self.prefs.ai.base_url.trim().is_empty()
+            || ai::effective_vision_model(&self.prefs.ai).is_empty()
+        {
+            entry.status = TranslationStatus::Unconfigured;
+            entry.loading_message = None;
+            self.translation.active = Some(entry);
+            cx.notify();
+            return;
+        }
+
+        let api_key = match ai::load_api_key() {
+            Ok(key) => key,
+            Err(err) => {
+                entry.status = TranslationStatus::Error(crate::tr_format!(
+                    "无法读取本机加密密钥：{err}",
+                    "Could not read the encrypted API key: {err}"
+                ));
+                entry.loading_message = None;
+                self.translation.active = Some(entry);
+                cx.notify();
+                return;
+            }
+        };
+
+        let entry_id = entry.id;
+        let ai_prefs = self.prefs.ai.clone();
+        self.translation.active = Some(entry);
+
+        let cancel = Arc::new(CancelToken::new());
+        let worker_cancel = cancel.clone();
+        let task_cancel = cancel.clone();
+        self.translation.cancel = Some(cancel);
+
+        let (tx, rx) = async_channel::unbounded();
+        std::thread::spawn(move || {
+            ai::stream_vision(
+                &ai_prefs,
+                &api_key,
+                &png,
+                translate.then_some(target_language),
+                &worker_cancel,
+                &mut |event| {
+                    let _ = tx.send_blocking(event);
+                },
+            );
+        });
+
+        self.translation.task = Some(cx.spawn(async move |this, cx| {
+            while let Ok(event) = rx.recv().await {
+                let mut should_stop = false;
+                let updated = this.update(cx, |r, cx| {
+                    let mut sync_text: Option<String> = None;
+                    let Some(active) = r.translation.active.as_mut() else {
+                        should_stop = true;
+                        return;
+                    };
+                    if active.id != entry_id {
+                        should_stop = true;
+                        return;
+                    }
+                    match event {
+                        StreamEvent::Delta(delta) => {
+                            active.loading_message = None;
+                            active.translated_text.push_str(&delta);
+                            active.status = TranslationStatus::Streaming;
+                        }
+                        StreamEvent::Done => {
+                            active.loading_message = None;
+                            active.status = TranslationStatus::Done;
+                            sync_text = Some(active.translated_text.clone());
+                            let snapshot = active.clone();
+                            r.translation.record_history(&snapshot);
+                            r.translation.task = None;
+                            r.translation.cancel = None;
+                            should_stop = true;
+                        }
+                        StreamEvent::Cancelled => {
+                            active.loading_message = None;
+                            active.status = TranslationStatus::Cancelled;
+                            if !active.translated_text.is_empty() {
+                                sync_text = Some(active.translated_text.clone());
+                            }
+                            r.translation.task = None;
+                            r.translation.cancel = None;
+                            should_stop = true;
+                        }
+                        StreamEvent::Error(err) => {
+                            active.loading_message = None;
+                            if r.translation
+                                .cancel
+                                .as_ref()
+                                .is_some_and(|c| c.is_cancelled())
+                            {
+                                active.status = TranslationStatus::Cancelled;
+                            } else {
+                                active.status = TranslationStatus::Error(err);
+                            }
+                            if !active.translated_text.is_empty() {
+                                sync_text = Some(active.translated_text.clone());
+                            }
+                            r.translation.task = None;
+                            r.translation.cancel = None;
+                            should_stop = true;
+                        }
+                    }
+                    if let Some(text) = sync_text {
+                        r.sync_translation_editor(&text, cx);
+                    }
+                    cx.notify();
+                });
+                if updated.is_err() || should_stop {
+                    break;
+                }
+            }
+            let _ = this.update(cx, |r, cx| {
+                r.finish_screenshot_error(
+                    entry_id,
+                    tr("连接意外中断，请重试。").into(),
+                    &task_cancel,
+                    cx,
+                );
+            });
+        }));
+        cx.notify();
+    }
+
+    fn start_translation_entry(
+        &mut self,
+        mut entry: TranslationEntry,
+        force_refresh: bool,
+        popup_anchor: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        self.cancel_translation_request();
+        self.translation.scroll.set_offset(Point::default());
+        self.open_translation_surface(popup_anchor);
+
+        if self.prefs.ai.base_url.trim().is_empty() || self.prefs.ai.model.trim().is_empty() {
+            entry.status = TranslationStatus::Unconfigured;
+            self.translation.active = Some(entry);
+            cx.notify();
+            return;
+        }
+
+        let cache_key =
+            TranslationCache::key(&entry.cleaned_text, &self.prefs.ai, entry.target_language);
+        if !force_refresh && let Some(cached) = self.translation.cache.get(&cache_key) {
+            entry.translated_text = cached.clone();
+            entry.status = TranslationStatus::Done;
+            self.translation.record_history(&entry);
+            self.translation.active = Some(entry);
+            self.sync_translation_editor(&cached, cx);
+            cx.notify();
+            return;
+        }
+
+        let api_key = match ai::load_api_key() {
+            Ok(key) => key,
+            Err(err) => {
+                entry.status = TranslationStatus::Error(crate::tr_format!(
+                    "无法读取本机加密密钥：{err}",
+                    "Could not read the encrypted API key: {err}"
+                ));
+                self.translation.active = Some(entry);
+                cx.notify();
+                return;
+            }
+        };
+
+        let entry_id = entry.id;
+        let cleaned_text = entry.cleaned_text.clone();
+        let target_language = entry.target_language;
+        let ai_prefs = self.prefs.ai.clone();
+        self.translation.active = Some(entry);
+
+        let cancel = Arc::new(CancelToken::new());
+        let worker_cancel = cancel.clone();
+        let task_cancel = cancel.clone();
+        self.translation.cancel = Some(cancel);
+
+        let (tx, rx) = async_channel::unbounded();
+        std::thread::spawn(move || {
+            ai::stream_translate(
+                &ai_prefs,
+                &api_key,
+                &cleaned_text,
+                target_language,
+                &worker_cancel,
+                &mut |event| {
+                    let _ = tx.send_blocking(event);
+                },
+            );
+        });
+
+        self.translation.task = Some(cx.spawn(async move |this, cx| {
+            while let Ok(event) = rx.recv().await {
+                let mut should_stop = false;
+                let updated = this.update(cx, |r, cx| {
+                    let mut sync_text: Option<String> = None;
+                    let Some(active) = r.translation.active.as_mut() else {
+                        should_stop = true;
+                        return;
+                    };
+                    if active.id != entry_id {
+                        should_stop = true;
+                        return;
+                    }
+                    match event {
+                        StreamEvent::Delta(delta) => {
+                            active.translated_text.push_str(&delta);
+                            active.status = TranslationStatus::Streaming;
+                        }
+                        StreamEvent::Done => {
+                            active.status = TranslationStatus::Done;
+                            let finished_text = active.translated_text.clone();
+                            sync_text = Some(finished_text.clone());
+                            let snapshot = active.clone();
+                            r.translation.cache.insert(cache_key.clone(), finished_text);
+                            r.translation.record_history(&snapshot);
+                            r.translation.task = None;
+                            r.translation.cancel = None;
+                            should_stop = true;
+                        }
+                        StreamEvent::Cancelled => {
+                            active.status = TranslationStatus::Cancelled;
+                            if !active.translated_text.is_empty() {
+                                sync_text = Some(active.translated_text.clone());
+                            }
+                            r.translation.task = None;
+                            r.translation.cancel = None;
+                            should_stop = true;
+                        }
+                        StreamEvent::Error(err) => {
+                            if r.translation
+                                .cancel
+                                .as_ref()
+                                .is_some_and(|c| c.is_cancelled())
+                            {
+                                active.status = TranslationStatus::Cancelled;
+                            } else {
+                                active.status = TranslationStatus::Error(err);
+                            }
+                            if !active.translated_text.is_empty() {
+                                sync_text = Some(active.translated_text.clone());
+                            }
+                            r.translation.task = None;
+                            r.translation.cancel = None;
+                            should_stop = true;
+                        }
+                    }
+                    if let Some(text) = sync_text {
+                        r.sync_translation_editor(&text, cx);
+                    }
+                    cx.notify();
+                });
+                if updated.is_err() || should_stop {
+                    break;
+                }
+            }
+            let _ = this.update(cx, |r, cx| {
+                let mut partial = None;
+                if let Some(active) = r.translation.active.as_mut()
+                    && active.id == entry_id
+                    && matches!(
+                        active.status,
+                        TranslationStatus::Loading | TranslationStatus::Streaming
+                    )
+                {
+                    if task_cancel.is_cancelled() {
+                        active.status = TranslationStatus::Cancelled;
+                    } else {
+                        active.status =
+                            TranslationStatus::Error(tr("翻译连接意外中断，请重试。").into());
+                    }
+                    if !active.translated_text.is_empty() {
+                        partial = Some(active.translated_text.clone());
+                    }
+                    r.translation.task = None;
+                    r.translation.cancel = None;
+                } else {
+                    return;
+                }
+                if let Some(text) = partial {
+                    r.sync_translation_editor(&text, cx);
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    pub(super) fn reset_translation_for_document(&mut self, cx: &mut Context<Self>) {
+        self.cancel_translation_request();
+        self.translation.toolbar_at = None;
+        self.translation.active = None;
+        self.translation.history.clear();
+        self.translation.sidebar_drag = None;
+        self.translation.scroll.set_offset(Point::default());
+        self.sync_translation_editor("", cx);
+        if matches!(self.translation.mode, DisplayMode::Popup(_)) {
+            self.translation.mode = DisplayMode::Hidden;
+        }
+    }
+
+    pub(super) fn cancel_translation_request(&mut self) {
+        if let Some(cancel) = self.translation.cancel.take() {
+            cancel.cancel();
+        }
+        self.translation.task = None;
+        if let Some(active) = self.translation.active.as_mut()
+            && matches!(
+                active.status,
+                TranslationStatus::Loading | TranslationStatus::Streaming
+            )
+        {
+            active.status = TranslationStatus::Cancelled;
+        }
+    }
+
+    pub(super) fn close_translation(&mut self, cx: &mut Context<Self>) {
+        self.cancel_translation_request();
+        self.translation.mode = DisplayMode::Hidden;
+        self.translation.sidebar_drag = None;
+        cx.notify();
+    }
+
+    pub(super) fn close_translation_popup_if_open(&mut self) -> bool {
+        if matches!(self.translation.mode, DisplayMode::Popup(_)) {
+            self.cancel_translation_request();
+            self.translation.mode = DisplayMode::Hidden;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn pin_translation_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.translation.toolbar_at = None;
+        self.translation.mode = DisplayMode::Sidebar;
+        cx.notify();
+    }
+
+    fn unpin_translation_popup(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let bounds = self.scroll.bounds();
+        let anchor = if bounds.size.width > px(40.) && bounds.size.height > px(40.) {
+            point(
+                (bounds.right() - px(436.)).max(bounds.left() + px(12.)),
+                bounds.top() + px(24.),
+            )
+        } else {
+            let size = window.viewport_size();
+            point((size.width - px(436.)).max(px(12.)), px(72.))
+        };
+        self.translation.sidebar_drag = None;
+        self.translation.mode = DisplayMode::Popup(anchor);
+        cx.notify();
+    }
+
+    pub(super) fn toggle_translation_sidebar(&mut self, cx: &mut Context<Self>) {
+        if self.count == 0 {
+            return;
+        }
+        if matches!(self.translation.mode, DisplayMode::Sidebar) {
+            self.close_translation(cx);
+        } else {
+            self.translation.toolbar_at = None;
+            self.translation.mode = DisplayMode::Sidebar;
+            cx.notify();
+        }
+    }
+
+    fn retranslate_active(
+        &mut self,
+        target: AiTargetLanguage,
+        force_refresh: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(prev) = self.translation.active.clone() else {
+            return;
+        };
+        let popup_anchor = match self.translation.mode {
+            DisplayMode::Popup(p) => p,
+            _ => self.selection_anchor_point(),
+        };
+        if !prev.cleaned_text.trim().is_empty() {
+            self.translation.next_id += 1;
+            let next = TranslationEntry {
+                id: self.translation.next_id,
+                kind: prev.kind,
+                ocr_engine: prev.ocr_engine,
+                cleaned_text: prev.cleaned_text,
+                truncated: prev.truncated,
+                target_language: target,
+                translated_text: String::new(),
+                status: TranslationStatus::Loading,
+                loading_message: None,
+                anchor: prev.anchor,
+                source_region: prev.source_region,
+                source_png: prev.source_png,
+                saved_as_note: false,
+                copied_feedback: false,
+                note_feedback: None,
+                show_source: prev.show_source,
+            };
+            self.start_translation_entry(next, force_refresh, popup_anchor, cx);
+        } else if let Some(png) = prev.source_png {
+            self.start_vision_entry(
+                VisionRequest {
+                    kind: prev.kind,
+                    png,
+                    target_language: target,
+                    anchor: prev.anchor,
+                    source_region: prev.source_region,
+                    popup_anchor,
+                },
+                cx,
+            );
+        } else if let Some(capture) = prev.source_region {
+            self.start_screenshot_task(
+                capture,
+                prev.kind == EntryKind::ScreenshotTranslate,
+                Some(target),
+                popup_anchor,
+                prev.anchor,
+                cx,
+            );
+        }
+    }
+
+    fn translate_ocr_result(&mut self, cx: &mut Context<Self>) {
+        let Some(prev) = self.translation.active.clone() else {
+            return;
+        };
+        if prev.translated_text.trim().is_empty() {
+            return;
+        }
+        let cleaned_full = clean_pdf_paragraph(&prev.translated_text);
+        if cleaned_full.trim().is_empty() {
+            return;
+        }
+        let (limited, truncated) = truncate_for_limit(&cleaned_full, MAX_TRANSLATE_CHARS);
+        let cleaned_text = limited.to_owned();
+        let target_language = resolve_target_language(self.prefs.ai.target_language, &cleaned_text);
+        let popup_anchor = match self.translation.mode {
+            DisplayMode::Popup(p) => p,
+            _ => self.selection_anchor_point(),
+        };
+        self.translation.next_id += 1;
+        let next = TranslationEntry {
+            id: self.translation.next_id,
+            kind: EntryKind::ScreenshotTranslate,
+            ocr_engine: prev.ocr_engine,
+            cleaned_text,
+            truncated,
+            target_language,
+            translated_text: String::new(),
+            status: TranslationStatus::Loading,
+            loading_message: None,
+            anchor: prev.anchor,
+            source_region: prev.source_region,
+            source_png: prev.source_png,
+            saved_as_note: false,
+            copied_feedback: false,
+            note_feedback: None,
+            show_source: false,
+        };
+        self.start_translation_entry(next, false, popup_anchor, cx);
+    }
+
+    fn copy_translation(&mut self, cx: &mut Context<Self>) {
+        if let Some(active) = self.translation.active.as_mut()
+            && !active.translated_text.is_empty()
+        {
+            let text = active.translated_text.clone();
+            active.copied_feedback = true;
+            let snapshot = active.clone();
+            self.translation.record_history(&snapshot);
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            cx.notify();
+        }
+    }
+
+    fn save_translation_as_note(&mut self, cx: &mut Context<Self>) {
+        let Some((anchor, text)) = self
+            .translation
+            .active
+            .as_ref()
+            .map(|e| (e.anchor, e.translated_text.clone()))
+        else {
+            return;
+        };
+        match self.add_note_at(anchor.page, anchor.x, anchor.y, text, cx) {
+            Ok(()) => {
+                if let Some(active) = self.translation.active.as_mut() {
+                    active.saved_as_note = true;
+                    let undo_key = self
+                        .prefs
+                        .shortcuts
+                        .display_primary(crate::shortcuts::ShortcutAction::UndoAnnotation);
+                    let page_num = anchor.page + 1;
+                    let feedback = if undo_key.is_empty() {
+                        crate::tr_format!(
+                            "已存为第 {page_num} 页附注",
+                            "Saved as note on page {page_num}"
+                        )
+                    } else {
+                        crate::tr_format!(
+                            "已存为第 {page_num} 页附注（{undo_key} 可撤销）",
+                            "Saved as note on page {page_num} ({undo_key} to undo)"
+                        )
+                    };
+                    active.note_feedback = Some((true, feedback));
+                    let snapshot = active.clone();
+                    self.translation.record_history(&snapshot);
+                }
+            }
+            Err(err) => {
+                if let Some(active) = self.translation.active.as_mut() {
+                    active.note_feedback = Some((false, err));
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn translation_sidebar_docked(&self, window: &Window) -> bool {
+        matches!(self.translation.mode, DisplayMode::Sidebar)
+            && !self.focus_mode
+            && self.count > 0
+            && window.viewport_size().width >= px(NARROW_SIDEBAR_BREAKPOINT)
+    }
+
+    pub(super) fn translation_sidebar_width(&self, window: &Window) -> f32 {
+        if !self.translation_sidebar_docked(window) {
+            return 0.;
+        }
+        let desired = self
+            .translation
+            .sidebar_drag
+            .as_ref()
+            .map(|d| d.width)
+            .or(self.prefs.ai.sidebar_width.map(f32::from))
+            .unwrap_or(SIDEBAR_DEFAULT_WIDTH);
+        bounded_sidebar_width(desired, self.document_area_width(window))
+    }
+
+    pub(super) fn resize_translation_sidebar(
+        &mut self,
+        pointer_x: Pixels,
+        window: &Window,
+        finished: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let available = self.document_area_width(window);
+        let Some(drag) = self.translation.sidebar_drag.as_mut() else {
+            return;
+        };
+        let width = bounded_sidebar_width(
+            drag.initial_width + (drag.start_x - f32::from(pointer_x)),
+            available,
+        )
+        .round();
+        if finished {
+            let changed = width != drag.initial_width.round();
+            self.translation.sidebar_drag = None;
+            if changed {
+                self.set_preference(cx, |p| p.ai.sidebar_width = Some(width as u16));
+            }
+            cx.notify();
+        } else if drag.width != width {
+            drag.width = width;
+            cx.notify();
+        }
+    }
+
+    fn translation_action_pill(
+        id: &'static str,
+        label: &'static str,
+        primary: bool,
+        enabled: bool,
+        c: Colors,
+        click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        div()
+            .id(id)
+            .h(px(25.))
+            .px_2()
+            .rounded(px(4.))
+            .border_1()
+            .border_color(if primary && enabled { c.accent } else { c.line })
+            .bg(if primary && enabled {
+                c.accent
+            } else {
+                c.panel
+            })
+            .text_size(gpui::rems(12. / 16.))
+            .text_color(if primary && enabled {
+                c.on_accent
+            } else if enabled {
+                c.ink
+            } else {
+                c.muted
+            })
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(!enabled, |d| d.opacity(0.55))
+            .when(enabled, |d| {
+                d.cursor_pointer()
+                    .hover(move |s| {
+                        if primary {
+                            s.opacity(0.92)
+                        } else {
+                            s.bg(c.canvas)
+                        }
+                    })
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |r, _, w, cx| {
+                        cx.stop_propagation();
+                        click(r, w, cx);
+                    }))
+            })
+            .child(tr(label))
+    }
+
+    pub(super) fn translation_toolbar(&self, c: Colors, cx: &Context<Self>) -> Option<Anchored> {
+        if !self.prefs.ai.selection_toolbar
+            || self.selection.menu_at.is_some()
+            || self.definition.is_some()
+            || !self.has_selection()
+        {
+            return None;
+        }
+        let anchor = self.translation.toolbar_at?;
+        let selected = self.selection.result.as_ref()?;
+        let can_copy = selected.can_copy;
+        let can_annotate = selected.can_annotate && self.can_annotate && !self.saving_annotations();
+        let has_lookup = selected.lookup_term().is_some();
+
+        let gap = if anchor.y > px(96.) {
+            px(-10.)
+        } else {
+            px(12.)
+        };
+        let above = anchor.y > px(96.);
+
+        let bar = c
+            .popup()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .p(px(4.))
+            .rounded(px(6.))
+            .shadow_md()
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(Self::translation_action_pill(
+                "mini-ai-translate",
+                "AI 翻译",
+                true,
+                true,
+                c,
+                move |r, _, cx| r.translate_selection_at(Some(anchor), cx),
+                cx,
+            ))
+            .when(can_copy, |d| {
+                d.child(Self::translation_action_pill(
+                    "mini-copy",
+                    "复制文本",
+                    false,
+                    true,
+                    c,
+                    |r, _, cx| {
+                        r.copy_selection(cx);
+                        r.hide_selection_toolbar();
+                        cx.notify();
+                    },
+                    cx,
+                ))
+            })
+            .when(can_annotate, |d| {
+                d.child(Self::translation_action_pill(
+                    "mini-highlight",
+                    "高亮",
+                    false,
+                    true,
+                    c,
+                    |r, _, cx| {
+                        r.hide_selection_toolbar();
+                        r.mark_selection(cx);
+                    },
+                    cx,
+                ))
+            })
+            .when(has_lookup, |d| {
+                d.child(Self::translation_action_pill(
+                    "mini-lookup",
+                    "查词",
+                    false,
+                    true,
+                    c,
+                    move |r, _, cx| {
+                        r.hide_selection_toolbar();
+                        if let Some(term) =
+                            r.selection.result.as_ref().and_then(|s| s.lookup_term())
+                        {
+                            r.define_word(&term, anchor, cx);
+                            cx.notify();
+                        }
+                    },
+                    cx,
+                ))
+            });
+
+        Some(
+            anchored()
+                .anchor(if above {
+                    Corner::BottomLeft
+                } else {
+                    Corner::TopLeft
+                })
+                .position(point(anchor.x, anchor.y + gap))
+                .snap_to_window_with_margin(px(6.))
+                .child(bar),
+        )
+    }
+
+    fn translation_panel_content(
+        &self,
+        is_sidebar: bool,
+        popup_body_max_h: Option<Pixels>,
+        c: Colors,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
+        let entry = self.translation.active.as_ref();
+        let active_target = entry.map(|e| e.target_language);
+        let is_busy = entry.is_some_and(|e| {
+            matches!(
+                e.status,
+                TranslationStatus::Loading | TranslationStatus::Streaming
+            )
+        });
+
+        let panel_title = match entry.map(|e| e.kind) {
+            Some(EntryKind::ScreenshotOcr) => tr("截图识别"),
+            Some(EntryKind::ScreenshotTranslate) => tr("截图翻译"),
+            _ => tr("AI 翻译"),
+        };
+        let panel_icon = match entry.map(|e| e.kind) {
+            Some(EntryKind::ScreenshotOcr | EntryKind::ScreenshotTranslate) => "\u{e722}",
+            _ => "\u{e8c1}",
+        };
+
+        let mut header_left = div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .min_w_0()
+            .child(header::symbol(panel_icon, 13., c.accent))
+            .child(
+                div()
+                    .text_size(gpui::rems(13. / 16.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .truncate()
+                    .child(panel_title),
+            );
+        if let Some(entry) = entry
+            && let Some(engine) = entry.ocr_engine
+        {
+            let switchable = !is_busy && entry.source_region.is_some();
+            let badge_label = match engine {
+                AiOcrEngine::WindowsLocal => tr("本地 OCR"),
+                AiOcrEngine::AiVision => tr("AI 视觉"),
+            };
+            let next_engine = match engine {
+                AiOcrEngine::WindowsLocal => AiOcrEngine::AiVision,
+                AiOcrEngine::AiVision => AiOcrEngine::WindowsLocal,
+            };
+            let tip = match next_engine {
+                AiOcrEngine::AiVision => tr("点击切换为 AI 视觉模型重试"),
+                AiOcrEngine::WindowsLocal => tr("点击切换为 Windows 本地 OCR 重试"),
+            };
+            header_left = header_left.child(
+                div()
+                    .id("ai-ocr-engine-badge")
+                    .flex_none()
+                    .h(px(19.))
+                    .px(px(5.))
+                    .rounded(px(4.))
+                    .border_1()
+                    .border_color(c.line)
+                    .bg(c.panel)
+                    .text_size(gpui::rems(10.5 / 16.))
+                    .text_color(c.muted)
+                    .flex()
+                    .items_center()
+                    .when(switchable, |d| {
+                        d.cursor_pointer()
+                            .hover(move |s| s.border_color(c.accent).text_color(c.ink))
+                            .tooltip(move |_, cx| cx.new(|_| tabs::HeaderTip(tip.into(), c)).into())
+                            .on_click(cx.listener(move |r, _, _, cx| {
+                                if let Some(prev) = r.translation.active.clone()
+                                    && let Some(mut capture) = prev.source_region
+                                {
+                                    capture.engine_override = Some(next_engine);
+                                    let popup_anchor = match r.translation.mode {
+                                        DisplayMode::Popup(p) => p,
+                                        _ => r.selection_anchor_point(),
+                                    };
+                                    r.start_screenshot_task(
+                                        capture,
+                                        prev.kind == EntryKind::ScreenshotTranslate,
+                                        Some(prev.target_language),
+                                        popup_anchor,
+                                        prev.anchor,
+                                        cx,
+                                    );
+                                }
+                            }))
+                    })
+                    .child(badge_label),
+            );
+        }
+
+        let mut header = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .px_3()
+            .py_2()
+            .bg(c.chrome)
+            .border_b_1()
+            .border_color(c.line)
+            .child(header_left);
+
+        let mut header_right = div().flex().items_center().gap_1().flex_none();
+        if let Some(entry) = entry.filter(|e| {
+            e.kind != EntryKind::ScreenshotOcr
+                && (!e.cleaned_text.is_empty()
+                    || e.source_png.is_some()
+                    || e.source_region.is_some())
+        }) {
+            let can_retry_same = matches!(
+                entry.status,
+                TranslationStatus::Error(_)
+                    | TranslationStatus::Cancelled
+                    | TranslationStatus::Unconfigured
+            );
+            for (id, label, lang) in [
+                ("ai-lang-zh", "中文", AiTargetLanguage::ZhCn),
+                ("ai-lang-en", "EN", AiTargetLanguage::En),
+            ] {
+                let selected = active_target == Some(lang);
+                let clickable = !selected || can_retry_same;
+                header_right = header_right.child(
+                    div()
+                        .id(id)
+                        .h(px(22.))
+                        .px(px(6.))
+                        .rounded(px(4.))
+                        .border_1()
+                        .border_color(if selected { c.accent } else { c.line })
+                        .bg(if selected {
+                            c.selection_background(0.14)
+                        } else {
+                            c.panel
+                        })
+                        .text_size(gpui::rems(11. / 16.))
+                        .text_color(if selected { c.accent } else { c.muted })
+                        .flex()
+                        .items_center()
+                        .when(clickable, |d| {
+                            d.cursor_pointer()
+                                .hover(move |s| s.border_color(c.accent))
+                                .on_click(cx.listener(move |r, _, _, cx| {
+                                    r.retranslate_active(lang, false, cx);
+                                }))
+                        })
+                        .child(if lang == AiTargetLanguage::ZhCn {
+                            tr(label)
+                        } else {
+                            label
+                        }),
+                );
+            }
+        }
+
+        if is_sidebar {
+            if entry.is_some() {
+                header_right = header_right.child(self.header_button(
+                    ("ai-unpin", "\u{e8a7}", tr("取消固定，切回浮窗")),
+                    None,
+                    false,
+                    c,
+                    |r, w, cx| r.unpin_translation_popup(w, cx),
+                    cx,
+                ));
+            }
+        } else {
+            header_right = header_right.child(self.header_button(
+                ("ai-pin", "\u{e718}", tr("固定到右侧栏")),
+                None,
+                false,
+                c,
+                |r, _, cx| r.pin_translation_sidebar(cx),
+                cx,
+            ));
+        }
+
+        header_right = header_right.child(self.header_button(
+            ("ai-close", "\u{e711}", tr("关闭翻译")),
+            None,
+            false,
+            c,
+            |r, _, cx| r.close_translation(cx),
+            cx,
+        ));
+        header = header.child(header_right);
+
+        let sidebar_fill_editor = is_sidebar
+            && entry.is_some_and(|e| {
+                matches!(e.status, TranslationStatus::Done)
+                    || (matches!(
+                        e.status,
+                        TranslationStatus::Cancelled | TranslationStatus::Error(_)
+                    ) && !e.translated_text.is_empty())
+            });
+        let mut body = div()
+            .id("translation-body")
+            .when(sidebar_fill_editor, |d| {
+                d.flex_1().min_h_0().overflow_hidden()
+            })
+            .when(!sidebar_fill_editor, |d| {
+                d.track_scroll(&self.translation.scroll)
+                    .when(is_sidebar, |d| d.flex_1())
+                    .when_some(popup_body_max_h, |d, h| d.max_h(h))
+                    .min_h_0()
+                    .overflow_y_scroll()
+            })
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_2();
+
+        if let Some(entry) = entry {
+            if entry.truncated {
+                body = body.child(
+                    div()
+                        .flex_none()
+                        .px_2()
+                        .py_1()
+                        .rounded(px(4.))
+                        .bg(c.panel)
+                        .border_1()
+                        .border_color(c.line)
+                        .text_xs()
+                        .text_color(c.muted)
+                        .child(crate::tr_format!(
+                            "所选文本较长，已截取前 {} 字进行翻译。",
+                            "Selection exceeded the limit; translated the first {} characters.",
+                            MAX_TRANSLATE_CHARS
+                        )),
+                );
+            }
+
+            if entry.kind != EntryKind::ScreenshotOcr && !entry.cleaned_text.is_empty() {
+                let show_source = entry.show_source;
+                body = body.child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .id("ai-toggle-source")
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .text_xs()
+                                .text_color(c.muted)
+                                .cursor_pointer()
+                                .hover(move |s| s.text_color(c.ink))
+                                .on_click(cx.listener(|r, _, _, cx| {
+                                    if let Some(active) = r.translation.active.as_mut() {
+                                        active.show_source = !active.show_source;
+                                        cx.notify();
+                                    }
+                                }))
+                                .child(if show_source {
+                                    tr("▾ 收起原文")
+                                } else if entry.kind == EntryKind::ScreenshotTranslate {
+                                    tr("▸ 查看识别原文")
+                                } else {
+                                    tr("▸ 查看清洗后原文")
+                                }),
+                        )
+                        .when(show_source, |d| {
+                            d.child(
+                                div()
+                                    .id("ai-source-scroll")
+                                    .when(is_sidebar, |d| d.max_h(px(180.)).overflow_y_scroll())
+                                    .p_2()
+                                    .rounded(px(4.))
+                                    .bg(c.panel)
+                                    .border_1()
+                                    .border_color(c.line)
+                                    .text_xs()
+                                    .text_color(c.muted)
+                                    .child(entry.cleaned_text.clone()),
+                            )
+                        }),
+                );
+            }
+
+            match &entry.status {
+                TranslationStatus::Unconfigured => {
+                    body = body.child(
+                        div()
+                            .p_3()
+                            .rounded(px(5.))
+                            .bg(c.panel)
+                            .border_1()
+                            .border_color(c.line)
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(c.ink)
+                                    .child(tr("尚未配置第三方 AI 接口与模型。")),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(c.muted)
+                                    .child(tr("请先在「设置 → AI 与翻译」填写 OpenAI 兼容接口地址、密钥和模型名称。")),
+                            )
+                            .child(
+                                div().flex().child(Self::translation_action_pill(
+                                    "ai-open-settings",
+                                    "前往设置",
+                                    true,
+                                    true,
+                                    c,
+                                    |r, _, cx| {
+                                        r.open_settings(
+                                            Some(crate::settings_ui::AI_SECTION),
+                                            cx,
+                                        );
+                                    },
+                                    cx,
+                                )),
+                            ),
+                    );
+                }
+                TranslationStatus::Loading => {
+                    body = body.child(
+                        div()
+                            .py_2()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div().text_sm().text_color(c.muted).child(
+                                    entry
+                                        .loading_message
+                                        .clone()
+                                        .unwrap_or_else(|| tr("正在请求 AI 生成译文…").into()),
+                                ),
+                            )
+                            .child(Self::translation_action_pill(
+                                "ai-cancel-loading",
+                                "取消",
+                                false,
+                                true,
+                                c,
+                                |r, _, cx| {
+                                    r.cancel_translation_request();
+                                    cx.notify();
+                                },
+                                cx,
+                            )),
+                    );
+                }
+                TranslationStatus::Streaming => {
+                    body = body
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(c.ink)
+                                .child(entry.translated_text.clone()),
+                        )
+                        .child(
+                            div()
+                                .pt_1()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(c.muted)
+                                        .child(tr("正在流式输出…")),
+                                )
+                                .child(Self::translation_action_pill(
+                                    "ai-cancel-stream",
+                                    "停止",
+                                    false,
+                                    true,
+                                    c,
+                                    |r, _, cx| {
+                                        r.cancel_translation_request();
+                                        if let Some(text) = r
+                                            .translation
+                                            .active
+                                            .as_ref()
+                                            .map(|e| e.translated_text.clone())
+                                            .filter(|t| !t.is_empty())
+                                        {
+                                            r.sync_translation_editor(&text, cx);
+                                        }
+                                        cx.notify();
+                                    },
+                                    cx,
+                                )),
+                        );
+                }
+                TranslationStatus::Done => {
+                    body = body.child(self.result_editor_box(
+                        &entry.translated_text,
+                        is_sidebar,
+                        popup_body_max_h,
+                        c,
+                        window,
+                        cx,
+                    ));
+                }
+                TranslationStatus::Cancelled => {
+                    if !entry.translated_text.is_empty() {
+                        body = body.child(self.result_editor_box(
+                            &entry.translated_text,
+                            is_sidebar,
+                            popup_body_max_h,
+                            c,
+                            window,
+                            cx,
+                        ));
+                    }
+                    body = body.child(div().flex_none().text_xs().text_color(c.muted).child(
+                        if entry.kind == EntryKind::ScreenshotOcr {
+                            tr("已取消本次识别。")
+                        } else {
+                            tr("已取消本次翻译。")
+                        },
+                    ));
+                }
+                TranslationStatus::Error(err) => {
+                    if !entry.translated_text.is_empty() {
+                        body = body.child(self.result_editor_box(
+                            &entry.translated_text,
+                            is_sidebar,
+                            popup_body_max_h,
+                            c,
+                            window,
+                            cx,
+                        ));
+                    }
+                    body = body.child(
+                        div()
+                            .flex_none()
+                            .p_2()
+                            .rounded(px(5.))
+                            .bg(c.panel)
+                            .border_1()
+                            .border_color(c.line)
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(div().text_xs().text_color(c.ink).child(err.clone()))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap_2()
+                                    .when(
+                                        !entry.cleaned_text.is_empty()
+                                            || entry.source_png.is_some()
+                                            || entry.source_region.is_some(),
+                                        |row| {
+                                            row.child(Self::translation_action_pill(
+                                                "ai-retry-err",
+                                                "重试",
+                                                true,
+                                                true,
+                                                c,
+                                                move |r, _, cx| {
+                                                    if let Some(lang) = r
+                                                        .translation
+                                                        .active
+                                                        .as_ref()
+                                                        .map(|e| e.target_language)
+                                                    {
+                                                        r.retranslate_active(lang, true, cx);
+                                                    }
+                                                },
+                                                cx,
+                                            ))
+                                        },
+                                    )
+                                    .child(Self::translation_action_pill(
+                                        "ai-err-settings",
+                                        "检查设置",
+                                        false,
+                                        true,
+                                        c,
+                                        |r, _, cx| {
+                                            r.open_settings(
+                                                Some(crate::settings_ui::AI_SECTION),
+                                                cx,
+                                            );
+                                        },
+                                        cx,
+                                    )),
+                            ),
+                    );
+                }
+            }
+
+            if let Some((ok, msg)) = &entry.note_feedback {
+                body = body.child(
+                    div()
+                        .flex_none()
+                        .text_xs()
+                        .text_color(if *ok { c.accent } else { c.ink })
+                        .child(msg.clone()),
+                );
+            }
+        } else {
+            body = body.child(
+                div()
+                    .py_6()
+                    .text_sm()
+                    .text_color(c.muted)
+                    .child(tr("在文档中选中段落并点击「AI 翻译」，译文会显示在此处。")),
+            );
+        }
+
+        let mut container = div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .when(is_sidebar, |d| d.h_full())
+            .min_h_0()
+            .child(header)
+            .child(body);
+
+        if is_sidebar && self.translation.history.len() > 1 {
+            let active_id = entry.map(|e| e.id);
+            let mut strip = div()
+                .flex_none()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_1()
+                .px_3()
+                .py(px(6.))
+                .border_t_1()
+                .border_color(c.line)
+                .bg(c.panel)
+                .child(
+                    div()
+                        .flex_none()
+                        .text_xs()
+                        .text_color(c.muted)
+                        .child(tr("记录:")),
+                );
+            for (idx, item) in self.translation.history.iter().enumerate() {
+                let selected = active_id == Some(item.id);
+                let mut item_clone = item.clone();
+                item_clone.copied_feedback = false;
+                let source_for_tip = if !item.cleaned_text.trim().is_empty() {
+                    &item.cleaned_text
+                } else {
+                    &item.translated_text
+                };
+                let prefix = match item.kind {
+                    EntryKind::ScreenshotOcr => "[OCR] ",
+                    EntryKind::ScreenshotTranslate => {
+                        if crate::i18n::language().is_english() {
+                            "[Img] "
+                        } else {
+                            "[图译] "
+                        }
+                    }
+                    EntryKind::SelectionTranslate => "",
+                };
+                let preview = format!("{prefix}{}", history_preview(source_for_tip));
+                strip = strip.child(
+                    div()
+                        .id(("ai-hist", idx))
+                        .flex_none()
+                        .h(px(20.))
+                        .px(px(6.))
+                        .rounded(px(4.))
+                        .border_1()
+                        .border_color(if selected { c.accent } else { c.line })
+                        .bg(if selected {
+                            c.selection_background(0.14)
+                        } else {
+                            c.paper
+                        })
+                        .text_size(gpui::rems(11. / 16.))
+                        .text_color(if selected { c.accent } else { c.muted })
+                        .flex()
+                        .items_center()
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |r, _, _, cx| {
+                            r.cancel_translation_request();
+                            let text = item_clone.translated_text.clone();
+                            r.translation.active = Some(item_clone.clone());
+                            r.sync_translation_editor(&text, cx);
+                            r.translation.scroll.set_offset(Point::default());
+                            cx.notify();
+                        }))
+                        .tooltip(move |_, cx| {
+                            cx.new(|_| tabs::HeaderTip(preview.clone(), c)).into()
+                        })
+                        .child(format!("#{}", idx + 1)),
+                );
+            }
+            container = container.child(strip);
+        }
+
+        if let Some(entry) = entry {
+            let has_text = !entry.translated_text.trim().is_empty();
+            let is_ocr = entry.kind == EntryKind::ScreenshotOcr;
+            let can_save_note = has_text && !is_busy && !entry.saved_as_note;
+            let can_retry = !is_busy
+                && (!entry.cleaned_text.is_empty()
+                    || entry.source_png.is_some()
+                    || entry.source_region.is_some());
+
+            if has_text || can_retry {
+                let footer = div()
+                    .flex_none()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_3()
+                    .py_2()
+                    .bg(c.panel)
+                    .border_t_1()
+                    .border_color(c.line)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(6.))
+                            .when(has_text, |row| {
+                                row.child(Self::translation_action_pill(
+                                    "ai-copy-result",
+                                    if entry.copied_feedback {
+                                        "已复制"
+                                    } else if is_ocr {
+                                        "复制文字"
+                                    } else {
+                                        "复制译文"
+                                    },
+                                    false,
+                                    true,
+                                    c,
+                                    |r, _, cx| r.copy_translation(cx),
+                                    cx,
+                                ))
+                            })
+                            .when(is_ocr && has_text && !is_busy, |row| {
+                                row.child(Self::translation_action_pill(
+                                    "ocr-translate-now",
+                                    "AI 翻译",
+                                    true,
+                                    true,
+                                    c,
+                                    |r, _, cx| r.translate_ocr_result(cx),
+                                    cx,
+                                ))
+                            })
+                            .when(can_retry, |row| {
+                                row.child(self.header_button(
+                                    (
+                                        "ai-retranslate",
+                                        "\u{e72c}",
+                                        if is_ocr {
+                                            tr("重新识别")
+                                        } else {
+                                            tr("重新翻译")
+                                        },
+                                    ),
+                                    None,
+                                    false,
+                                    c,
+                                    |r, _, cx| {
+                                        if let Some(lang) =
+                                            r.translation.active.as_ref().map(|e| e.target_language)
+                                        {
+                                            r.retranslate_active(lang, true, cx);
+                                        }
+                                    },
+                                    cx,
+                                ))
+                            }),
+                    )
+                    .when(has_text, |row| {
+                        row.child(Self::translation_action_pill(
+                            "ai-save-note",
+                            if entry.saved_as_note {
+                                "已存为附注"
+                            } else {
+                                "存为附注"
+                            },
+                            !entry.saved_as_note && !is_ocr,
+                            can_save_note,
+                            c,
+                            |r, _, cx| r.save_translation_as_note(cx),
+                            cx,
+                        ))
+                    });
+                container = container.child(footer);
+            }
+        }
+
+        container
+    }
+
+    fn result_editor_box(
+        &self,
+        text: &str,
+        is_sidebar: bool,
+        popup_body_max_h: Option<Pixels>,
+        c: Colors,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
+        let focused = self.translation.editor.focus_handle(cx).is_focused(window);
+        let box_div = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .pl_2()
+            .py(px(2.))
+            .bg(c.paper)
+            .border_l_2()
+            .border_color(if focused {
+                c.accent.opacity(0.65)
+            } else {
+                c.line
+            })
+            .text_sm()
+            .text_color(c.ink)
+            .child(self.translation.editor.clone());
+        if is_sidebar {
+            box_div.flex_1().min_h(px(120.))
+        } else {
+            let max_h = popup_body_max_h.map_or(240., |h| (f32::from(h) - 52.).max(92.));
+            let height = estimate_popup_editor_height(text, max_h);
+            box_div.h(px(height))
+        }
+    }
+
+    pub(super) fn translation_popup(
+        &self,
+        c: Colors,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<Anchored> {
+        let DisplayMode::Popup(anchor) = self.translation.mode else {
+            return None;
+        };
+        let active = self.translation.active.as_ref()?;
+        let is_busy = matches!(
+            active.status,
+            TranslationStatus::Loading | TranslationStatus::Streaming
+        );
+        let view = window.viewport_size();
+        let width = px(420.).min((view.width - px(16.)).max(px(220.)));
+        let max_h = px(390.).min((view.height - px(24.)).max(px(160.)));
+        let body_max_h = (max_h - px(96.)).max(px(64.));
+        let above = anchor.y > view.height * 0.55;
+        let gap = if above { px(-12.) } else { px(12.) };
+
+        let popup = c
+            .popup()
+            .w(width)
+            .max_h(max_h)
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .shadow_md()
+            .occlude()
+            .on_mouse_down_out(cx.listener(move |r, _, _, cx| {
+                if !is_busy {
+                    r.close_translation(cx);
+                }
+            }))
+            .child(self.translation_panel_content(false, Some(body_max_h), c, window, cx));
+
+        Some(
+            anchored()
+                .anchor(if above {
+                    Corner::BottomLeft
+                } else {
+                    Corner::TopLeft
+                })
+                .position(point(anchor.x, anchor.y + gap))
+                .snap_to_window_with_margin(px(6.))
+                .child(popup),
+        )
+    }
+
+    pub(super) fn translation_sidebar(
+        &self,
+        c: Colors,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        if !matches!(self.translation.mode, DisplayMode::Sidebar)
+            || self.focus_mode
+            || self.count == 0
+        {
+            return None;
+        }
+        let docked = self.translation_sidebar_docked(window);
+        let width = if docked {
+            self.translation_sidebar_width(window)
+        } else {
+            (f32::from(window.viewport_size().width) - 24.).clamp(240., 360.)
+        };
+
+        let divider = div()
+            .id("translation-sidebar-divider")
+            .w(px(5.))
+            .h_full()
+            .flex_none()
+            .group("translation-divider")
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .w(px(1.))
+                    .h_full()
+                    .bg(c.line)
+                    .when(docked && self.translation.sidebar_drag.is_some(), |d| {
+                        d.bg(c.accent)
+                    })
+                    .when(docked, |d| {
+                        d.group_hover("translation-divider", |d| d.bg(c.accent))
+                    }),
+            )
+            .when(docked, |d| {
+                d.cursor(CursorStyle::ResizeLeftRight).on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |r, e: &MouseDownEvent, w, cx| {
+                        r.translation.sidebar_drag = Some(SidebarResize {
+                            initial_width: width,
+                            start_x: f32::from(e.position.x),
+                            width,
+                        });
+                        w.prevent_default();
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                )
+            });
+
+        let panel = div()
+            .w(px(width))
+            .h_full()
+            .flex_none()
+            .flex()
+            .flex_row()
+            .bg(c.paper)
+            .when(!docked, |d| {
+                d.absolute()
+                    .right_0()
+                    .top_0()
+                    .bottom_0()
+                    .shadow_md()
+                    .occlude()
+            })
+            .child(divider)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(self.translation_panel_content(true, None, c, window, cx)),
+            );
+        Some(panel)
+    }
+}
+
+fn estimate_popup_editor_height(text: &str, max_h: f32) -> f32 {
+    let estimated_lines = text
+        .lines()
+        .map(|line| {
+            let units: usize = line
+                .chars()
+                .map(|ch| if ch.is_ascii() { 1 } else { 2 })
+                .sum();
+            units.div_ceil(46).max(1)
+        })
+        .sum::<usize>()
+        .max(3);
+    (estimated_lines as f32 * 21. + 16.).clamp(76., max_h.max(76.))
+}
+
+fn history_preview(text: &str) -> String {
+    let mut out = String::new();
+    for (count, ch) in text
+        .split_whitespace()
+        .flat_map(|w| w.chars().chain(Some(' ')))
+        .enumerate()
+    {
+        if count >= 36 {
+            out.push('…');
+            break;
+        }
+        out.push(ch);
+    }
+    out.trim().to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::estimate_popup_editor_height;
+
+    #[test]
+    fn popup_editor_height_weights_wide_cjk_characters_higher() {
+        let ascii = "a".repeat(120);
+        let cjk = "中".repeat(120);
+        assert!(
+            estimate_popup_editor_height(&cjk, 240.) > estimate_popup_editor_height(&ascii, 240.)
+        );
+    }
+}

@@ -162,6 +162,39 @@ impl Reader {
         );
     }
 
+    pub(super) fn add_note_at(
+        &mut self,
+        page: usize,
+        x: f32,
+        y: f32,
+        text: String,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        if self.saving_annotations() {
+            return Err(tr("正在保存 PDF，请稍候再添加便签。").into());
+        }
+        if !self.can_annotate {
+            return Err(tr("此 PDF 的权限限制了添加便签。").into());
+        }
+        if page >= self.count {
+            return Err(tr("页码超出范围").into());
+        }
+        if text.trim().is_empty() || text.contains('\0') {
+            return Err(tr("译文为空或包含无效字符，无法保存为附注。").into());
+        }
+        if text.encode_utf16().count() > MAX_NOTE_UNITS {
+            return Err(tr("译文超过 PDF 便签长度上限，请缩短后重试。").into());
+        }
+        let note = Note {
+            page,
+            x: x.clamp(0.02, 0.96),
+            y: y.clamp(0.02, 0.96),
+            text,
+        };
+        self.change_note(None, Some(note), cx);
+        Ok(())
+    }
+
     fn edit_note(
         &mut self,
         page: usize,
@@ -328,6 +361,21 @@ impl Reader {
         }
     }
 
+    pub(super) fn note_draft_focused(&self, w: &Window, cx: &App) -> bool {
+        matches!(
+            &self.notes.card,
+            Some(NoteCard::Draft(d)) if d.input.focus_handle(cx).is_focused(w)
+        )
+    }
+
+    pub(super) fn note_draft_composing(&self, w: &Window, cx: &App) -> bool {
+        matches!(
+            &self.notes.card,
+            Some(NoteCard::Draft(d))
+                if d.input.focus_handle(cx).is_focused(w) && d.input.read(cx).is_composing()
+        )
+    }
+
     pub(super) fn note_key(
         &mut self,
         event: &KeyDownEvent,
@@ -343,18 +391,54 @@ impl Reader {
         if typing && input.is_some_and(|i| i.read(cx).is_composing()) {
             return true;
         }
-        match (k.modifiers.control, k.key.as_str()) {
-            (true, "n") if k.modifiers.shift && !k.modifiers.alt && !event.is_held => {
-                self.toggle_note_tool(w, cx)
+        if !k.modifiers.modified()
+            && k.key == "escape"
+            && (self.notes.placing || self.notes.card.is_some())
+        {
+            self.cancel_note(w, cx);
+        } else if k.modifiers.control
+            && !k.modifiers.alt
+            && !k.modifiers.shift
+            && !k.modifiers.platform
+            && k.key == "enter"
+            && input.is_some()
+        {
+            self.accept_note(w, cx);
+        } else if k.modifiers.control
+            && k.modifiers.shift
+            && !k.modifiers.alt
+            && !k.modifiers.platform
+            && k.key == "delete"
+            && input.is_some()
+        {
+            self.delete_note(w, cx);
+        } else if !self.is_text_input_composing(w, cx)
+            && self.prefs.shortcuts.matches_in_context(
+                crate::shortcuts::ShortcutAction::ToggleNoteMode,
+                k,
+                typing || self.is_text_input_focused(w, cx),
+            )
+        {
+            if !event.is_held {
+                self.toggle_note_tool(w, cx);
             }
-            (false, "escape") if self.notes.placing || self.notes.card.is_some() => {
-                self.cancel_note(w, cx)
-            }
-            (true, "enter") if input.is_some() => self.accept_note(w, cx),
-            (true, "delete") if k.modifiers.shift && input.is_some() => self.delete_note(w, cx),
-            (true, "tab" | "w" | "s" | "o") => return false,
-            (false, "tab") => return false,
-            _ => return typing,
+        } else if self.prefs.shortcuts.matches_any_non_typing(
+            k,
+            &[
+                crate::shortcuts::ShortcutAction::NextTab,
+                crate::shortcuts::ShortcutAction::PrevTab,
+                crate::shortcuts::ShortcutAction::CloseTab,
+                crate::shortcuts::ShortcutAction::SaveAnnotatedCopy,
+                crate::shortcuts::ShortcutAction::OpenPdf,
+            ],
+        ) || (!k.modifiers.control
+            && !k.modifiers.alt
+            && !k.modifiers.platform
+            && k.key == "tab")
+        {
+            return false;
+        } else {
+            return typing;
         }
         cx.stop_propagation();
         w.prevent_default();

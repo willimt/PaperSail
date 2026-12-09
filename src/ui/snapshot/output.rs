@@ -83,7 +83,7 @@ impl Output {
 }
 
 impl Reader {
-    fn snapshot_image(
+    pub(in crate::ui) fn snapshot_image(
         &mut self,
         page: usize,
         bounds: [f32; 4],

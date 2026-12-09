@@ -77,12 +77,12 @@ impl ViewMode {
         }
     }
 
-    pub(crate) const fn shortcut(self) -> &'static str {
+    pub(crate) const fn shortcut_action(self) -> crate::shortcuts::ShortcutAction {
         match self {
-            Self::Continuous => "Ctrl+1",
-            Self::Single => "Ctrl+2",
-            Self::Facing => "Ctrl+3",
-            Self::Cover => "Ctrl+4",
+            Self::Continuous => crate::shortcuts::ShortcutAction::ViewContinuous,
+            Self::Single => crate::shortcuts::ShortcutAction::ViewSingle,
+            Self::Facing => crate::shortcuts::ShortcutAction::ViewFacing,
+            Self::Cover => crate::shortcuts::ShortcutAction::ViewCover,
         }
     }
 }
@@ -123,6 +123,80 @@ impl Default for MarkdownPreferences {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AiTargetLanguage {
+    #[default]
+    Auto,
+    ZhCn,
+    En,
+}
+
+impl AiTargetLanguage {
+    pub(crate) const ALL: [Self; 3] = [Self::Auto, Self::ZhCn, Self::En];
+
+    pub(crate) const fn source_label(self) -> &'static str {
+        match self {
+            Self::Auto => "自动互译",
+            Self::ZhCn => "简体中文",
+            Self::En => "English",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AiOcrEngine {
+    #[default]
+    WindowsLocal,
+    AiVision,
+}
+
+impl AiOcrEngine {
+    pub(crate) const ALL: [Self; 2] = [Self::WindowsLocal, Self::AiVision];
+
+    pub(crate) const fn source_label(self) -> &'static str {
+        match self {
+            Self::WindowsLocal => "Windows 本地 OCR",
+            Self::AiVision => "AI 视觉模型",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AiPreferences {
+    pub base_url: String,
+    pub model: String,
+    pub target_language: AiTargetLanguage,
+    pub system_prompt: String,
+    pub selection_toolbar: bool,
+    pub open_in_sidebar: bool,
+    pub ocr_engine: AiOcrEngine,
+    pub ocr_language: String,
+    pub vision_model: String,
+    pub sidebar_width: Option<u16>,
+    pub timeout_secs: u16,
+}
+
+impl Default for AiPreferences {
+    fn default() -> Self {
+        Self {
+            base_url: String::new(),
+            model: String::new(),
+            target_language: AiTargetLanguage::Auto,
+            system_prompt: String::new(),
+            selection_toolbar: true,
+            open_in_sidebar: false,
+            ocr_engine: AiOcrEngine::WindowsLocal,
+            ocr_language: String::new(),
+            vision_model: String::new(),
+            sidebar_width: None,
+            timeout_secs: 60,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
@@ -148,6 +222,12 @@ pub struct Preferences {
     pub show_phonetic: bool,
     pub match_lemma: bool,
     pub markdown: MarkdownPreferences,
+    pub ai: AiPreferences,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::shortcuts::ShortcutOverrides::is_empty"
+    )]
+    pub shortcuts: crate::shortcuts::ShortcutOverrides,
 }
 
 impl Default for Preferences {
@@ -175,6 +255,8 @@ impl Default for Preferences {
             show_phonetic: true,
             match_lemma: true,
             markdown: MarkdownPreferences::default(),
+            ai: AiPreferences::default(),
+            shortcuts: Default::default(),
         }
     }
 }
@@ -198,6 +280,7 @@ const AUXILIARY_FILES: &[&str] = &[
     "last-update-check",
     "ecdict-en-zh-v1.tsv",
     "session.invalid.json",
+    "ai-secret.bin",
 ];
 const CUSTOM_DICTIONARIES: [&str; 2] = ["dictionary.local", "dictionary.tsv"];
 pub(crate) const SIGNATURE_FILES: [&str; 3] = [
@@ -1210,5 +1293,41 @@ mod tests {
             b"active dictionary"
         );
         assert_eq!(choose().unwrap().as_ref(), Some(current));
+    }
+
+    #[test]
+    fn preferences_without_ai_field_deserialize_defaults_and_omit_api_key() {
+        let legacy: Preferences = serde_json::from_str(r#"{"default_zoom":125}"#).unwrap();
+        assert_eq!(legacy.ai, AiPreferences::default());
+        assert!(legacy.ai.selection_toolbar);
+        assert_eq!(legacy.ai.target_language, AiTargetLanguage::Auto);
+        assert_eq!(legacy.ai.ocr_engine, AiOcrEngine::WindowsLocal);
+        assert!(legacy.ai.ocr_language.is_empty());
+        assert!(legacy.ai.vision_model.is_empty());
+        let json = serde_json::to_value(&legacy).unwrap();
+        let ai = json["ai"].as_object().unwrap();
+        assert!(!ai.contains_key("api_key"));
+    }
+
+    #[test]
+    fn ai_ocr_preferences_preserve_legacy_json_and_round_trip() {
+        let partial: Preferences = serde_json::from_str(
+            r#"{"ai":{"base_url":"https://api.openai.com/v1","model":"gpt-4o-mini"}}"#,
+        )
+        .unwrap();
+        assert_eq!(partial.ai.ocr_engine, AiOcrEngine::WindowsLocal);
+        assert_eq!(partial.ai.ocr_language, "");
+        assert_eq!(partial.ai.vision_model, "");
+
+        assert!(!partial.ai.open_in_sidebar);
+
+        let custom: Preferences = serde_json::from_str(
+            r#"{"ai":{"open_in_sidebar":true,"ocr_engine":"ai_vision","ocr_language":"zh-Hans-CN","vision_model":"qwen2.5vl"}}"#,
+        )
+        .unwrap();
+        assert!(custom.ai.open_in_sidebar);
+        assert_eq!(custom.ai.ocr_engine, AiOcrEngine::AiVision);
+        assert_eq!(custom.ai.ocr_language, "zh-Hans-CN");
+        assert_eq!(custom.ai.vision_model, "qwen2.5vl");
     }
 }

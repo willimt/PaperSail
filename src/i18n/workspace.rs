@@ -79,6 +79,7 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "关闭参考页" => "Close reference page",
         "恢复刚关闭的标签" => "Reopen closed tab",
         "显示个人书签" => "Show bookmarks",
+        "显示批注列表" => "Show annotations",
         "添加或移除本页书签" => "Toggle bookmark on this page",
         "视图" => "View",
         "连续滚动" => "Continuous scrolling",
@@ -138,6 +139,9 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "已移除本页书签" => "Bookmark removed",
         "已收藏当前阅读位置" => "Reading position bookmarked",
         "按 Ctrl+D 收藏当前阅读位置" => "Press Ctrl+D to bookmark your reading position.",
+        "点击命令面板可收藏当前阅读位置" => {
+            "Use the command palette to bookmark your reading position."
+        }
         "目录" => "Outline",
         "书签" => "Bookmarks",
         "页面" => "Pages",
@@ -174,6 +178,9 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "放弃修改" => "Discard changes",
         "查找文档中的文字" => "Find in document",
         "写下便签内容…" => "Write a note…",
+        "目标 PDF 已在 PaperSail 中打开且包含未保存的批注修改或正在执行后台任务，磁盘文件已更新，请先保存、放弃修改或等待完成后再重新打开。" => {
+            "This PDF is already open in PaperSail with unsaved annotation edits or an active background task. The file on disk was updated; save, discard edits, or wait for the task to finish before reopening."
+        }
         _ => return None,
     })
 }

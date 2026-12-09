@@ -121,6 +121,14 @@ impl FindInput {
         s
     }
 
+    pub fn set_secret(&mut self, secret: bool, cx: &mut Context<Self>) {
+        if self.secret != secret {
+            self.secret = secret;
+            self.line = None;
+            cx.notify();
+        }
+    }
+
     fn shaped_index(&self, byte: usize) -> usize {
         if self.secret {
             self.text[..byte].chars().count() * '•'.len_utf8()
@@ -160,6 +168,25 @@ impl FindInput {
         self.select_all(cx);
         self.replace(None, value, false, None, cx);
         self.history = TextHistory::default();
+    }
+
+    pub fn set_value_at_top(&mut self, value: &str, cx: &mut Context<Self>) {
+        let normalized = if self.multiline.is_some() {
+            value.replace("\r\n", "\n").replace('\r', "\n")
+        } else {
+            value.replace(['\r', '\n', '\t'], " ")
+        };
+        self.marked = None;
+        self.text = normalized;
+        self.anchor = 0;
+        self.caret = 0;
+        self.scroll_x = px(0.);
+        self.line = None;
+        self.history = TextHistory::default();
+        if let Some(layout) = &mut self.multiline {
+            layout.reset_scroll();
+        }
+        cx.notify();
     }
 
     fn selection(&self) -> Range<usize> {

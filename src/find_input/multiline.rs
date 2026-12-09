@@ -51,6 +51,11 @@ impl Multiline {
         start.saturating_sub(1)
     }
 
+    pub(super) fn reset_scroll(&mut self) {
+        self.scroll = px(0.);
+        self.follow_caret = false;
+    }
+
     pub(super) fn pan(&mut self, delta: Pixels) -> bool {
         let next = (self.scroll - delta).clamp(px(0.), self.max_scroll);
         if next == self.scroll {

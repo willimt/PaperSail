@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 480" width="1200" height="480" role="img" aria-labelledby="sec-title">
+  <title id="sec-title">全本地离线隐私边界、DPAPI 加密与可验证增量更新</title>
+  <defs>
+    <marker id="arr-slate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#475569" />
+    </marker>
+    <style>
+      .font { font-family: 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', -apple-system, BlinkMacSystemFont, sans-serif; }
+      .title { font-size: 20px; font-weight: 700; fill: #0F172A; }
+      .subtitle { font-size: 13px; fill: #475569; }
+      .col-t { font-size: 15px; font-weight: 700; }
+      .card-t { font-size: 13px; font-weight: 700; fill: #0F172A; }
+      .card-p { font-size: 12px; fill: #334155; }
+    </style>
+  </defs>
+
+  <rect x="4" y="4" width="1192" height="472" rx="16" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.5" />
+  <text x="36" y="40" class="font title">全本地离线隐私边界、DPAPI 加密与可验证增量更新</text>
+  <text x="36" y="62" class="font subtitle">零遥测、零静默后台联网；所有核心阅读、批注与密钥均留在用户可控的本机存储边界之内</text>
+
+  <!-- Box 1: 100% Offline Core -->
+  <rect x="32" y="88" width="360" height="360" rx="12" fill="#FFFFFF" stroke="#6EE7B7" stroke-width="1.5" />
+  <rect x="32" y="88" width="360" height="42" rx="12" fill="#ECFDF5" />
+  <rect x="32" y="118" width="360" height="12" fill="#ECFDF5" />
+  <line x1="32" y1="130" x2="392" y2="130" stroke="#A7F3D0" stroke-width="1" />
+  <text x="50" y="115" class="font col-t" fill="#065F46">100% 本地离线核心（零遥测）</text>
+
+  <rect x="48" y="144" width="328" height="66" rx="8" fill="#F8FAFC" stroke="#CBD5E1" />
+  <text x="62" y="166" class="font card-t">PDF 解析、渲染、搜索与批注编辑</text>
+  <text x="62" y="186" class="font card-p">PDFium / lopdf 全本机执行，文档内容永不上传</text>
+  <text x="62" y="202" class="font card-p">支持密码解锁、页面整理、表单兼容与原文件写回</text>
+
+  <rect x="48" y="220" width="328" height="66" rx="8" fill="#F8FAFC" stroke="#CBD5E1" />
+  <text x="62" y="242" class="font card-t">离线词典查词 &amp; Windows 本地 OCR</text>
+  <text x="62" y="262" class="font card-p">内置 SumatraDict 压缩包 + 自定义 TSV 术语表</text>
+  <text x="62" y="278" class="font card-p">Windows WinRT 本地 OCR 截图识字完全离线运行</text>
+
+  <rect x="48" y="296" width="328" height="66" rx="8" fill="#F8FAFC" stroke="#CBD5E1" />
+  <text x="62" y="318" class="font card-t">本地 Markdown 与 Mermaid 排版</text>
+  <text x="62" y="338" class="font card-p">内置 mermaid.min.js.gz + 本机 Edge/Chrome CDP</text>
+  <text x="62" y="354" class="font card-p">搭配本地 typst.exe 离线生成出版级 PDF 文档</text>
+
+  <rect x="48" y="372" width="328" height="60" rx="8" fill="#ECFDF5" stroke="#A7F3D0" />
+  <text x="62" y="393" class="font card-t" fill="#065F46">本地数据目录完全可控</text>
+  <text x="62" y="411" class="font card-p">%LOCALAPPDATA%\PaperSail</text>
+  <text x="62" y="426" class="font card-p">支持 PAPERSAIL_DATA_DIR 覆盖路径</text>
+
+  <!-- Box 2: Windows DPAPI Vault -->
+  <rect x="416" y="88" width="360" height="360" rx="12" fill="#FFFFFF" stroke="#BFDBFE" stroke-width="1.5" />
+  <rect x="416" y="88" width="360" height="42" rx="12" fill="#EFF6FF" />
+  <rect x="416" y="118" width="360" height="12" fill="#EFF6FF" />
+  <line x1="416" y1="130" x2="776" y2="130" stroke="#BFDBFE" stroke-width="1" />
+  <text x="434" y="115" class="font col-t" fill="#1E3A8A">Windows DPAPI 本机加密保险箱</text>
+
+  <rect x="432" y="144" width="328" height="90" rx="8" fill="#EFF6FF" stroke="#93C5FD" />
+  <text x="446" y="168" class="font card-t" fill="#1E3A8A">未保存批注草稿加密（drafts/）</text>
+  <text x="446" y="190" class="font card-p">• 通过 Windows CryptProtectData 绑定当前用户加密</text>
+  <text x="446" y="208" class="font card-p">• 崩溃或未保存关闭后自动恢复未写回批注</text>
+  <text x="446" y="224" class="font card-p">• 启动自动清理超过 90 天旧草稿，亦可手动清理</text>
+
+  <rect x="432" y="246" width="328" height="90" rx="8" fill="#EFF6FF" stroke="#93C5FD" />
+  <text x="446" y="270" class="font card-t" fill="#1E3A8A">AI API 密钥独立加密（ai-secret.bin）</text>
+  <text x="446" y="292" class="font card-p">• 绝不明文写入 preferences.json 等配置文件</text>
+  <text x="446" y="310" class="font card-p">• 带独立熵值 papersail-ai-api-key-v1 DPAPI 封装</text>
+  <text x="446" y="326" class="font card-p">• 支持设置内随时显隐、测试连接或一键清除密钥</text>
+
+  <rect x="432" y="348" width="328" height="84" rx="8" fill="#F8FAFC" stroke="#CBD5E1" />
+  <text x="446" y="370" class="font card-t">原子落盘与便携隔离</text>
+  <text x="446" y="392" class="font card-p">• 同目录临时文件 + 原子替换写入，防半截损坏</text>
+  <text x="446" y="410" class="font card-p">• 便携模式支持 PaperSailData\&lt;SID&gt; 隔离存储</text>
+
+  <!-- Box 3: Controlled Network & Verified Delta Updates -->
+  <rect x="800" y="88" width="368" height="360" rx="12" fill="#FFFFFF" stroke="#DDD6FE" stroke-width="1.5" />
+  <rect x="800" y="88" width="368" height="42" rx="12" fill="#F5F3FF" />
+  <rect x="800" y="118" width="368" height="12" fill="#F5F3FF" />
+  <line x1="800" y1="130" x2="1168" y2="130" stroke="#DDD6FE" stroke-width="1" />
+  <text x="818" y="115" class="font col-t" fill="#5B21B6">按需联网白名单 &amp; 增量更新校验链</text>
+
+  <rect x="816" y="144" width="336" height="114" rx="8" fill="#F8FAFC" stroke="#CBD5E1" />
+  <text x="830" y="166" class="font card-t">仅以下 4 类明确操作发起网络请求</text>
+  <text x="830" y="186" class="font card-p">1. 主动或定时检查更新（可在设置关闭）</text>
+  <text x="830" y="204" class="font card-p">2. 转换界面主动点击「自动下载 Typst」</text>
+  <text x="830" y="222" class="font card-p">3. 转换含远程 http(s):// 图片的 Markdown</text>
+  <text x="830" y="240" class="font card-p">4. 主动触发 AI 翻译或 AI 视觉模型识别</text>
+
+  <rect x="816" y="270" width="336" height="162" rx="8" fill="#F5F3FF" stroke="#C4B5FD" />
+  <text x="830" y="292" class="font card-t" fill="#5B21B6">可验证增量更新与一致启动链</text>
+  <text x="830" y="314" class="font card-p">• 安装版与便携版均支持并发分块增量更新</text>
+  <text x="830" y="334" class="font card-p">• 复用本地已校验分块 + 全分块 SHA-256 校验</text>
+  <text x="830" y="354" class="font card-p">• 注入 PAPERSAIL_UPDATE_PUBKEY 时启用</text>
+  <text x="830" y="372" class="font card-p">  Windows CNG ECDSA P-256 清单验签</text>
+  <text x="830" y="392" class="font card-p">• 设置内点击「立即重启」热切换新版本</text>
+  <text x="830" y="412" class="font card-p">• 统一 AppUserModelID + 根启动器自动引导</text>
+</svg>

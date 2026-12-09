@@ -46,6 +46,7 @@ mod sidebar;
 mod snapshot;
 mod tabs;
 mod tiles;
+mod translation;
 mod unlock;
 mod welcome;
 mod window_chrome;
@@ -186,6 +187,7 @@ pub(crate) struct Reader {
     wheel_anchor: Option<(Zoom, WheelAnchor)>,
     definition: Option<Definition>,
     selection: selection::Selection,
+    translation: translation::TranslationState,
     annotations: highlights::AnnotationEditor,
     notes: notes::NoteTool,
     can_annotate: bool,
@@ -257,6 +259,7 @@ impl Reader {
         };
         let focus = cx.focus_handle();
         crate::settings_ui::updates::observe(cx);
+        crate::settings_ui::ai::observe(cx);
         cx.observe(&dictionary, |reader, _, cx| {
             if reader.definition.is_none() && reader.document_tab {
                 return;
@@ -319,6 +322,7 @@ impl Reader {
             failed: HashMap::new(),
             definition: None,
             selection: Default::default(),
+            translation: translation::TranslationState::new(cx),
             annotations: Default::default(),
             notes: Default::default(),
             can_annotate: false,
@@ -469,6 +473,7 @@ impl Reader {
                         r.annotations = Default::default();
                         r.tools = Default::default();
                         r.notes = Default::default();
+                        r.reset_translation_for_document(cx);
                         r.clear_marks();
                         if r.pages_open
                             && r.outline.tab == crate::ui::outline_panel::NavigationTab::Bookmarks
@@ -598,7 +603,10 @@ impl Reader {
     }
 
     fn reading_width(&self, window: &Window) -> f32 {
-        self.document_area_width(window) - self.reference_width(window)
+        (self.document_area_width(window)
+            - self.reference_width(window)
+            - self.translation_sidebar_width(window))
+        .max(1.)
     }
 
     fn toggle_pages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -731,11 +739,6 @@ impl Reader {
     fn chrome_height(&self) -> f32 {
         self.title_bar_height()
             + self.tab_height()
-            + if self.snapshot.is_some() {
-                snapshot::BAR_HEIGHT
-            } else {
-                0.
-            }
             + if self.focus_mode { 0. } else { 28. }
             + if self.search.visible {
                 search::BAR_HEIGHT
@@ -877,10 +880,15 @@ impl Reader {
         self.prepare_rasters(view, layout_view, fit_height, window, cx);
         self.prepare_tiles(view, layout_view, fit_height, window, cx);
         self.prepare_chapter_anchors(cx);
+        self.prepare_annotations_summary(cx);
         self.measure_page_sizes(cx);
     }
 
     fn go_to(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.go_to_at(index, None, cx);
+    }
+
+    pub(super) fn go_to_at(&mut self, index: usize, y: Option<f32>, cx: &mut Context<Self>) {
         if self.count == 0 || self.opening {
             return;
         }
@@ -888,7 +896,7 @@ impl Reader {
         if let Some(mut position) = self.current_position() {
             position.page = index.min(self.count - 1);
             position.viewport_page = None;
-            position.y = 0.;
+            position.y = y.map_or(0., |v| (v - 0.12).clamp(0., 0.95));
             if matches!(
                 self.view_mode,
                 viewport::ViewMode::Facing | viewport::ViewMode::Cover
@@ -978,6 +986,8 @@ impl Reader {
         self.interaction_generation += 1;
         self.page_interaction_task = None;
         self.definition = None;
+        self.hide_selection_toolbar();
+        self.close_translation_popup_if_open();
     }
 
     fn handle_navigation_button(
@@ -1308,6 +1318,8 @@ impl Reader {
                         if r.definition.is_some()
                             || r.selection.has_lookup_interaction()
                             || r.page_interaction_task.is_some()
+                            || r.translation.toolbar_at.is_some()
+                            || matches!(r.translation.mode, translation::DisplayMode::Popup(_))
                         {
                             r.cancel_page_interaction();
                             cx.notify();
@@ -1316,6 +1328,10 @@ impl Reader {
                     .child(extent),
             )
             .when_some(self.document_scrollbar(c, cx), |d, bar| d.child(bar))
+            .when_some(
+                self.snapshot.as_ref().filter(|_| !self.snapshot_dragging()),
+                |d, snapshot| d.child(self.snapshot_bar(snapshot, c, window, cx)),
+            )
             .into_any_element()
     }
 
@@ -1327,6 +1343,7 @@ impl Reader {
             outline_panel::NavigationTab::Outline => self.outline_list(c, cx),
             outline_panel::NavigationTab::Bookmarks => self.bookmark_list(c, cx),
             outline_panel::NavigationTab::Pages => self.preview_list(c, cx),
+            outline_panel::NavigationTab::Annotations => self.annotations_list(c, cx),
         };
         div()
             .w(px(width))
@@ -1406,9 +1423,6 @@ impl Render for Reader {
         if self.search.visible {
             root = root.child(self.search_bar(c, cx));
         }
-        if let Some(snapshot) = &self.snapshot {
-            root = root.child(self.snapshot_bar(snapshot, c, window, cx));
-        }
         let panel =
             !self.focus_mode && (self.pages_open || self.search.results_open) && self.count > 0;
         if !panel
@@ -1435,6 +1449,9 @@ impl Render for Reader {
                 .child(self.reading_area(c, window, cx))
                 .when_some(self.reference.as_ref(), |d, reference| {
                     d.child(self.reference_panel(reference, c, window, cx))
+                })
+                .when_some(self.translation_sidebar(c, window, cx), |d, panel| {
+                    d.child(panel)
                 })
                 .when(panel && overlay, |d| {
                     d.child(div().absolute().inset_0().occlude().on_mouse_down(
@@ -1463,6 +1480,12 @@ impl Render for Reader {
             root = root.child(card);
         }
         if let Some(card) = self.definition_card(c, window, cx) {
+            root = root.child(card);
+        }
+        if let Some(toolbar) = self.translation_toolbar(c, cx) {
+            root = root.child(toolbar);
+        }
+        if let Some(card) = self.translation_popup(c, window, cx) {
             root = root.child(card);
         }
         if self.recent_open {

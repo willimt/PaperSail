@@ -58,9 +58,17 @@ impl Reader {
                         "pages",
                         "\u{e8a0}",
                         if panel {
-                            tr("收起侧栏（F12）")
+                            self.prefs.shortcuts.format_tip(
+                                "收起侧栏",
+                                "Hide sidebar",
+                                crate::shortcuts::ShortcutAction::ToggleSidebar,
+                            )
                         } else {
-                            tr("展开文档导航侧栏（F12）")
+                            self.prefs.shortcuts.format_tip(
+                                "展开文档导航侧栏",
+                                "Show sidebar",
+                                crate::shortcuts::ShortcutAction::ToggleSidebar,
+                            )
                         },
                     ),
                     None,
@@ -72,7 +80,15 @@ impl Reader {
             })
             .when(!self.links.back.is_empty(), |d| {
                 d.child(self.header_button(
-                    ("link-back", "\u{e72b}", tr("返回跳转前的位置（Alt+←）")),
+                    (
+                        "link-back",
+                        "\u{e72b}",
+                        self.prefs.shortcuts.format_tip(
+                            "返回跳转前的位置",
+                            "Go back",
+                            crate::shortcuts::ShortcutAction::NavBack,
+                        ),
+                    ),
                     None,
                     false,
                     c,
@@ -85,7 +101,11 @@ impl Reader {
                     (
                         "link-forward",
                         "\u{e72a}",
-                        tr("前往下一个跳转位置（Alt+→）"),
+                        self.prefs.shortcuts.format_tip(
+                            "前往下一个跳转位置",
+                            "Go forward",
+                            crate::shortcuts::ShortcutAction::NavForward,
+                        ),
                     ),
                     None,
                     false,

@@ -195,14 +195,26 @@ pub(super) fn section(colors: Colors, reader: &Reader, cx: &Context<Reader>) -> 
             }))
         },
     );
+    let lookup_key = reader
+        .prefs
+        .shortcuts
+        .display_primary(crate::shortcuts::ShortcutAction::LookupSelection);
+    let lookup_hint = if lookup_key.is_empty() {
+        tr("也可选中单词或短语，右键查词。").to_owned()
+    } else {
+        crate::tr_format!(
+            "也可选中单词或短语，右键查词或按 {lookup_key}。",
+            "You can also select a word or phrase and right-click to look it up, or press {lookup_key}."
+        )
+    };
     let panel = div()
         .flex()
         .flex_col()
         .child(section_label("划词与词条", colors))
-        .child(toggle(
+        .child(super::toggle_with_detail(
             colors,
             "双击英文单词查词",
-            "也可选中单词或短语，右键查词或按 Ctrl+Shift+D。",
+            lookup_hint,
             reader.prefs.lookup_enabled,
             true,
             cx,
