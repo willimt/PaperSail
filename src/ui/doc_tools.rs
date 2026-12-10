@@ -413,7 +413,6 @@ impl Reader {
         self.message = self.tools.status.clone();
         cx.notify();
         self.tools.task = Some(cx.spawn(async move |this, cx| {
-            let _dir = dir;
             let outcome = async {
                 if let Some(snapshot) = snapshot {
                     snapshot.await.map_err(|_| tr("文档已关闭").to_owned())??;
@@ -426,24 +425,32 @@ impl Reader {
                     .ok_or_else(|| tr("文档已切换").to_owned())?;
                 let (tx, rx) = futures_channel::oneshot::channel();
                 std::thread::spawn(move || {
-                    struct EndPrintGuard(crate::reader::PrintSender);
+                    struct EndPrintGuard {
+                        sender: crate::reader::PrintSender,
+                        _dir: Option<tempfile::TempDir>,
+                    }
                     impl Drop for EndPrintGuard {
                         fn drop(&mut self) {
-                            self.0.end_print();
+                            // Release the worker's file/mapping handle before dropping _dir.
+                            self.sender.end_print_blocking();
                         }
                     }
-                    let guard = EndPrintGuard(sender);
+                    let guard = EndPrintGuard { sender, _dir: dir };
                     let res = crate::pdf::doc_tools::print::print_with_renderer(
                         prepared,
                         &title,
                         actual_size,
                         &|| cancel.load(std::sync::atomic::Ordering::Relaxed),
                         |page| {
-                            guard
-                                .0
-                                .render_page_blocking(doc_id, path.clone(), page, annotations)
+                            guard.sender.render_page_blocking(
+                                doc_id,
+                                path.clone(),
+                                page,
+                                annotations,
+                            )
                         },
                     );
+                    drop(guard);
                     let _ = tx.send(res);
                 });
                 rx.await.map_err(|_| tr("文档工具已停止").to_owned())?

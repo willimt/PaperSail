@@ -48,6 +48,10 @@ impl Reader {
             || self.text_box_composing(window, cx)
     }
 
+    pub(super) fn has_active_draft(&self) -> bool {
+        self.notes.has_active_draft() || self.markup.has_active_text_editor()
+    }
+
     pub(super) fn has_active_menu(&self) -> bool {
         self.reading_mode_cursor.is_some()
             || self.recent_open
@@ -93,7 +97,7 @@ impl Reader {
         if self.recent_open && self.recent_key(event, window, cx) {
             return;
         }
-        if self.palette.open && self.palette_key(event, window, cx) {
+        if self.palette.open && self.palette_key(event, window, cx, false) {
             return;
         }
         if self.unlock_key(event, window, cx) {
@@ -112,12 +116,12 @@ impl Reader {
             self.search.visible && self.search.input.focus_handle(cx).is_focused(window);
         let editing_translation = self.translation_editor_focused(window, cx);
         let editing_query = editing_search || editing_translation;
-        if !editing_query && self.palette_key(event, window, cx) {
-            return;
-        }
         if (editing_search && self.search.input.read(cx).is_composing())
             || (editing_translation && self.translation_editor_composing(window, cx))
         {
+            return;
+        }
+        if self.palette_key(event, window, cx, editing_query) {
             return;
         }
 
@@ -187,17 +191,22 @@ impl Reader {
         } else if shortcuts.matches_in_context(ShortcutAction::ResetZoom, k, editing_query) {
             self.reset_zoom(cx);
         } else if !k.modifiers.modified() && k.key == "escape" {
+            let toolbar_visible = self.translation.toolbar_at.is_some()
+                && self.prefs.ai.selection_toolbar
+                && self.has_selection()
+                && self.selection.menu_at.is_none()
+                && self.definition.is_none();
             if self.recent_open {
                 self.recent_open = false;
                 cx.notify();
-            } else if self.translation.toolbar_at.is_some() {
+            } else if toolbar_visible {
                 self.hide_selection_toolbar();
                 cx.notify();
             } else if editing_translation {
-                self.close_translation_popup_if_open();
+                self.close_translation_popup_if_open(cx);
                 window.focus(&self.focus);
                 cx.notify();
-            } else if self.close_translation_popup_if_open() {
+            } else if self.close_translation_popup_if_open(cx) {
                 cx.notify();
             } else if self.definition.is_some() {
                 self.cancel_page_interaction();
@@ -215,6 +224,8 @@ impl Reader {
                 self.close_search(window, cx);
             } else if self.zen_mode && !event.is_held {
                 self.toggle_zen(window, cx);
+            } else if !self.zen_mode && window.is_fullscreen() && !event.is_held {
+                self.toggle_focus(window, cx);
             }
         } else if editing_query {
             return;

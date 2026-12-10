@@ -79,6 +79,12 @@ pub(in crate::ui) struct MarkupTool {
     summary_scroll: UniformListScrollHandle,
 }
 
+impl MarkupTool {
+    pub(in crate::ui) fn has_active_text_editor(&self) -> bool {
+        self.text_editor.is_some()
+    }
+}
+
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct TemplateData {
     paths: Vec<Vec<Vertex>>,
@@ -96,6 +102,14 @@ impl Reader {
     }
 }
 impl MarkupTool {
+    pub(in crate::ui) fn reset_summary(&mut self) {
+        self.original_rows.clear();
+        self.scanned = 0;
+        self.loading = false;
+        self.summary_error = None;
+        *self.summary_cache.borrow_mut() = None;
+    }
+
     pub(in crate::ui) fn close_panel(&mut self) {
         self.panel = false;
         self.pad = false;

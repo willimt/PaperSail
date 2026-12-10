@@ -57,7 +57,7 @@ impl Reader {
         self.selection = Default::default();
         self.translation.toolbar_at = None;
         self.definition = None;
-        self.close_translation_popup_if_open();
+        self.close_translation_popup_if_open(cx);
         self.message.clear();
         self.snapshot = Some(Snapshot {
             region: None,

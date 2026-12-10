@@ -1444,39 +1444,45 @@ impl MermaidSession {
         }
 
         let scale = scale.clamp(1, 4);
-        if self.active.is_none() {
+        let ensure_session = |active: &mut Option<ActiveCdpSession>,
+                              cached_script: &mut Option<String>,
+                              warnings: &mut Vec<String>|
+         -> bool {
+            if active.is_some() {
+                return true;
+            }
             let browsers = resolve_browser_candidates(&self.browser_path);
             if browsers.is_empty() {
-                output.warnings.push(crate::tr_format!(
+                warnings.push(crate::tr_format!(
                     "未检测到 Edge 或 Chrome 浏览器，Mermaid 图表将保留为代码块。",
                     "Edge or Chrome browser not found; Mermaid diagrams were kept as code blocks."
                 ));
-                return output;
+                return false;
             }
-            if self.cached_script.is_none() {
+            if cached_script.is_none() {
                 match load_mermaid_script() {
-                    Ok(s) => self.cached_script = Some(s),
+                    Ok(s) => *cached_script = Some(s),
                     Err(e) => {
-                        output.warnings.push(crate::tr_format!(
+                        warnings.push(crate::tr_format!(
                             "{} Mermaid 图表将保留为代码块。",
                             "{} Mermaid diagrams were kept as code blocks.",
                             e
                         ));
-                        return output;
+                        return false;
                     }
                 }
             }
-            let script = self.cached_script.as_deref().unwrap_or("");
+            let script = cached_script.as_deref().unwrap_or("");
             let mut last_err = String::new();
             'outer: for browser in &browsers {
                 for headless_arg in ["--headless=new", "--headless"] {
                     for no_sandbox in [false, true] {
                         if cancel.load(Ordering::Relaxed) {
-                            output.warnings.push(crate::tr_format!(
+                            warnings.push(crate::tr_format!(
                                 "Mermaid 渲染已取消。",
                                 "Mermaid rendering cancelled."
                             ));
-                            return output;
+                            return false;
                         }
                         match ActiveCdpSession::start(
                             browser,
@@ -1487,7 +1493,7 @@ impl MermaidSession {
                             cancel,
                         ) {
                             Ok(session) => {
-                                self.active = Some(session);
+                                *active = Some(session);
                                 break 'outer;
                             }
                             Err(e) => {
@@ -1497,26 +1503,61 @@ impl MermaidSession {
                     }
                 }
             }
-            if self.active.is_none() {
-                output.warnings.push(crate::tr_format!(
+            if active.is_none() {
+                warnings.push(crate::tr_format!(
                     "Mermaid 离屏渲染失败（已降级为代码块）：{}",
                     "Mermaid headless rendering failed (kept as code block): {}",
                     last_err
                 ));
-                return output;
+                return false;
             }
+            true
+        };
+
+        let mut reused = self.active.is_some();
+        if !ensure_session(
+            &mut self.active,
+            &mut self.cached_script,
+            &mut output.warnings,
+        ) {
+            return output;
         }
 
-        if let Some(session) = self.active.as_mut()
-            && let Err(e) =
-                session.render_blocks(blocks, out_dir, theme, scale, cancel, &mut output)
-        {
-            self.active = None;
-            output.warnings.push(crate::tr_format!(
-                "Mermaid 离屏渲染失败（已降级为代码块）：{}",
-                "Mermaid headless rendering failed (kept as code block): {}",
-                e
-            ));
+        loop {
+            let pending: Vec<MermaidBlock> = blocks
+                .iter()
+                .filter(|b| !output.rendered.contains_key(&b.id))
+                .cloned()
+                .collect();
+            if pending.is_empty() {
+                break;
+            }
+            let Some(session) = self.active.as_mut() else {
+                break;
+            };
+            match session.render_blocks(&pending, out_dir, theme, scale, cancel, &mut output) {
+                Ok(()) => break,
+                Err(e) => {
+                    self.active = None;
+                    if reused && !cancel.load(Ordering::Relaxed) {
+                        reused = false;
+                        if ensure_session(
+                            &mut self.active,
+                            &mut self.cached_script,
+                            &mut output.warnings,
+                        ) {
+                            continue;
+                        }
+                    } else {
+                        output.warnings.push(crate::tr_format!(
+                            "Mermaid 离屏渲染失败（已降级为代码块）：{}",
+                            "Mermaid headless rendering failed (kept as code block): {}",
+                            e
+                        ));
+                    }
+                    break;
+                }
+            }
         }
         output
     }
@@ -1898,9 +1939,16 @@ pub fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
     }
     let mut out = Vec::with_capacity(clean.len() * 3 / 4);
     let (chunks, _) = clean.as_chunks::<4>();
-    for chunk in chunks {
+    let last_idx = chunks.len().saturating_sub(1);
+    for (i, chunk) in chunks.iter().enumerate() {
         let a = val(chunk[0]).ok_or_else(|| "无效的 Base64 字符。".to_string())?;
         let b = val(chunk[1]).ok_or_else(|| "无效的 Base64 字符。".to_string())?;
+        if chunk[2] == b'=' && chunk[3] != b'=' {
+            return Err("无效的 Base64 填充。".into());
+        }
+        if (chunk[2] == b'=' || chunk[3] == b'=') && i != last_idx {
+            return Err("无效的 Base64 填充位置。".into());
+        }
         out.push((a << 2) | (b >> 4));
         if chunk[2] != b'=' {
             let c = val(chunk[2]).ok_or_else(|| "无效的 Base64 字符。".to_string())?;
@@ -1933,6 +1981,8 @@ mod tests {
         assert_eq!(decode_base64("SGVsbG8=").unwrap(), b"Hello");
         assert_eq!(decode_base64("YWJj").unwrap(), b"abc");
         assert!(decode_base64("bad").is_err());
+        assert!(decode_base64("AA=A").is_err());
+        assert!(decode_base64("AA==BBBB").is_err());
     }
 
     #[test]

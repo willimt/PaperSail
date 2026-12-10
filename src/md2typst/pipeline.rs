@@ -204,11 +204,8 @@ pub fn run_conversion_pipeline_with_mermaid(
     );
 
     static NONCE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    let nonce = format!(
-        "N{:X}_{}",
-        std::process::id(),
-        NONCE_SEQ.fetch_add(1, Ordering::Relaxed)
-    );
+    let seq = NONCE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let nonce = format!("N{:X}_{seq}", std::process::id());
     let compiled = compile_markdown_to_typst_with_nonce(
         &markdown_text,
         &CompileMdOptions {
@@ -236,7 +233,7 @@ pub fn run_conversion_pipeline_with_mermaid(
         for asset in &compiled.local_assets {
             if asset.src_abs_path.is_file() {
                 let dst = assets_abs_dir.join(&asset.target_file_name);
-                if asset.src_abs_path == dst {
+                if same_file::is_same_file(&asset.src_abs_path, &dst).unwrap_or(false) {
                     copied_local_paths.insert(asset.src_abs_path.clone());
                 } else {
                     match fs::copy(&asset.src_abs_path, &dst) {
@@ -511,7 +508,7 @@ pub fn run_conversion_pipeline_with_mermaid(
         ),
         EventLevel::Info,
     );
-    let staged_pdf = final_out_dir.join(format!(".{stem}.{}.staged.pdf", std::process::id()));
+    let staged_pdf = final_out_dir.join(format!(".{stem}.{}.staged.pdf", nonce));
     let _ = fs::remove_file(&staged_pdf);
 
     let compile_res = compile_typst(
@@ -554,7 +551,7 @@ pub fn run_conversion_pipeline_with_mermaid(
         };
     }
 
-    if let Err(e) = commit_pdf_file(&staged_pdf, &final_pdf_path) {
+    if let Err(e) = commit_pdf_file(&staged_pdf, &final_pdf_path, &nonce) {
         let _ = fs::remove_file(&staged_pdf);
         return ctx.fail(crate::tr_format!(
             "保存输出 PDF 失败: {}",
@@ -605,7 +602,7 @@ fn decode_data_image_uri(uri: &str) -> Result<(Vec<u8>, &'static str), String> {
     Ok((bytes, ext))
 }
 
-fn commit_pdf_file(staged: &Path, dest: &Path) -> Result<(), String> {
+fn commit_pdf_file(staged: &Path, dest: &Path, nonce: &str) -> Result<(), String> {
     if !dest.exists() {
         return fs::rename(staged, dest).map_err(|e| e.to_string());
     }
@@ -616,7 +613,7 @@ fn commit_pdf_file(staged: &Path, dest: &Path) -> Result<(), String> {
         use windows::core::PCWSTR;
 
         let wide = |p: &Path| -> Vec<u16> { p.as_os_str().encode_wide().chain(Some(0)).collect() };
-        let backup = dest.with_extension(format!("papersail-prev-{}.pdf", std::process::id()));
+        let backup = dest.with_extension(format!("papersail-prev-{nonce}.pdf"));
         let _ = fs::remove_file(&backup);
         let (dst_w, src_w, bak_w) = (wide(dest), wide(staged), wide(&backup));
         let res = unsafe {

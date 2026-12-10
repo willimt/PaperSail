@@ -431,17 +431,21 @@ fn stream_chat_request(
             true
         },
     ) {
-        Ok(PostResponse::Streamed(raw_sample)) => {
+        Ok(PostResponse::Streamed {
+            raw_sample,
+            saw_sse,
+        }) => {
             if cancel.is_cancelled() {
                 emit(StreamEvent::Cancelled);
             } else if received_any {
                 emit(StreamEvent::Done);
-            } else if let Ok(text) = parse_non_stream_response(&raw_sample)
+            } else if !saw_sse
+                && let Ok(text) = parse_non_stream_response(&raw_sample)
                 && !text.is_empty()
             {
                 emit(StreamEvent::Delta(text));
                 emit(StreamEvent::Done);
-            } else if let Some(msg) = extract_api_error_message(&raw_sample) {
+            } else if !saw_sse && let Some(msg) = extract_api_error_message(&raw_sample) {
                 emit(StreamEvent::Error(format_err(msg)));
             } else {
                 emit(StreamEvent::Error(tr("AI 未返回任何译文内容。").into()));
@@ -500,7 +504,7 @@ pub(crate) fn test_connection(
             Ok(()) => TestResult::Connected(started.elapsed().as_millis()),
             Err(err) => TestResult::Failed(err),
         },
-        Ok(PostResponse::Streamed(_)) => TestResult::Connected(started.elapsed().as_millis()),
+        Ok(PostResponse::Streamed { .. }) => TestResult::Connected(started.elapsed().as_millis()),
         Err(HttpError::Cancelled) => TestResult::Cancelled,
         Err(HttpError::Failed(err)) => TestResult::Failed(err),
     }

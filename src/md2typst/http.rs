@@ -54,12 +54,27 @@ fn is_blocked_ipv4(v4: Ipv4Addr) -> bool {
 }
 
 fn is_blocked_ipv6(v6: Ipv6Addr) -> bool {
-    if let Some(v4) = v6.to_ipv4_mapped() {
+    if let Some(v4) = v6.to_ipv4_mapped().or_else(|| v6.to_ipv4()) {
         return is_blocked_ipv4(v4);
     }
     let seg = v6.segments();
-    // Reject NAT64 mapped private IPv4 (`64:ff9b::/96`), ULA (`fc00::/7`), link-local (`fe80::/10`)
+    // Reject SIIT IPv4-translated (`::ffff:0:0:0/96`), NAT64 (`64:ff9b::/96` & `64:ff9b:1::/48`),
+    // ULA (`fc00::/7`), deprecated site-local (`fec0::/10`), and link-local (`fe80::/10`).
+    if seg[0] == 0 && seg[1] == 0 && seg[2] == 0 && seg[3] == 0 && seg[4] == 0xffff && seg[5] == 0 {
+        let v4 = Ipv4Addr::new(
+            (seg[6] >> 8) as u8,
+            (seg[6] & 0xff) as u8,
+            (seg[7] >> 8) as u8,
+            (seg[7] & 0xff) as u8,
+        );
+        if is_blocked_ipv4(v4) {
+            return true;
+        }
+    }
     if seg[0] == 0x0064 && seg[1] == 0xff9b {
+        if seg[2] == 0x0001 {
+            return true;
+        }
         let v4 = Ipv4Addr::new(
             (seg[6] >> 8) as u8,
             (seg[6] & 0xff) as u8,
@@ -75,6 +90,7 @@ fn is_blocked_ipv6(v6: Ipv6Addr) -> bool {
         || v6.is_multicast()
         || (seg[0] & 0xfe00) == 0xfc00
         || (seg[0] & 0xffc0) == 0xfe80
+        || (seg[0] & 0xffc0) == 0xfec0
         || (seg[0] == 0x2001 && seg[1] == 0x0db8)
 }
 
@@ -98,7 +114,7 @@ pub fn validate_public_url(parsed: &url::Url) -> Result<(), String> {
             "Download URL is missing a host."
         ));
     }
-    let lower = host.to_ascii_lowercase();
+    let lower = host.trim_end_matches('.').to_ascii_lowercase();
     if lower == "localhost"
         || lower.ends_with(".localhost")
         || lower.ends_with(".local")
@@ -535,7 +551,9 @@ mod tests {
         for bad in [
             "ftp://example.com/a.png",
             "http://localhost/a.png",
-            "http://sub.localhost/a.png",
+            "http://localhost./a.png",
+            "http://sub.localhost./a.png",
+            "http://printer.local./a.png",
             "http://127.0.0.1/a.png",
             "http://10.0.0.1/a.png",
             "http://172.16.5.4/a.png",
@@ -544,7 +562,11 @@ mod tests {
             "http://100.64.0.1/a.png",
             "http://0.0.0.0/a.png",
             "http://[::1]/a.png",
+            "http://[::127.0.0.1]/a.png",
             "http://[::ffff:127.0.0.1]/a.png",
+            "http://[::ffff:0:127.0.0.1]/a.png",
+            "http://[64:ff9b:1::1]/a.png",
+            "http://[fec0::1]/a.png",
             "http://[fe80::1]/a.png",
             "http://[fc00::1]/a.png",
         ] {

@@ -289,12 +289,11 @@ impl SettingsWindow {
         {
             return;
         }
-        if super::ai::is_input_focused(window, cx) {
-            if !m.control && !m.shift && key.key == "escape" {
-                window.focus(&self.focus);
-                window.prevent_default();
-                cx.stop_propagation();
-            }
+        if super::ai::is_input_focused(window, cx) && !m.control && !m.shift && key.key == "escape"
+        {
+            window.focus(&self.focus);
+            window.prevent_default();
+            cx.stop_propagation();
             return;
         }
         match (m.control, m.shift, key.key.as_str()) {

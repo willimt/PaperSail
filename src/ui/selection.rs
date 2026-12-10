@@ -96,6 +96,7 @@ impl Reader {
         let selected = self.selection.result.take().unwrap();
         let color = self.mark_color_for(style);
         self.selection = Selection::default();
+        self.hide_selection_toolbar();
         self.definition = None;
         self.add_highlight(selected.pages, style, color, cx);
     }

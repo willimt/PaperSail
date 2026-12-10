@@ -360,6 +360,7 @@ impl Reader {
         e: &KeyDownEvent,
         w: &mut Window,
         cx: &mut Context<Self>,
+        editing_query: bool,
     ) -> bool {
         let k = &e.keystroke;
         if self.palette.open {
@@ -397,27 +398,22 @@ impl Reader {
             self.palette
                 .scroll
                 .scroll_to_item(self.palette.selected, ScrollStrategy::Center);
-        } else if self
-            .prefs
-            .shortcuts
-            .matches(ShortcutAction::ToggleCommandPalette, k)
-        {
+        } else if self.prefs.shortcuts.matches_in_context(
+            ShortcutAction::ToggleCommandPalette,
+            k,
+            editing_query,
+        ) {
             if !e.is_held {
                 self.open_palette(w, cx);
             }
         } else if !self.note_draft_dirty() {
             let shortcuts = &self.prefs.shortcuts;
-            if shortcuts.matches(ShortcutAction::ToggleFullscreen, k) {
+            if shortcuts.matches_in_context(ShortcutAction::ToggleFullscreen, k, editing_query) {
                 if !e.is_held {
                     self.toggle_focus(w, cx);
                 }
-            } else if !k.modifiers.modified()
-                && k.key == "escape"
-                && !e.is_held
-                && !self.zen_mode
-                && w.is_fullscreen()
-            {
-                self.toggle_focus(w, cx);
+            } else if editing_query {
+                return false;
             } else if shortcuts.matches(ShortcutAction::ToggleZen, k) && self.count > 0 {
                 if !e.is_held {
                     self.toggle_zen(w, cx);
@@ -433,16 +429,16 @@ impl Reader {
             } else if shortcuts.matches(ShortcutAction::GoToPage, k) {
                 if self.count > 0 && !self.focus_mode {
                     self.edit_page_number(w, cx);
-                } else {
+                } else if !e.is_held {
                     self.open_palette(w, cx);
                 }
             } else if shortcuts.matches(ShortcutAction::LookupSelection, k)
                 && self.can_request_lookup()
             {
                 self.define_selection(cx);
-            } else if shortcuts.matches(ShortcutAction::PrintDocument, k) {
+            } else if shortcuts.matches(ShortcutAction::PrintDocument, k) && !e.is_held {
                 self.print_document(w, cx);
-            } else if shortcuts.matches(ShortcutAction::ToggleBookmark, k) {
+            } else if shortcuts.matches(ShortcutAction::ToggleBookmark, k) && !e.is_held {
                 self.toggle_bookmark(cx);
             } else {
                 return false;

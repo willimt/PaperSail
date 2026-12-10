@@ -893,7 +893,10 @@ impl Render for Workspace {
             .relative()
             .capture_key_down(cx.listener(|ws, e: &KeyDownEvent, window, cx| {
                 let reader = ws.current().read(cx);
-                if reader.is_text_input_composing(window, cx) {
+                if reader.is_text_input_composing(window, cx)
+                    || reader.snapshot.is_some()
+                    || reader.has_active_draft()
+                {
                     return;
                 }
                 let guarded = ws.tab_menu.is_some()

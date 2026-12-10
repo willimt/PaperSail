@@ -38,6 +38,11 @@ impl Reader {
             return false;
         };
         let key = &event.keystroke;
+        if key.modifiers.modified() {
+            self.reading_mode_cursor = None;
+            cx.notify();
+            return false;
+        }
         let count = ViewMode::ALL.len() + 1;
         match key.key.as_str() {
             "escape" => self.reading_mode_cursor = None,

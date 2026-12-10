@@ -12,8 +12,9 @@
 | 对照阅读与查找 | [参考页](../src/ui/reference.rs)维护独立缩放与滚动。[查找界面](../src/ui/search.rs)组织命中结果，[PDF 搜索](../src/pdf/search.rs)处理文本匹配。 |
 | 文字标记、文本框与草稿清理 | [文字标记](../src/ui/highlights.rs)、[DPAPI 草稿与清理](../src/ui/highlights/draft.rs)与[文本框编辑](../src/ui/markup/text_box.rs)处理页内交互；[截图工具](../src/ui/snapshot.rs)与[区域渲染](../src/pdf/snapshot.rs)导出图像。 |
 | 页序、表单与非阻塞打印 | [文档工具面板](../src/ui/doc_tools/panel.rs)提供页面整理与打印入口；[PDF 文档工具](../src/pdf/doc_tools.rs)及其[打印子模块](../src/pdf/doc_tools/print.rs)在独立系统线程打开打印对话框后提交作业。 |
-| 设置窗口与语言包 | [设置窗口](../src/settings_ui.rs)按分类拆分为 `appearance`/`reading`/`annotations`/`lookup`/`privacy`/`updates`/`shortcuts` 等[子模块](../src/settings_ui/)，配合[偏好存储](../src/preferences.rs)与[多语言字典](../src/i18n.rs)。 |
+| 设置窗口与语言包 | [设置窗口](../src/settings_ui.rs)按分类拆分为 `appearance`/`reading`/`annotations`/`lookup`/`ai`/`privacy`/`shortcuts`/`updates` 等[子模块](../src/settings_ui/)，配合[偏好存储](../src/preferences.rs)、[快捷键模型](../src/shortcuts.rs)与[多语言字典](../src/i18n.rs)。 |
 | 离线词典 | [词典加载与查词](../src/dictionary.rs)从外置 `dictionaries/sumatra-text-v1.pack.gz`（或 `PAPERSAIL_DICTIONARY_PACK`）加载数据，由[词典索引](../src/dictionary/sumatra.rs)以紧凑有序索引执行二分查找。[词库说明](../assets/dictionary/)附有来源与许可文件。 |
+| AI 翻译、OCR 与 DPAPI | [AI 客户端](../src/ai.rs)（[WinHTTP 流式客户端](../src/ai/http.rs)、[文本清洗](../src/ai/text.rs)）对接 OpenAI 兼容服务商；[OCR 模块](../src/ocr.rs)集成 Windows WinRT 本地识字与多模态视觉识别；[DPAPI 封装](../src/dpapi.rs)保护 API 密钥与离线批注草稿；交互层见[译文与识别面板](../src/ui/translation.rs)及[AI 设置页](../src/settings_ui/ai.rs)。 |
 | Markdown → Typst/PDF | [Markdown 转换引擎](../src/md2typst/mod.rs) 通过 [AST 解析器](../src/md2typst/parser.rs)（支持章节锚点标签、`file:///`、`data:image/` 与段落大图提升）、[无损 Frontmatter](../src/md2typst/frontmatter.rs)、[远程图与 WinHTTP 下载器](../src/md2typst/remote_images.rs) / [共用 HTTP 封装](../src/md2typst/http.rs)、三套双语预置与自定义模板（[模板管理](../src/md2typst/templates.rs)）、带超时的 Edge CDP Mermaid 会话（随包提供 `tools/mermaid.min.js.gz`，见 [Mermaid 模块](../src/md2typst/mermaid.rs)）及外部/按需 SHA-256 下载的 `typst.exe`（[Typst 封装](../src/md2typst/typst.rs)）通过 [转换流水线](../src/md2typst/pipeline.rs) 生成 PDF；由 [Markdown 转换窗口](../src/ui/md2typst/mod.rs) 交互并支持在主窗口标签原地刷新（环境变量：`PAPERSAIL_TYPST_BIN`、`PAPERSAIL_MERMAID_BROWSER`、`PAPERSAIL_MERMAID_JS`）。[Mermaid 许可说明](../assets/mermaid/MERMAID-NOTICE.txt) |
 | 增量更新与签名校验 | [更新客户端](../src/update.rs)与[签名模块](../src/update/signature.rs)实现并发分块下载、`.verified` 快速校验、旧版本清理以及基于 Windows CNG 的可选 ECDSA P-256 清单验签。 |
 
@@ -46,9 +47,9 @@ cargo test --locked real_sumatra_english_and_chinese_dictionaries -- --ignored
 
 | 产物 | 构建入口与说明 |
 | --- | --- |
-| 便携版 | [打包脚本](../scripts/build-portable.ps1)运行 Release 构建，将 `PaperSail.exe`、`pdfium.dll`、`dictionaries\sumatra-text-v1.pack.gz`、`tools\mermaid.min.js.gz` 与 `licenses\` 整理到 `PaperSail/` 并输出 `PaperSail-windows-x64.zip`（支持 `-Offline`）。 |
+| 便携版 | [打包脚本](../scripts/build-portable.ps1)运行 Release 构建，将 `PaperSail.exe`、`pdfium.dll`、`vcruntime140.dll`、`dictionaries\sumatra-text-v1.pack.gz`、`tools\mermaid.min.js.gz` 与 `licenses\` 整理到 `PaperSail/` 并输出 `PaperSail-windows-x64.zip`（支持 `-Offline`）。 |
 | 安装版 | 先生成便携版，再运行[安装包脚本](../scripts/build-installer.ps1)，使用 Inno Setup 6.5+ 与 [Windows 安装配置](../packaging/windows/)生成 `PaperSail-windows-x64-setup.exe`。 |
-| 增量更新源 | [更新清单脚本](../scripts/build-update-feed.ps1)（由 [UpdateFeedSigner.cs](../scripts/UpdateFeedSigner.cs) 负责清单签名）生成 `papersail.json`（含 `dictionaries/sumatra-text-v1.pack.gz`）及兼容旧版清单与分块。支持 `-PruneUnusedBlocks` 清理孤立块，以及 `-SigningKeyBase64` 生成 `.sig` 清单签名（客户端可在编译期通过 `PAPERSAIL_UPDATE_PUBKEY` 注入对应 P-256 公钥）。推送 `v*.*.*` 标签时由[自动发布工作流](../.github/workflows/release.yml)构建并发布 Release 与 `updates` 分支，手动发布 Release 时也可触发[更新源工作流](../.github/workflows/update-feed.yml)。 |
-| MSIX | [MSIX 脚本](../scripts/package-msix.ps1)使用 Windows SDK `MakeAppx` 将便携目录与 `dictionaries\` 打包为 MSIX 与 `.appinstaller`。 |
+| 增量更新源 | [更新清单脚本](../scripts/build-update-feed.ps1)（由 [UpdateFeedSigner.cs](../scripts/UpdateFeedSigner.cs) 负责清单签名）生成 `papersail.json`（含 `dictionaries/sumatra-text-v1.pack.gz`、`tools/mermaid.min.js.gz` 等）及兼容旧版清单与分块。支持 `-PruneUnusedBlocks` 清理孤立块，以及 `-SigningKeyBase64` 生成 `.sig` 清单签名（客户端可在编译期通过 `PAPERSAIL_UPDATE_PUBKEY` 注入对应 P-256 公钥）。推送 `v*.*.*` 标签时由[自动发布工作流](../.github/workflows/release.yml)构建并发布 Release 与 `updates` 分支，手动发布 Release 时也可触发[更新源工作流](../.github/workflows/update-feed.yml)。 |
+| MSIX | [MSIX 脚本](../scripts/package-msix.ps1)使用 Windows SDK `MakeAppx` 将便携目录、`dictionaries\` 与 `tools\mermaid.min.js.gz` 打包为 MSIX 与 `.appinstaller`。 |
 
 下载的 PDFium 位于 `vendor/pdfium/`，准备与验证过程可使用 `.build/`；Cargo 输出至 `target/`，更新源与 MSIX 默认输出至 `dist/update-site/` 与 `dist/msix/`，均已列入 [`.gitignore`](../.gitignore)。

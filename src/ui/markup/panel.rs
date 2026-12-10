@@ -112,6 +112,9 @@ impl Reader {
                     c,
                     |r, w, cx| {
                         if !r.commit_text_box(cx) {
+                            if let Some(focus) = r.text_box_focus(cx) {
+                                w.focus(&focus);
+                            }
                             return;
                         }
                         r.stop_drawing();

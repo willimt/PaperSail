@@ -1,4 +1,6 @@
 use crate::i18n::tr;
+#[cfg(windows)]
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const MAX_ERROR_BYTES: usize = 8 * 1024;
@@ -9,6 +11,8 @@ const MAX_RAW_SAMPLE_BYTES: usize = 4 * 1024;
 #[derive(Default)]
 pub(crate) struct CancelToken {
     cancelled: AtomicBool,
+    #[cfg(windows)]
+    active_handle: Mutex<Option<usize>>,
 }
 
 impl CancelToken {
@@ -20,8 +24,43 @@ impl CancelToken {
         self.cancelled.load(Ordering::Acquire)
     }
 
+    #[cfg(windows)]
+    pub(crate) fn register_handle(&self, handle: *mut std::ffi::c_void) -> bool {
+        let mut slot = self.active_handle.lock().unwrap_or_else(|e| e.into_inner());
+        if self.is_cancelled() {
+            return false;
+        }
+        *slot = Some(handle as usize);
+        true
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn take_handle(&self) -> Option<*mut std::ffi::c_void> {
+        self.active_handle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+            .map(|raw| raw as *mut std::ffi::c_void)
+    }
+
     pub(crate) fn cancel(&self) {
-        self.cancelled.store(true, Ordering::Release);
+        #[cfg(windows)]
+        {
+            let handle = {
+                let mut slot = self.active_handle.lock().unwrap_or_else(|e| e.into_inner());
+                self.cancelled.store(true, Ordering::Release);
+                slot.take()
+            };
+            if let Some(raw) = handle {
+                unsafe {
+                    let _ = windows::Win32::Networking::WinHttp::WinHttpCloseHandle(raw as *mut _);
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            self.cancelled.store(true, Ordering::Release);
+        }
     }
 }
 
@@ -32,19 +71,25 @@ pub(crate) enum HttpError {
 }
 
 pub(crate) fn validate_api_key_header(api_key: &str) -> Result<&str, String> {
-    if api_key.chars().any(|ch| matches!(ch, '\r' | '\n' | '\0')) {
-        return Err(tr("API 密钥包含无效的换行或控制字符。").into());
+    let trimmed = api_key.trim_matches([' ', '\t']);
+    if trimmed.chars().any(|ch| !ch.is_ascii_graphic()) {
+        return Err(tr("API 密钥包含无效的空白、非 ASCII 或控制字符。").into());
     }
-    Ok(api_key.trim())
+    Ok(trimmed)
 }
 
 #[derive(Default)]
 pub(crate) struct SseParser {
     pending: Vec<u8>,
     done: bool,
+    saw_sse: bool,
 }
 
 impl SseParser {
+    pub(crate) fn saw_sse(&self) -> bool {
+        self.saw_sse
+    }
+
     pub(crate) fn push_bytes(
         &mut self,
         bytes: &[u8],
@@ -95,17 +140,22 @@ impl SseParser {
     }
 
     fn process_line(
-        &self,
+        &mut self,
         line: &str,
         on_delta: &mut dyn FnMut(&str) -> bool,
     ) -> Result<bool, String> {
         let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with(':') {
+        if trimmed.is_empty() {
+            return Ok(false);
+        }
+        if trimmed.starts_with(':') || trimmed.starts_with("event:") {
+            self.saw_sse = true;
             return Ok(false);
         }
         let Some(data) = trimmed.strip_prefix("data:") else {
             return Ok(false);
         };
+        self.saw_sse = true;
         let payload = data.trim_start();
         if payload == "[DONE]" {
             return Ok(true);
@@ -240,7 +290,7 @@ fn format_http_status_error(status: u32, detail: Option<&str>) -> String {
 }
 
 pub(crate) enum PostResponse {
-    Streamed(Vec<u8>),
+    Streamed { raw_sample: Vec<u8>, saw_sse: bool },
     Json(Vec<u8>),
 }
 
@@ -291,17 +341,22 @@ pub(crate) fn post_json(
         on_delta,
     ) {
         Ok(res) => Ok(res),
-        Err((_, retryable)) if retryable && !cancel.is_cancelled() => post_winhttp_once(
-            url,
-            clean_key,
-            body,
-            expect_stream,
-            timeout_secs,
-            WINHTTP_ACCESS_TYPE_NO_PROXY,
-            cancel,
-            on_delta,
-        )
-        .map_err(|(err, _)| err),
+        Err((first_err, retryable)) if retryable && !cancel.is_cancelled() => {
+            match post_winhttp_once(
+                url,
+                clean_key,
+                body,
+                expect_stream,
+                timeout_secs,
+                WINHTTP_ACCESS_TYPE_NO_PROXY,
+                cancel,
+                on_delta,
+            ) {
+                Ok(res) => Ok(res),
+                Err((HttpError::Cancelled, _)) => Err(HttpError::Cancelled),
+                Err(_) => Err(first_err),
+            }
+        }
         Err((err, _)) => Err(err),
     }
 }
@@ -323,6 +378,132 @@ pub(crate) fn post_json(
 }
 
 #[cfg(windows)]
+mod async_winhttp {
+    use std::ffi::c_void;
+    use std::sync::{Arc, Condvar, Mutex};
+    use windows::Win32::Networking::WinHttp::*;
+    use windows::core::Error;
+
+    pub(super) enum AsyncEvent {
+        SendComplete,
+        HeadersAvailable,
+        ReadComplete(u32),
+        Error(u32),
+        Closed,
+    }
+
+    pub(super) struct AsyncState {
+        event: Mutex<Option<AsyncEvent>>,
+        cv: Condvar,
+        closed: Mutex<bool>,
+        closed_cv: Condvar,
+    }
+
+    impl AsyncState {
+        pub(super) fn new() -> Arc<Self> {
+            Arc::new(Self {
+                event: Mutex::new(None),
+                cv: Condvar::new(),
+                closed: Mutex::new(false),
+                closed_cv: Condvar::new(),
+            })
+        }
+
+        pub(super) fn clear_event(&self) {
+            *self.event.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+
+        fn push_event(&self, ev: AsyncEvent) {
+            let mut slot = self.event.lock().unwrap_or_else(|e| e.into_inner());
+            if !matches!(*slot, Some(AsyncEvent::Closed)) {
+                *slot = Some(ev);
+            }
+            self.cv.notify_all();
+        }
+
+        pub(super) fn wait_event(&self) -> AsyncEvent {
+            let mut slot = self.event.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                if let Some(ev) = slot.take() {
+                    if matches!(ev, AsyncEvent::Closed) {
+                        *slot = Some(AsyncEvent::Closed);
+                        return AsyncEvent::Closed;
+                    }
+                    return ev;
+                }
+                if *self.closed.lock().unwrap_or_else(|e| e.into_inner()) {
+                    return AsyncEvent::Closed;
+                }
+                slot = self.cv.wait(slot).unwrap_or_else(|e| e.into_inner());
+            }
+        }
+
+        pub(super) fn wait_closed(&self) {
+            let mut closed = self.closed.lock().unwrap_or_else(|e| e.into_inner());
+            while !*closed {
+                closed = self
+                    .closed_cv
+                    .wait(closed)
+                    .unwrap_or_else(|e| e.into_inner());
+            }
+        }
+    }
+
+    pub(super) unsafe extern "system" fn status_callback(
+        _handle: *mut c_void,
+        context: usize,
+        status: u32,
+        status_info: *mut c_void,
+        status_info_len: u32,
+    ) {
+        if context == 0 {
+            return;
+        }
+        let state = unsafe { &*(context as *const AsyncState) };
+        match status {
+            WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE => {
+                state.push_event(AsyncEvent::SendComplete);
+            }
+            WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE => {
+                state.push_event(AsyncEvent::HeadersAvailable);
+            }
+            WINHTTP_CALLBACK_STATUS_READ_COMPLETE => {
+                state.push_event(AsyncEvent::ReadComplete(status_info_len));
+            }
+            WINHTTP_CALLBACK_STATUS_REQUEST_ERROR => {
+                let code = if !status_info.is_null() {
+                    let info = unsafe { &*(status_info as *const WINHTTP_ASYNC_RESULT) };
+                    info.dwError
+                } else {
+                    0
+                };
+                state.push_event(AsyncEvent::Error(code));
+            }
+            WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING => {
+                {
+                    let mut closed = state.closed.lock().unwrap_or_else(|e| e.into_inner());
+                    *closed = true;
+                    state.closed_cv.notify_all();
+                }
+                state.push_event(AsyncEvent::Closed);
+                unsafe {
+                    drop(Arc::from_raw(context as *const AsyncState));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn err_from_win32_code(code: u32) -> Error {
+        if code == 0 {
+            Error::from_win32()
+        } else {
+            windows::core::HRESULT::from_win32(code).into()
+        }
+    }
+}
+
+#[cfg(windows)]
 #[allow(clippy::too_many_arguments)]
 fn post_winhttp_once(
     url: &url::Url,
@@ -334,8 +515,10 @@ fn post_winhttp_once(
     cancel: &CancelToken,
     on_delta: &mut dyn FnMut(&str) -> bool,
 ) -> Result<PostResponse, (HttpError, bool)> {
+    use async_winhttp::{AsyncEvent, AsyncState, err_from_win32_code, status_callback};
     use std::ffi::c_void;
     use std::ptr;
+    use std::sync::Arc;
     use windows::Win32::Networking::WinHttp::*;
     use windows::core::{Error, HRESULT, HSTRING, PCWSTR, w};
 
@@ -350,11 +533,37 @@ fn post_winhttp_once(
         }
     }
 
+    struct AsyncRequest<'a> {
+        handle: *mut c_void,
+        cancel: &'a CancelToken,
+        state: Arc<AsyncState>,
+        callback_installed: bool,
+        registered: bool,
+    }
+    impl Drop for AsyncRequest<'_> {
+        fn drop(&mut self) {
+            let owned = if self.registered {
+                self.cancel.take_handle()
+            } else if self.handle.is_null() {
+                None
+            } else {
+                Some(self.handle)
+            };
+            if let Some(raw) = owned {
+                unsafe {
+                    let _ = WinHttpCloseHandle(raw);
+                }
+            }
+            if self.callback_installed {
+                self.state.wait_closed();
+            }
+        }
+    }
+
     let retry_code = |err: &Error| -> bool {
         [
             ERROR_WINHTTP_CANNOT_CONNECT,
             ERROR_WINHTTP_CONNECTION_ERROR,
-            ERROR_WINHTTP_TIMEOUT,
             ERROR_WINHTTP_NAME_NOT_RESOLVED,
             ERROR_WINHTTP_AUTODETECTION_FAILED,
             ERROR_WINHTTP_AUTO_PROXY_SERVICE_ERROR,
@@ -364,11 +573,18 @@ fn post_winhttp_once(
         .into_iter()
         .any(|c| err.code() == HRESULT::from_win32(c))
     };
-    let map_err = |e: Error| -> (HttpError, bool) {
+    let map_pre_send_err = |e: Error| -> (HttpError, bool) {
         if cancel.is_cancelled() {
             (HttpError::Cancelled, false)
         } else {
             (HttpError::Failed(e.to_string()), retry_code(&e))
+        }
+    };
+    let map_post_send_err = |e: Error| -> (HttpError, bool) {
+        if cancel.is_cancelled() {
+            (HttpError::Cancelled, false)
+        } else {
+            (HttpError::Failed(e.to_string()), false)
         }
     };
 
@@ -411,17 +627,18 @@ fn post_winhttp_once(
             access_type,
             PCWSTR::null(),
             PCWSTR::null(),
-            0,
+            WINHTTP_FLAG_ASYNC,
         ));
         if session.0.is_null() {
-            return Err(map_err(Error::from_win32()));
+            return Err(map_pre_send_err(Error::from_win32()));
         }
         let receive_ms = (timeout_secs.clamp(5, 300) as i32) * 1_000;
-        WinHttpSetTimeouts(session.0, 10_000, 15_000, 15_000, receive_ms).map_err(map_err)?;
+        WinHttpSetTimeouts(session.0, 10_000, 15_000, 15_000, receive_ms)
+            .map_err(map_pre_send_err)?;
 
         let conn = HandleGuard(WinHttpConnect(session.0, &HSTRING::from(host), port, 0));
         if conn.0.is_null() {
-            return Err(map_err(Error::from_win32()));
+            return Err(map_pre_send_err(Error::from_win32()));
         }
 
         let path = &url[url::Position::BeforePath..url::Position::AfterQuery];
@@ -430,7 +647,7 @@ fn post_winhttp_once(
         } else {
             WINHTTP_OPEN_REQUEST_FLAGS::default()
         };
-        let req = HandleGuard(WinHttpOpenRequest(
+        let raw_req = WinHttpOpenRequest(
             conn.0,
             w!("POST"),
             &HSTRING::from(path),
@@ -438,63 +655,175 @@ fn post_winhttp_once(
             PCWSTR::null(),
             ptr::null(),
             flags,
-        ));
-        if req.0.is_null() {
-            return Err(map_err(Error::from_win32()));
+        );
+        if raw_req.is_null() {
+            return Err(map_pre_send_err(Error::from_win32()));
         }
 
-        let add_header = |hdr: &str| {
+        // Buffers declared before AsyncRequest strictly outlive HANDLE_CLOSING.
+        let mut buf = [0u8; 8192];
+        let state = AsyncState::new();
+        let mut req = AsyncRequest {
+            handle: raw_req,
+            cancel,
+            state: state.clone(),
+            callback_installed: false,
+            registered: false,
+        };
+
+        let ctx_ptr = Arc::into_raw(state.clone());
+        let ctx_val = ctx_ptr as usize;
+        if let Err(e) = WinHttpSetOption(
+            Some(req.handle),
+            WINHTTP_OPTION_CONTEXT_VALUE,
+            Some(&ctx_val.to_ne_bytes()),
+        ) {
+            drop(Arc::from_raw(ctx_ptr));
+            return Err(map_pre_send_err(e));
+        }
+
+        let prev_cb = WinHttpSetStatusCallback(
+            req.handle,
+            Some(status_callback),
+            WINHTTP_CALLBACK_FLAG_ALL_NOTIFICATIONS,
+            0,
+        );
+        if prev_cb.is_some_and(|f| f as usize == usize::MAX) {
+            let zero_ctx = 0usize;
+            let _ = WinHttpSetOption(
+                Some(req.handle),
+                WINHTTP_OPTION_CONTEXT_VALUE,
+                Some(&zero_ctx.to_ne_bytes()),
+            );
+            drop(Arc::from_raw(ctx_ptr));
+            return Err(map_pre_send_err(Error::from_win32()));
+        }
+        req.callback_installed = true;
+
+        if !cancel.register_handle(req.handle) {
+            return Err((HttpError::Cancelled, false));
+        }
+        req.registered = true;
+
+        let add_header = |hdr: &str| -> Result<(), (HttpError, bool)> {
             let wide: Vec<u16> = hdr.encode_utf16().chain(Some(0)).collect();
-            let _ = WinHttpAddRequestHeaders(
-                req.0,
+            WinHttpAddRequestHeaders(
+                req.handle,
                 &wide[..wide.len() - 1],
                 WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE,
-            );
+            )
+            .map_err(map_pre_send_err)
         };
-        add_header("Content-Type: application/json; charset=utf-8");
+        add_header("Content-Type: application/json; charset=utf-8")?;
         if expect_stream {
-            add_header("Accept: text/event-stream, application/json");
+            add_header("Accept: text/event-stream, application/json")?;
         } else {
-            add_header("Accept: application/json");
+            add_header("Accept: application/json")?;
         }
         if !api_key.is_empty() {
-            add_header(&format!("Authorization: Bearer {api_key}"));
+            add_header(&format!("Authorization: Bearer {api_key}"))?;
         }
 
         if cancel.is_cancelled() {
             return Err((HttpError::Cancelled, false));
         }
+        state.clear_event();
         WinHttpSendRequest(
-            req.0,
+            req.handle,
             None,
             Some(body.as_ptr().cast()),
             body_len,
             body_len,
-            0,
+            ctx_val,
         )
-        .map_err(map_err)?;
+        .map_err(map_pre_send_err)?;
+        match state.wait_event() {
+            AsyncEvent::SendComplete => {}
+            AsyncEvent::Error(code) => {
+                return Err(map_pre_send_err(err_from_win32_code(code)));
+            }
+            AsyncEvent::Closed => return Err((HttpError::Cancelled, false)),
+            _ => {
+                return Err(map_pre_send_err(err_from_win32_code(
+                    ERROR_WINHTTP_OPERATION_CANCELLED,
+                )));
+            }
+        }
+
         if cancel.is_cancelled() {
             return Err((HttpError::Cancelled, false));
         }
-        WinHttpReceiveResponse(req.0, ptr::null_mut()).map_err(map_err)?;
-        if cancel.is_cancelled() {
-            return Err((HttpError::Cancelled, false));
+        state.clear_event();
+        WinHttpReceiveResponse(req.handle, ptr::null_mut()).map_err(map_post_send_err)?;
+        match state.wait_event() {
+            AsyncEvent::HeadersAvailable => {}
+            AsyncEvent::Error(code) => {
+                return Err(map_post_send_err(err_from_win32_code(code)));
+            }
+            AsyncEvent::Closed => return Err((HttpError::Cancelled, false)),
+            _ => {
+                return Err(map_post_send_err(err_from_win32_code(
+                    ERROR_WINHTTP_OPERATION_CANCELLED,
+                )));
+            }
         }
 
         let mut status = 0u32;
         let mut status_len = 4u32;
         WinHttpQueryHeaders(
-            req.0,
+            req.handle,
             WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
             PCWSTR::null(),
             Some((&mut status as *mut u32).cast()),
             &mut status_len,
             ptr::null_mut(),
         )
-        .map_err(map_err)?;
+        .map_err(map_post_send_err)?;
+
+        let read_chunk = |buf: &mut [u8]| -> Result<usize, HttpError> {
+            if cancel.is_cancelled() {
+                return Err(HttpError::Cancelled);
+            }
+            state.clear_event();
+            WinHttpReadData(
+                req.handle,
+                buf.as_mut_ptr().cast(),
+                buf.len() as u32,
+                ptr::null_mut(),
+            )
+            .map_err(|e| {
+                if cancel.is_cancelled() {
+                    HttpError::Cancelled
+                } else {
+                    HttpError::Failed(e.to_string())
+                }
+            })?;
+            match state.wait_event() {
+                AsyncEvent::ReadComplete(n) => Ok(n as usize),
+                AsyncEvent::Error(code) => {
+                    if cancel.is_cancelled() {
+                        Err(HttpError::Cancelled)
+                    } else {
+                        Err(HttpError::Failed(err_from_win32_code(code).to_string()))
+                    }
+                }
+                AsyncEvent::Closed => Err(HttpError::Cancelled),
+                _ => Err(HttpError::Cancelled),
+            }
+        };
 
         if !(200..300).contains(&status) {
-            let err_body = read_bounded(req.0, MAX_ERROR_BYTES, cancel).unwrap_or_default();
+            let mut err_body = Vec::new();
+            while err_body.len() < MAX_ERROR_BYTES {
+                let Ok(read) = read_chunk(&mut buf) else {
+                    break;
+                };
+                if read == 0 {
+                    break;
+                }
+                let take = read.min(MAX_ERROR_BYTES - err_body.len());
+                err_body.extend_from_slice(&buf[..take]);
+            }
             if cancel.is_cancelled() {
                 return Err((HttpError::Cancelled, false));
             }
@@ -505,37 +834,31 @@ fn post_winhttp_once(
             ));
         }
 
-        let content_type = query_header_string(req.0, WINHTTP_QUERY_CONTENT_TYPE)
+        let content_type = query_header_string(req.handle, WINHTTP_QUERY_CONTENT_TYPE)
             .unwrap_or_default()
             .to_ascii_lowercase();
         let is_sse = expect_stream && !content_type.contains("application/json");
         if !is_sse {
-            let bytes =
-                read_bounded(req.0, MAX_JSON_RESPONSE_BYTES, cancel).map_err(|e| (e, false))?;
-            return Ok(PostResponse::Json(bytes));
+            let mut out = Vec::new();
+            while out.len() < MAX_JSON_RESPONSE_BYTES {
+                let read = read_chunk(&mut buf).map_err(|e| (e, false))?;
+                if read == 0 {
+                    break;
+                }
+                let take = read.min(MAX_JSON_RESPONSE_BYTES - out.len());
+                out.extend_from_slice(&buf[..take]);
+            }
+            return Ok(PostResponse::Json(out));
         }
 
         let mut parser = SseParser::default();
         let mut raw_sample = Vec::new();
-        let mut buf = [0u8; 8192];
         loop {
-            if cancel.is_cancelled() {
-                return Err((HttpError::Cancelled, false));
-            }
-            let mut read = 0u32;
-            WinHttpReadData(req.0, buf.as_mut_ptr().cast(), buf.len() as u32, &mut read).map_err(
-                |e| {
-                    if cancel.is_cancelled() {
-                        (HttpError::Cancelled, false)
-                    } else {
-                        (HttpError::Failed(e.to_string()), false)
-                    }
-                },
-            )?;
+            let read = read_chunk(&mut buf).map_err(|e| (e, false))?;
             if read == 0 {
                 break;
             }
-            let chunk = &buf[..read as usize];
+            let chunk = &buf[..read];
             if raw_sample.len() < MAX_RAW_SAMPLE_BYTES {
                 let take = chunk.len().min(MAX_RAW_SAMPLE_BYTES - raw_sample.len());
                 raw_sample.extend_from_slice(&chunk[..take]);
@@ -544,13 +867,19 @@ fn post_winhttp_once(
                 .push_bytes(chunk, on_delta)
                 .map_err(|e| (HttpError::Failed(e), false))?
             {
-                return Ok(PostResponse::Streamed(raw_sample));
+                return Ok(PostResponse::Streamed {
+                    raw_sample,
+                    saw_sse: parser.saw_sse(),
+                });
             }
         }
         parser
             .finish(on_delta)
             .map_err(|e| (HttpError::Failed(e), false))?;
-        Ok(PostResponse::Streamed(raw_sample))
+        Ok(PostResponse::Streamed {
+            raw_sample,
+            saw_sse: parser.saw_sse(),
+        })
     }
 }
 
@@ -594,41 +923,6 @@ unsafe fn query_header_string(req: *mut std::ffi::c_void, info_level: u32) -> Op
     )
 }
 
-#[cfg(windows)]
-unsafe fn read_bounded(
-    req: *mut std::ffi::c_void,
-    limit: usize,
-    cancel: &CancelToken,
-) -> Result<Vec<u8>, HttpError> {
-    use windows::Win32::Networking::WinHttp::WinHttpReadData;
-
-    let mut out = Vec::new();
-    let mut buf = [0u8; 8192];
-    while out.len() < limit {
-        if cancel.is_cancelled() {
-            return Err(HttpError::Cancelled);
-        }
-        let mut read = 0u32;
-        unsafe {
-            WinHttpReadData(req, buf.as_mut_ptr().cast(), buf.len() as u32, &mut read).map_err(
-                |e| {
-                    if cancel.is_cancelled() {
-                        HttpError::Cancelled
-                    } else {
-                        HttpError::Failed(e.to_string())
-                    }
-                },
-            )?;
-        }
-        if read == 0 {
-            break;
-        }
-        let take = (read as usize).min(limit - out.len());
-        out.extend_from_slice(&buf[..take]);
-    }
-    Ok(out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -662,6 +956,7 @@ mod tests {
             }
         }
         assert!(finished);
+        assert!(parser.saw_sse());
         assert_eq!(collected, "你好，世界");
     }
 
@@ -673,11 +968,14 @@ mod tests {
     }
 
     #[test]
-    fn validates_api_key_header_against_control_chars() {
+    fn validates_api_key_header_against_control_and_non_ascii_chars() {
         assert_eq!(validate_api_key_header("  sk-123  ").unwrap(), "sk-123");
         assert!(validate_api_key_header("sk-123\r\nX-Evil: 1").is_err());
         assert!(validate_api_key_header("sk-123\n").is_err());
         assert!(validate_api_key_header("sk-123\0").is_err());
+        assert!(validate_api_key_header("sk-123\x07").is_err());
+        assert!(validate_api_key_header("sk-123 456").is_err());
+        assert!(validate_api_key_header("sk-密钥").is_err());
     }
 
     #[test]
@@ -716,6 +1014,41 @@ mod tests {
                 })
                 .unwrap()
         );
+        assert!(parser.saw_sse());
         assert_eq!(collected, "Hello world");
+    }
+
+    #[test]
+    fn sse_parser_marks_empty_content_stream_as_sse() {
+        let mut parser = SseParser::default();
+        let stream =
+            b"data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\ndata: [DONE]\n";
+        let mut collected = String::new();
+        assert!(
+            parser
+                .push_bytes(stream, &mut |delta| {
+                    collected.push_str(delta);
+                    true
+                })
+                .unwrap()
+        );
+        assert!(parser.saw_sse());
+        assert!(collected.is_empty());
+    }
+
+    #[test]
+    fn cancel_token_rejects_registration_after_cancel_and_tracks_ownership() {
+        let token = CancelToken::new();
+        assert!(!token.is_cancelled());
+
+        let fake_ptr = std::ptr::dangling_mut::<std::ffi::c_void>();
+        assert!(token.register_handle(fake_ptr));
+        assert_eq!(token.take_handle(), Some(fake_ptr));
+        assert_eq!(token.take_handle(), None);
+
+        token.cancel();
+        assert!(token.is_cancelled());
+        assert!(!token.register_handle(fake_ptr));
+        assert_eq!(token.take_handle(), None);
     }
 }

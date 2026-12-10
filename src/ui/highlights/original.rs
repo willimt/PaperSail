@@ -101,7 +101,11 @@ impl Reader {
                         r.tools = Default::default();
                         r.selection = Default::default();
                         r.dismiss_search(cx);
+                        r.markup.reset_summary();
                         r.restore_markup_draft(next_draft, cx);
+                        if r.annotations_sidebar_open() {
+                            r.load_summary(cx);
+                        }
                         r.message = cleanup.map_or_else(
                             |e| {
                                 crate::tr_format!(

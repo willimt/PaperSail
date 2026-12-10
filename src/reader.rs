@@ -280,7 +280,7 @@ enum Command {
             Result<crate::pdf::doc_tools::print::RenderedPrintPage, String>,
         >,
     ),
-    EndPrint,
+    EndPrint(std::sync::mpsc::SyncSender<()>),
     SelectText(u64, SelectionQuery, Reply<TextSelection>),
     Snapshot(
         u64,
@@ -337,7 +337,7 @@ impl Command {
             | Self::ExportAnnotations(..)
             | Self::DocumentTool(..)
             | Self::RenderPrintPage(..)
-            | Self::EndPrint
+            | Self::EndPrint(..)
             | Self::Measure(_, _, true, _) => Priority::Normal,
         }
     }
@@ -371,6 +371,12 @@ impl PdfService {
                         });
                         match result {
                             Ok(doc) => {
+                                if print_snapshot
+                                    .as_ref()
+                                    .is_some_and(|(t, _, _, _)| *t == tab)
+                                {
+                                    print_snapshot = None;
+                                }
                                 let details = (doc.draft_key(), doc.properties());
                                 documents.insert(tab, (new_id, doc));
                                 let _ = reply.send(Ok(details));
@@ -431,6 +437,12 @@ impl PdfService {
                                     can_annotate: new_doc.can_annotate(),
                                 };
                                 if reply.send(Ok(opened)).is_ok() {
+                                    if print_snapshot
+                                        .as_ref()
+                                        .is_some_and(|(t, _, _, _)| *t == tab)
+                                    {
+                                        print_snapshot = None;
+                                    }
                                     documents.insert(tab, (id, new_doc));
                                 }
                             }
@@ -490,13 +502,14 @@ impl PdfService {
                         });
                         let _ = reply.send(result);
                     }
-                    Command::EndPrint => {
+                    Command::EndPrint(done) => {
                         if print_snapshot
                             .as_ref()
                             .is_some_and(|(t, _, _, _)| *t == tab)
                         {
                             print_snapshot = None;
                         }
+                        let _ = done.send(());
                     }
                     Command::SelectText(id, query, reply) if !reply.is_canceled() => {
                         let result = current(id)
@@ -840,9 +853,11 @@ impl PrintSender {
         rx.recv().map_err(|_| tr("PDF 工作线程已停止").to_owned())?
     }
 
-    pub fn end_print(&self) {
+    pub fn end_print_blocking(&self) {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
         self.tx
-            .send(Priority::Normal, (self.tab, Command::EndPrint));
+            .send(Priority::Normal, (self.tab, Command::EndPrint(tx)));
+        let _ = rx.recv();
     }
 }
 

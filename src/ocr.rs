@@ -122,7 +122,11 @@ fn is_cjk_char(ch: char) -> bool {
 }
 
 fn is_cjk_opening_punct(ch: char) -> bool {
-    matches!(ch, '（' | '《' | '「' | '『' | '【' | '‘' | '“' | '〈')
+    matches!(ch, '（' | '《' | '「' | '『' | '【' | '〈')
+}
+
+fn is_curly_opening_quote(ch: char) -> bool {
+    matches!(ch, '‘' | '“')
 }
 
 fn is_cjk_closing_punct(ch: char) -> bool {
@@ -168,8 +172,11 @@ pub(crate) fn normalize_ocr_lines(lines: &[String]) -> String {
                     (Some(p), Some(n)) => {
                         (is_cjk_char(p) && is_cjk_char(n))
                             || is_cjk_closing_punct(n)
+                            || (is_cjk_closing_punct(p) && is_cjk_char(n))
                             || is_cjk_opening_punct(p)
                             || is_cjk_opening_punct(n)
+                            || is_curly_opening_quote(p)
+                            || (is_cjk_char(p) && is_curly_opening_quote(n))
                     }
                     _ => true,
                 };
@@ -408,10 +415,12 @@ mod tests {
             "   ".to_string(),
             "2. Clear the PIEIER bit in CPU register.".to_string(),
             "3. 参 见 Figure 4-2 与 表 1 （ 表 中 数 值 ） 。".to_string(),
+            "4. The author wrote “ hello world ” and ‘ foo ’.".to_string(),
+            "5. 参 见 “ 表 格 ” 内 容 。".to_string(),
         ];
         assert_eq!(
             normalize_ocr_lines(&lines),
-            "1. 全局禁用中断 (DINT 或 SETC INTM)。\n2. Clear the PIEIER bit in CPU register.\n3. 参见 Figure 4-2 与表 1（表中数值）。"
+            "1. 全局禁用中断 (DINT 或 SETC INTM)。\n2. Clear the PIEIER bit in CPU register.\n3. 参见 Figure 4-2 与表 1（表中数值）。\n4. The author wrote “hello world” and ‘foo’.\n5. 参见“表格”内容。"
         );
     }
 }

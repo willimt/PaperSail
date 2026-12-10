@@ -103,6 +103,10 @@ impl super::PdfDocument {
                 raw,
                 close: api.FPDFPage_CloseAnnot,
             };
+            let flags = unsafe { (api.FPDFAnnot_GetFlags)(a.raw) };
+            if flags < 0 || flags & (2 | 32) != 0 {
+                continue;
+            }
             let label = match unsafe { (api.FPDFAnnot_GetSubtype)(a.raw) } {
                 1 => "便签",
                 3 => "文本框",

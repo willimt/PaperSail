@@ -37,6 +37,7 @@ struct AiSettingsState {
     ocr_languages_loading: bool,
     test_status: TestStatus,
     test_cancel: Option<Arc<CancelToken>>,
+    test_generation: u64,
     status_notice: Option<String>,
 }
 
@@ -112,6 +113,7 @@ pub(crate) fn init(prefs: &Preferences, cx: &mut App) {
             ocr_languages_loading: false,
             test_status: TestStatus::Idle,
             test_cancel: None,
+            test_generation: 0,
             status_notice: None,
         }
     });
@@ -121,6 +123,38 @@ pub(crate) fn init(prefs: &Preferences, cx: &mut App) {
 pub(crate) fn observe(cx: &mut Context<Reader>) {
     let entity = cx.global::<AiSettingsCenter>().0.clone();
     cx.observe(&entity, |_, _, cx| cx.notify()).detach();
+}
+
+pub(crate) fn sync_from_preferences(prefs: &Preferences, cx: &mut App) {
+    let Some(center) = cx.try_global::<AiSettingsCenter>().map(|g| g.0.clone()) else {
+        return;
+    };
+    center.update(cx, |s, cx| {
+        let sync_field =
+            |entity: &Entity<FindInput>, saved: &mut String, latest: &str, cx: &mut App| {
+                let dirty = entity.read(cx).value().trim() != saved.trim();
+                if !dirty && saved != latest {
+                    entity.update(cx, |input, cx| input.set_value(latest, cx));
+                }
+                if saved != latest {
+                    *saved = latest.to_owned();
+                }
+            };
+        sync_field(&s.base_url, &mut s.saved_base_url, &prefs.ai.base_url, cx);
+        sync_field(&s.model, &mut s.saved_model, &prefs.ai.model, cx);
+        sync_field(
+            &s.vision_model,
+            &mut s.saved_vision_model,
+            &prefs.ai.vision_model,
+            cx,
+        );
+        sync_field(
+            &s.system_prompt,
+            &mut s.saved_prompt,
+            &prefs.ai.system_prompt,
+            cx,
+        );
+    });
 }
 
 pub(super) fn ensure_ocr_languages(cx: &mut App) {
@@ -234,13 +268,13 @@ impl AiSettingsState {
             self.saved_key_present = !key_value.is_empty();
         }
         reader.update(cx, |r, cx| {
-            r.set_preference(cx, |p| {
+            r.try_set_preference(cx, |p| {
                 p.ai.base_url = base_url.clone();
                 p.ai.model = model.clone();
                 p.ai.vision_model = vision_model.clone();
                 p.ai.system_prompt = prompt.clone();
-            });
-        });
+            })
+        })?;
         self.saved_base_url = base_url;
         self.saved_model = model;
         self.saved_vision_model = vision_model;
@@ -328,6 +362,8 @@ impl AiSettingsState {
         let cancel = Arc::new(CancelToken::new());
         let worker_cancel = cancel.clone();
 
+        self.test_generation = self.test_generation.wrapping_add(1);
+        let generation = self.test_generation;
         self.test_cancel = Some(cancel);
         self.test_status = TestStatus::Testing;
         self.status_notice = None;
@@ -346,6 +382,9 @@ impl AiSettingsState {
                 .await
                 .unwrap_or_else(|_| TestResult::Failed(tr("连接测试线程意外中止。").into()));
             let _ = this.update(cx, |s, cx| {
+                if s.test_generation != generation {
+                    return;
+                }
                 s.test_cancel = None;
                 match outcome {
                     TestResult::Connected(ms) => s.test_status = TestStatus::Success(ms),
@@ -359,6 +398,16 @@ impl AiSettingsState {
             });
         })
         .detach();
+    }
+
+    fn cancel_test(&mut self, cx: &mut Context<Self>) {
+        self.test_generation = self.test_generation.wrapping_add(1);
+        if let Some(cancel) = self.test_cancel.take() {
+            cancel.cancel();
+        }
+        self.test_status = TestStatus::Idle;
+        self.status_notice = Some(tr("已取消测试。").into());
+        cx.notify();
     }
 }
 
@@ -450,11 +499,12 @@ pub(super) fn section(
             }),
         );
     if testing {
-        if let Some(cancel) = s.test_cancel.clone() {
-            actions = actions.child(
-                button_style("取消测试", false, colors).on_click(move |_, _, _| cancel.cancel()),
-            );
-        }
+        let center_cancel = center.clone();
+        actions = actions.child(button_style("取消测试", false, colors).on_click(
+            move |_, _, cx| {
+                center_cancel.update(cx, |st, cx| st.cancel_test(cx));
+            },
+        ));
     } else {
         actions = actions.child(button_style("测试连接", false, colors).on_click(
             move |_, _, cx| {

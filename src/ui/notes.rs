@@ -24,6 +24,12 @@ enum NoteCard {
     },
 }
 
+impl NoteTool {
+    pub(in crate::ui) fn has_active_draft(&self) -> bool {
+        matches!(&self.card, Some(NoteCard::Draft(_)))
+    }
+}
+
 enum DraftOrigin {
     Local { id: Option<u64>, x: f32, y: f32 },
     Embedded { index: usize, original: String },
@@ -335,11 +341,16 @@ impl Reader {
             && d.input.read(cx).value().trim().is_empty()
         {
             d.error = Some(tr("请输入便签内容。").into());
+            let focus = d.input.focus_handle(cx);
+            w.focus(&focus);
             cx.notify();
             return;
         }
         if self.apply_note_draft(cx) {
             w.focus(&self.focus);
+        } else if let Some(NoteCard::Draft(d)) = &self.notes.card {
+            let focus = d.input.focus_handle(cx);
+            w.focus(&focus);
         }
     }
 
@@ -349,6 +360,9 @@ impl Reader {
     }
 
     fn delete_note(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.saving_annotations() {
+            return;
+        }
         if let Some(NoteCard::Draft(Draft {
             origin: DraftOrigin::Local { id: Some(id), .. },
             ..

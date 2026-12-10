@@ -200,18 +200,30 @@ impl Reader {
         }
         let items = self.mark_menu_items();
         self.selection.menu_selected = self.selection.menu_selected.min(items.len() - 1);
+        if self.selected_mark_color().is_some()
+            && self.prefs.shortcuts.matches(
+                crate::shortcuts::ShortcutAction::DeleteSelectedMarkup,
+                &event.keystroke,
+            )
+        {
+            Action::Remove.run(self, window, cx);
+            window.prevent_default();
+            cx.stop_propagation();
+            cx.notify();
+            return true;
+        }
+        let modified = event.keystroke.modifiers.modified();
         match event.keystroke.key.as_str() {
-            "escape" => self.selection.menu_at = None,
-            "enter" | "space" => items[self.selection.menu_selected].run(self, window, cx),
-            "delete" if self.selected_mark_color().is_some() => {
-                Action::Remove.run(self, window, cx)
+            "escape" if !modified => self.selection.menu_at = None,
+            "enter" | "space" if !modified => {
+                items[self.selection.menu_selected].run(self, window, cx)
             }
             key @ ("left" | "right")
-                if matches!(items[self.selection.menu_selected], Action::Color) =>
+                if !modified && matches!(items[self.selection.menu_selected], Action::Color) =>
             {
                 self.cycle_mark_color(if key == "right" { 1 } else { -1 }, cx)
             }
-            key @ ("up" | "down") => {
+            key @ ("up" | "down") if !modified => {
                 let step = if key == "down" { 1 } else { items.len() - 1 };
                 for _ in 0..items.len() {
                     self.selection.menu_selected =

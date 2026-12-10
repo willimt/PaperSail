@@ -160,7 +160,7 @@ impl Reader {
 
     pub(super) fn sidebar_header_width(&self, window: &Window) -> f32 {
         let width = f32::from(window.viewport_size().width);
-        if width >= 820. && (self.pages_open || self.search.results_open) {
+        if width >= 820. && self.count > 0 && (self.pages_open || self.search.results_open) {
             self.sidebar_width(window)
         } else {
             0.

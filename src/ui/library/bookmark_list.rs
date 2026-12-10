@@ -212,14 +212,31 @@ impl Reader {
         if !edit.input.focus_handle(cx).is_focused(w) {
             return false;
         }
-        let m = &e.keystroke.modifiers;
-        if e.keystroke.key == "tab" || m.control || m.alt || m.platform {
+        if edit.input.read(cx).is_composing() {
+            return true;
+        }
+        let key = &e.keystroke;
+        if self.prefs.shortcuts.matches_any_non_typing(
+            key,
+            &[
+                crate::shortcuts::ShortcutAction::NextTab,
+                crate::shortcuts::ShortcutAction::PrevTab,
+                crate::shortcuts::ShortcutAction::CloseTab,
+                crate::shortcuts::ShortcutAction::OpenPdf,
+                crate::shortcuts::ShortcutAction::OpenSettings,
+                crate::shortcuts::ShortcutAction::ToggleCommandPalette,
+            ],
+        ) {
             return false;
         }
-        if !edit.input.read(cx).is_composing()
-            && matches!(e.keystroke.key.as_str(), "enter" | "escape")
-        {
-            self.finish_bookmark_rename(e.keystroke.key == "enter", w, cx);
+        if key.modifiers.control || key.modifiers.alt || key.modifiers.platform {
+            return true;
+        }
+        if key.key == "tab" {
+            return false;
+        }
+        if matches!(key.key.as_str(), "enter" | "escape") {
+            self.finish_bookmark_rename(key.key == "enter", w, cx);
             w.prevent_default();
             cx.stop_propagation();
         }

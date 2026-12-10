@@ -405,7 +405,7 @@ impl KeyChord {
             && self.ctrl == ks.modifiers.control
             && self.alt == ks.modifiers.alt
             && self.shift == ks.modifiers.shift
-            && ks.key.eq_ignore_ascii_case(&self.key)
+            && (ks.key == self.key || normalize_key(&ks.key) == self.key)
     }
 
     pub fn is_function_key(&self) -> bool {
@@ -850,6 +850,11 @@ mod tests {
         assert_eq!(chord.display(), "Ctrl+Shift+H");
         assert!(chord.matches_keystroke(&ks(true, false, true, "h")));
         assert!(!chord.matches_keystroke(&ks(true, false, false, "h")));
+
+        let non_ascii = KeyChord::from_keystroke(&ks(true, false, false, "Ä")).unwrap();
+        assert_eq!(non_ascii.key, "ä");
+        assert!(non_ascii.matches_keystroke(&ks(true, false, false, "Ä")));
+        assert!(non_ascii.matches_keystroke(&ks(true, false, false, "ä")));
 
         assert_eq!(
             KeyChord::from_keystroke(&ks(false, false, false, "escape")),

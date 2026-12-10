@@ -492,6 +492,7 @@ impl Reader {
                         r.page_wheel = Default::default();
                         r.wheel_anchor = None;
                         r.outline = Default::default();
+                        r.markup.reset_summary();
                         r.page = position.page.min(r.count - 1);
                         r.navigation_target = initial.map(|_| r.page);
                         r.links.back.clear();
@@ -987,7 +988,10 @@ impl Reader {
         self.page_interaction_task = None;
         self.definition = None;
         self.hide_selection_toolbar();
-        self.close_translation_popup_if_open();
+        if matches!(self.translation.mode, translation::DisplayMode::Popup(_)) {
+            self.cancel_translation_request();
+            self.translation.mode = translation::DisplayMode::Hidden;
+        }
     }
 
     fn handle_navigation_button(

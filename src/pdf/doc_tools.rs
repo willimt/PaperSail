@@ -272,22 +272,32 @@ impl PdfDocument {
                 output(&path, &mut |file| {
                     // Identity order can preserve all catalog objects and encryption.
                     if append.is_empty() && pages.iter().copied().eq(0..doc.count) {
-                        let copy;
-                        let target = if source.is_some() {
-                            doc
+                        let owned;
+                        let target_raw = if source.is_some() {
+                            doc.handle.raw
                         } else {
-                            copy = engine.open(
-                                &self.path,
-                                self.password.as_ref().and_then(|p| p.to_str().ok()),
-                            )?;
-                            &copy
+                            let raw = unsafe {
+                                (api.FPDF_LoadMemDocument64)(
+                                    self._memory.start.as_ptr(),
+                                    self._memory.len,
+                                    self.password.as_ref().map_or(ptr::null(), |s| s.as_ptr()),
+                                )
+                            };
+                            if raw.is_null() {
+                                return Err(tr("无法创建用于整理页面的 PDF 副本").into());
+                            }
+                            owned = OwnedHandle {
+                                raw,
+                                close: api.FPDF_CloseDocument,
+                            };
+                            owned.raw
                         };
                         if rotation != 0 {
                             for &p in &pages {
-                                rotate(target.handle.raw, p)?;
+                                rotate(target_raw, p)?;
                             }
                         }
-                        return highlights::save_document(api, target.handle.raw, file, true);
+                        return highlights::save_document(api, target_raw, file, true);
                     }
                     let raw = unsafe { (api.FPDF_CreateNewDocument)() };
                     if raw.is_null() {

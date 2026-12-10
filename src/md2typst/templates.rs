@@ -380,36 +380,43 @@ impl TemplateManager {
             };
             let id = self.ensure_unique_id(base_slug);
             let dest_dir = self.user_dir.join(&id);
-            copy_dir_recursive(&content_root, &dest_dir)?;
+            if let Err(err) = (|| -> Result<(), String> {
+                copy_dir_recursive(&content_root, &dest_dir)?;
 
-            manifest.id = id.clone();
-            if manifest.name.trim().is_empty() {
-                manifest.name = zip_stem.to_string();
-            }
-            if manifest.description.trim().is_empty() {
-                let zip_name = zip_path
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("bundle.zip");
-                manifest.description = format!("从 {zip_name} 导入的模板包");
-                if manifest.description_en.trim().is_empty() {
-                    manifest.description_en = format!("Template bundle imported from {zip_name}");
+                manifest.id = id.clone();
+                if manifest.name.trim().is_empty() {
+                    manifest.name = zip_stem.to_string();
                 }
-            }
-            if manifest.version.trim().is_empty() {
-                manifest.version = "1.0.0".into();
-            }
-            if manifest.author.trim().is_empty() {
-                manifest.author = "用户导入".into();
-            }
-            if manifest.tags.is_empty() {
-                manifest.tags = vec!["模板包".into()];
-                if manifest.tags_en.is_empty() {
-                    manifest.tags_en = vec!["Bundle".into()];
+                if manifest.description.trim().is_empty() {
+                    let zip_name = zip_path
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("bundle.zip");
+                    manifest.description = format!("从 {zip_name} 导入的模板包");
+                    if manifest.description_en.trim().is_empty() {
+                        manifest.description_en =
+                            format!("Template bundle imported from {zip_name}");
+                    }
                 }
+                if manifest.version.trim().is_empty() {
+                    manifest.version = "1.0.0".into();
+                }
+                if manifest.author.trim().is_empty() {
+                    manifest.author = "用户导入".into();
+                }
+                if manifest.tags.is_empty() {
+                    manifest.tags = vec!["模板包".into()];
+                    if manifest.tags_en.is_empty() {
+                        manifest.tags_en = vec!["Bundle".into()];
+                    }
+                }
+                manifest.entry = entry_file;
+                write_manifest(&dest_dir, &manifest)?;
+                Ok(())
+            })() {
+                let _ = fs::remove_dir_all(&dest_dir);
+                return Err(err);
             }
-            manifest.entry = entry_file;
-            write_manifest(&dest_dir, &manifest)?;
             self.get_template(&id)
         })();
 
@@ -561,35 +568,39 @@ pub fn apply_template(
 
 fn entry_fn_accepts_title(source: &str, fn_name: &str) -> bool {
     let pat = format!("#let {fn_name}");
-    for line in source.lines() {
-        let trimmed = line.trim_start();
-        let Some(after) = trimmed.strip_prefix(&pat) else {
-            continue;
-        };
-        let Some(open) = after.find('(') else {
-            continue;
-        };
-        let params_start = &after[open + 1..];
-        let mut depth = 1usize;
-        let mut end_idx = None;
-        for (i, ch) in params_start.char_indices() {
-            match ch {
-                '(' => depth += 1,
-                ')' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        end_idx = Some(i);
-                        break;
+    let mut offset = 0usize;
+    for line in source.split_inclusive('\n') {
+        let trimmed_len = line.len() - line.trim_start().len();
+        let trimmed = &line[trimmed_len..];
+        if let Some(after) = trimmed.strip_prefix(&pat)
+            && after.trim_start().starts_with('(')
+        {
+            let rest = &source[offset + trimmed_len + pat.len()..];
+            if let Some(open) = rest.find('(') {
+                let params_start = &rest[open + 1..];
+                let mut depth = 1usize;
+                let mut end_idx = None;
+                for (i, ch) in params_start.char_indices() {
+                    match ch {
+                        '(' => depth += 1,
+                        ')' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                end_idx = Some(i);
+                                break;
+                            }
+                        }
+                        _ => {}
                     }
                 }
-                _ => {}
+                let params = end_idx.map_or(params_start, |idx| &params_start[..idx]);
+                return params
+                    .split(',')
+                    .map(|p| p.split(':').next().unwrap_or("").trim())
+                    .any(|name| name == "title");
             }
         }
-        let params = end_idx.map_or(params_start, |idx| &params_start[..idx]);
-        return params
-            .split(',')
-            .map(|p| p.split(':').next().unwrap_or("").trim())
-            .any(|name| name == "title");
+        offset += line.len();
     }
     false
 }
@@ -646,12 +657,20 @@ fn sanitize_slug(input: &str) -> String {
             prev_dash = true;
         }
     }
-    let trimmed = out.trim_matches('-').to_string();
+    let mut trimmed: String = out
+        .trim_matches('-')
+        .chars()
+        .take(64)
+        .collect::<String>()
+        .trim_matches('-')
+        .to_string();
     if trimmed.is_empty() {
-        format!("template-{}", unique_suffix())
-    } else {
-        trimmed
+        return format!("template-{}", unique_suffix());
     }
+    if is_reserved_windows_name(&trimmed) {
+        trimmed = format!("tpl-{trimmed}");
+    }
+    trimmed
 }
 
 fn unique_suffix() -> u128 {
@@ -839,6 +858,24 @@ mod tests {
 
         let compat = apply_template("#let project(title: \"\", body) = { body }", &meta, "正文");
         assert!(compat.contains("#show: project.with(\n  title: [测试 \\#标题],\n)"));
+
+        let multiline = apply_template(
+            "#let project(\n  title: \"\",\n  body,\n) = {\n  body\n}",
+            &meta,
+            "正文",
+        );
+        assert!(multiline.contains("#show: project.with(\n  title: [测试 \\#标题],\n)"));
+
+        let prefix_fn = apply_template(
+            "#let doc-header(title: none) = []\n#let doc(body) = { body }",
+            &meta,
+            "正文",
+        );
+        assert!(prefix_fn.contains("#show: doc\n"));
+        assert!(!prefix_fn.contains("doc.with("));
+
+        assert_eq!(sanitize_slug("CON"), "tpl-con");
+        assert_eq!(sanitize_slug("nul"), "tpl-nul");
     }
 
     #[test]

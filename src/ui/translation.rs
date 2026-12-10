@@ -199,6 +199,7 @@ impl Reader {
 
     pub(super) fn hide_selection_toolbar(&mut self) {
         self.translation.toolbar_at = None;
+        self.selection.toolbar_pending = None;
     }
 
     fn translation_editor_visible(&self) -> bool {
@@ -298,15 +299,16 @@ impl Reader {
         if selected.text.trim().is_empty() {
             return;
         }
+        let can_copy = selected.can_copy;
+        let raw_text = selected.text.clone();
         let popup_anchor = anchor.unwrap_or_else(|| self.selection_anchor_point());
-        self.translation.toolbar_at = None;
+        self.hide_selection_toolbar();
         self.selection.menu_at = None;
         self.definition = None;
 
         let note_anchor = self.selection_note_anchor();
-        let raw_text = selected.text.clone();
 
-        if !selected.can_copy {
+        if !can_copy {
             self.cancel_translation_request();
             self.translation.next_id += 1;
             let entry = TranslationEntry {
@@ -385,7 +387,7 @@ impl Reader {
         }
         self.cancel_translation_request();
         self.translation.scroll.set_offset(Point::default());
-        self.translation.toolbar_at = None;
+        self.hide_selection_toolbar();
         self.selection.menu_at = None;
         self.definition = None;
         self.open_translation_surface(popup_anchor);
@@ -414,7 +416,7 @@ impl Reader {
                 page,
                 bounds,
                 dpi,
-                engine_override: Some(engine),
+                engine_override,
             }),
             source_png: None,
             saved_as_note: false,
@@ -1125,16 +1127,30 @@ impl Reader {
         }
     }
 
+    fn sync_cancelled_translation_editor(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = self
+            .translation
+            .active
+            .as_ref()
+            .filter(|e| e.status == TranslationStatus::Cancelled && !e.translated_text.is_empty())
+            .map(|e| e.translated_text.clone())
+        {
+            self.sync_translation_editor(&text, cx);
+        }
+    }
+
     pub(super) fn close_translation(&mut self, cx: &mut Context<Self>) {
         self.cancel_translation_request();
+        self.sync_cancelled_translation_editor(cx);
         self.translation.mode = DisplayMode::Hidden;
         self.translation.sidebar_drag = None;
         cx.notify();
     }
 
-    pub(super) fn close_translation_popup_if_open(&mut self) -> bool {
+    pub(super) fn close_translation_popup_if_open(&mut self, cx: &mut Context<Self>) -> bool {
         if matches!(self.translation.mode, DisplayMode::Popup(_)) {
             self.cancel_translation_request();
+            self.sync_cancelled_translation_editor(cx);
             self.translation.mode = DisplayMode::Hidden;
             true
         } else {
@@ -1172,6 +1188,7 @@ impl Reader {
             self.close_translation(cx);
         } else {
             self.translation.toolbar_at = None;
+            self.sync_cancelled_translation_editor(cx);
             self.translation.mode = DisplayMode::Sidebar;
             cx.notify();
         }
@@ -1190,6 +1207,10 @@ impl Reader {
             DisplayMode::Popup(p) => p,
             _ => self.selection_anchor_point(),
         };
+        let effective_ocr_engine = prev
+            .source_region
+            .and_then(|c| c.engine_override)
+            .unwrap_or(self.prefs.ai.ocr_engine);
         if !prev.cleaned_text.trim().is_empty() {
             self.translation.next_id += 1;
             let next = TranslationEntry {
@@ -1211,7 +1232,9 @@ impl Reader {
                 show_source: prev.show_source,
             };
             self.start_translation_entry(next, force_refresh, popup_anchor, cx);
-        } else if let Some(png) = prev.source_png {
+        } else if effective_ocr_engine == AiOcrEngine::AiVision
+            && let Some(png) = prev.source_png
+        {
             self.start_vision_entry(
                 VisionRequest {
                     kind: prev.kind,

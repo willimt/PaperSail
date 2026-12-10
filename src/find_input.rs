@@ -294,7 +294,7 @@ impl FindInput {
                     .map_or(0, char::len_utf8)
         };
         match (modifiers.control, key.key.as_str()) {
-            (true, "z" | "y") => {
+            (true, "z") | (true, "y") if !modifiers.shift || key.key == "z" => {
                 let redo = key.key == "y" || modifiers.shift;
                 if let Some((anchor, caret)) = self.history.step(&mut self.text, redo) {
                     self.anchor = anchor;
@@ -302,13 +302,13 @@ impl FindInput {
                     cx.emit(QueryChanged);
                 }
             }
-            (true, "a") => self.select_all(cx),
-            (true, "v") => {
+            (true, "a") if !modifiers.shift => self.select_all(cx),
+            (true, "v") if !modifiers.shift => {
                 if let Some(value) = cx.read_from_clipboard().and_then(|item| item.text()) {
                     self.replace(None, &value, false, None, cx);
                 }
             }
-            (true, "c" | "x") => {
+            (true, "c" | "x") if !modifiers.shift => {
                 if !self.secret && !range.is_empty() {
                     cx.write_to_clipboard(ClipboardItem::new_string(self.text[range].to_owned()));
                     if key.key == "x" {

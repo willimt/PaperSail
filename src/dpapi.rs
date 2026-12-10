@@ -60,9 +60,17 @@ pub(crate) fn protect(data: &[u8], entropy_bytes: &[u8], encode: bool) -> Result
     if ok == 0 {
         return Err(std::io::Error::last_os_error().to_string());
     }
-    let bytes = unsafe { std::slice::from_raw_parts(dest.data, dest.len as usize).to_vec() };
-    unsafe {
-        LocalFree(dest.data.cast());
+    let bytes = if dest.len == 0 {
+        Vec::new()
+    } else if dest.data.is_null() {
+        return Err(tr("系统返回了空的加密缓冲区。").into());
+    } else {
+        unsafe { std::slice::from_raw_parts(dest.data, dest.len as usize).to_vec() }
+    };
+    if !dest.data.is_null() {
+        unsafe {
+            LocalFree(dest.data.cast());
+        }
     }
     Ok(bytes)
 }
@@ -86,5 +94,8 @@ mod tests {
         assert_ne!(encrypted.as_slice(), secret);
         assert_eq!(decrypt(&encrypted, b"entropy-a").unwrap(), secret);
         assert!(decrypt(&encrypted, b"entropy-b").is_err());
+
+        let empty_encrypted = encrypt(b"", b"entropy-a").unwrap();
+        assert_eq!(decrypt(&empty_encrypted, b"entropy-a").unwrap(), b"");
     }
 }

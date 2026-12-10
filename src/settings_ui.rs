@@ -519,8 +519,9 @@ impl Reader {
                 let changed = latest != self.prefs;
                 set_language(latest.language);
                 updates::set_automatic(latest.auto_check_updates, cx);
-                self.apply_preferences(latest, cx);
+                self.apply_preferences(latest.clone(), cx);
                 if changed {
+                    ai::sync_from_preferences(&latest, cx);
                     self.notify_settings_changed(cx);
                 }
             }
@@ -574,11 +575,11 @@ impl Reader {
         .detach();
     }
 
-    pub(crate) fn set_preference(
+    pub(crate) fn try_set_preference(
         &mut self,
         cx: &mut Context<Self>,
         change: impl FnOnce(&mut Preferences),
-    ) {
+    ) -> Result<(), String> {
         match Preferences::update(change) {
             Ok(next) => {
                 set_language(next.language);
@@ -586,10 +587,23 @@ impl Reader {
                 self.apply_preferences(next, cx);
                 self.message.clear();
                 self.notify_settings_changed(cx);
+                cx.notify();
+                Ok(())
             }
-            Err(error) => self.message = error,
+            Err(error) => {
+                self.message = error.clone();
+                cx.notify();
+                Err(error)
+            }
         }
-        cx.notify();
+    }
+
+    pub(crate) fn set_preference(
+        &mut self,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut Preferences),
+    ) {
+        let _ = self.try_set_preference(cx, change);
     }
 
     pub(in crate::settings_ui) fn settings_view(

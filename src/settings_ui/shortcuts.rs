@@ -136,6 +136,8 @@ fn search_term(term: &str) -> SearchTerm {
         "right" | "右" => "→",
         "up" | "上" => "↑",
         "down" | "下" => "↓",
+        "pgup" | "pageup" => "page up",
+        "pgdn" | "pagedown" => "page down",
         "del" => "delete",
         "return" => "enter",
         "escape" => "esc",
@@ -145,7 +147,16 @@ fn search_term(term: &str) -> SearchTerm {
     let complete = key.chars().count() == 1
         || matches!(
             key,
-            "home" | "end" | "enter" | "esc" | "tab" | "delete" | "space" | "wheel"
+            "home"
+                | "end"
+                | "enter"
+                | "esc"
+                | "tab"
+                | "delete"
+                | "space"
+                | "wheel"
+                | "page up"
+                | "page down"
         )
         || is_function_key(key);
     SearchTerm::Binding {
@@ -155,9 +166,6 @@ fn search_term(term: &str) -> SearchTerm {
 }
 
 fn search_terms(query: &str) -> Vec<SearchTerm> {
-    if CATEGORY.matches(query) {
-        return Vec::new();
-    }
     let normalized = query
         .to_lowercase()
         .replace('＋', "+")
@@ -222,13 +230,29 @@ fn matches(
 }
 
 pub(super) fn has_match(query: &str, shortcuts: &ShortcutOverrides) -> bool {
-    let terms = search_terms(query);
+    let terms = effective_terms(query, shortcuts);
     GROUPS.iter().any(|group| {
         group
             .entries
             .iter()
             .any(|entry| matches(&terms, group, entry, shortcuts))
     })
+}
+
+fn effective_terms(query: &str, shortcuts: &ShortcutOverrides) -> Vec<SearchTerm> {
+    let terms = search_terms(query);
+    if !terms.is_empty()
+        && CATEGORY.matches(&query.to_lowercase())
+        && !GROUPS.iter().any(|group| {
+            group
+                .entries
+                .iter()
+                .any(|entry| matches(&terms, group, entry, shortcuts))
+        })
+    {
+        return Vec::new();
+    }
+    terms
 }
 
 fn keycap(label: SharedString, customized: bool, colors: Colors) -> Div {
@@ -305,7 +329,7 @@ pub(super) fn page(
 ) -> Div {
     let shortcuts = &reader.prefs.shortcuts;
     let language = reader.prefs.language;
-    let terms = search_terms(query);
+    let terms = effective_terms(query, shortcuts);
     let english = language.is_english();
     let editor_state = editor.read(cx);
 
@@ -646,7 +670,7 @@ pub(super) fn page(
 
 #[cfg(test)]
 mod tests {
-    use super::{GROUPS, has_match, matches, search_terms};
+    use super::{GROUPS, SearchTerm, has_match, matches, search_terms};
     use crate::shortcuts::{KeyChord, ShortcutAction, ShortcutOverrides};
 
     #[test]
@@ -659,9 +683,23 @@ mod tests {
             "keyboard ctrl ＋ shift ＋ t",
             "截图 ctrl+s",
             "Ctrl+滚轮",
+            "cut",
+            "key",
         ] {
             assert!(has_match(query, shortcuts), "{query}");
         }
+        assert!(
+            search_terms("cut")
+                .iter()
+                .all(|t| matches!(t, SearchTerm::Text(s) if s == "cut"))
+        );
+        assert!(has_match("cut", shortcuts));
+        let mut custom = shortcuts.clone();
+        custom.set_bindings(
+            ShortcutAction::NextTab,
+            vec![KeyChord::parse("Ctrl+PageDown").unwrap()],
+        );
+        assert!(has_match("Ctrl+PgDn", &custom));
         let terms = &search_terms("ctrl+s");
         let results: Vec<_> = GROUPS
             .iter()
