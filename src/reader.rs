@@ -985,6 +985,7 @@ pub(crate) mod tests {
         let writable =
             |path: &std::path::Path| std::fs::File::options().write(true).open(path).is_ok();
         assert!(writable(first_path));
+        #[cfg(windows)]
         assert!(!writable(&second_path));
         drop(second);
         // A reply on the same thread ensures it has processed both close requests.

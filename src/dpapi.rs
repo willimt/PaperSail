@@ -139,7 +139,7 @@ mod platform {
             return None;
         }
         let mut out = [0u8; 32];
-        for (idx, pair) in s.as_bytes().chunks_exact(2).enumerate() {
+        for (idx, pair) in s.as_bytes().as_chunks::<2>().0.iter().enumerate() {
             let pair_str = std::str::from_utf8(pair).ok()?;
             out[idx] = u8::from_str_radix(pair_str, 16).ok()?;
         }
