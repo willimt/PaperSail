@@ -636,6 +636,7 @@ fn commit_pdf_file(staged: &Path, dest: &Path, nonce: &str) -> Result<(), String
     }
     #[cfg(not(windows))]
     {
+        let _ = nonce;
         fs::rename(staged, dest).map_err(|e| e.to_string())
     }
 }

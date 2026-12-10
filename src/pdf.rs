@@ -151,7 +151,7 @@ impl Drop for Module {
 // The symbol names and C ABI match PDFium's public/fpdf{view,_text}.h.
 macro_rules! pdf_symbols {
     ($($name:ident : fn($($arg:ty),*) $(-> $ret:ty)?),+ $(,)?) => {
-        #[allow(non_snake_case)]
+        #[allow(non_snake_case, dead_code)]
         struct Api { $($name: unsafe extern "system" fn($($arg),*) $(-> $ret)?),+ }
 
         impl Api {
@@ -399,6 +399,7 @@ impl PdfEngine {
         }
     }
 
+    #[cfg(windows)]
     pub(crate) fn load_or_reuse(
         slot: &mut Option<Self>,
         path: &Path,
@@ -633,6 +634,7 @@ fn page_point(api: &Api, page: Raw, x: f64, y: f64) -> Result<(f64, f64), String
 }
 
 impl PdfDocument {
+    #[cfg(windows)]
     pub(crate) fn password_str(&self) -> Option<&str> {
         self.password.as_ref().and_then(|p| p.to_str().ok())
     }
@@ -716,6 +718,7 @@ impl PdfDocument {
         self.render_page(index, page.raw, size, 1, false)
     }
 
+    #[cfg(windows)]
     fn render_with_flags(
         &self,
         index: usize,

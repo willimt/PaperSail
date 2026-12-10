@@ -20,8 +20,10 @@ const TYPST_BIN_NAME: &str = "typst.exe";
 #[cfg(not(windows))]
 const TYPST_BIN_NAME: &str = "typst";
 
+#[cfg(windows)]
 pub const TYPST_DOWNLOAD_URL: &str =
     "https://github.com/typst/typst/releases/download/v0.14.2/typst-x86_64-pc-windows-msvc.zip";
+#[cfg(windows)]
 pub const TYPST_EXE_SHA256: &str =
     "1bfcabe2756657587c5f879041b55265c2a954c2ba8125ada842d2a33b371695";
 

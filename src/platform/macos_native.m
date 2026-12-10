@@ -26,20 +26,10 @@ void papersail_macos_free_str(char *p) {
 
 char *papersail_macos_ocr_languages(void) {
     @autoreleasepool {
-        NSArray<NSString *> *langs = nil;
         NSError *err = nil;
-        if (@available(macOS 13.0, *)) {
-            langs = [VNRecognizeTextRequest
-                supportedRecognitionLanguagesForTextRecognitionLevel:VNRequestTextRecognitionLevelAccurate
-                                                          revision:VNRecognizeTextRequestRevision3
-                                                             error:&err];
-        }
-        if (!langs || langs.count == 0) {
-            err = nil;
-            VNRecognizeTextRequest *req = [[VNRecognizeTextRequest alloc] init];
-            req.recognitionLevel = VNRequestTextRecognitionLevelAccurate;
-            langs = [req supportedRecognitionLanguagesAndReturnError:&err];
-        }
+        VNRecognizeTextRequest *req = [[VNRecognizeTextRequest alloc] init];
+        req.recognitionLevel = VNRequestTextRecognitionLevelAccurate;
+        NSArray<NSString *> *langs = [req supportedRecognitionLanguagesAndReturnError:&err];
         if (!langs) {
             return dup_nsstring(@"");
         }

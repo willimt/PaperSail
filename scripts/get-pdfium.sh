@@ -39,7 +39,7 @@ case "$TARGET" in
     LIB_NAME="libpdfium.dylib"
     ;;
   mac-x64)
-    HASH="b29bbfe37efcad5b443fa3556c0485ec96fc1992d5b19d84df49d84fbed1d0d2"
+    HASH="b29bbfe37efcad5b443fa3556c0485ec96fc1992d5b19d84df49d48fbed1d0d2"
     LIB_NAME="libpdfium.dylib"
     ;;
   linux-x64)

@@ -147,6 +147,7 @@ impl PdfDocument {
             Ok(())
         }
     }
+    #[cfg(windows)]
     fn safe_bitmap_width(&self, page: usize, long_edge: u32) -> Result<u32, String> {
         let (w, h) = self.page_size(page)?;
         Ok((long_edge as f64 * (w / h).min(1.)).round().max(1.) as u32)

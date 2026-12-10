@@ -22,7 +22,8 @@ use windows::Win32::{
 #[cfg(windows)]
 pub(crate) type NativeOwner = HWND;
 #[cfg(not(windows))]
-pub(crate) type NativeOwner = ();
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct NativeOwner;
 
 #[cfg(windows)]
 pub(crate) fn native_handle(window: &Window) -> Result<NativeOwner> {
@@ -36,7 +37,7 @@ pub(crate) fn native_handle(window: &Window) -> Result<NativeOwner> {
 
 #[cfg(not(windows))]
 pub(crate) fn native_handle(_window: &Window) -> Result<NativeOwner> {
-    Ok(())
+    Ok(NativeOwner)
 }
 
 #[cfg(windows)]
@@ -83,7 +84,7 @@ pub(crate) fn attach_to_owner(window: &Window, owner: NativeOwner) -> Result<Nat
 
 #[cfg(not(windows))]
 pub(crate) fn attach_to_owner(_window: &Window, _owner: NativeOwner) -> Result<NativeOwner> {
-    Ok(())
+    Ok(NativeOwner)
 }
 
 #[cfg(windows)]

@@ -1096,6 +1096,7 @@ fn active_version(root: &Path) -> Result<(PathBuf, Manifest), String> {
 
 const RESTART_WAIT_PID_ENV: &str = "PAPERSAIL_RESTART_WAIT_PID";
 
+#[cfg(any(windows, test))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct TaskbarIdentity {
     pub app_id: String,
@@ -1104,6 +1105,7 @@ pub(crate) struct TaskbarIdentity {
     pub icon_resource: String,
 }
 
+#[cfg(any(windows, test))]
 pub(crate) fn taskbar_identity_for(current_exe: &Path) -> Option<TaskbarIdentity> {
     let running_dir = current_exe.parent()?;
     let root = install_root(running_dir);
