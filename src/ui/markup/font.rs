@@ -1,9 +1,5 @@
 use super::*;
-use std::{cell::RefCell, ffi::OsString, os::windows::ffi::OsStringExt};
-use windows::{
-    Win32::Graphics::DirectWrite::*,
-    core::{HSTRING, Interface},
-};
+use std::cell::RefCell;
 
 // Keep the last selected font mapped to its collection index. Switching boxes
 // must not accumulate large CJK font files for the lifetime of the reader.
@@ -30,7 +26,13 @@ pub(super) fn face_data(family: &str) -> Result<Rc<FaceData>, String> {
     })
 }
 
+#[cfg(windows)]
 fn load_face(family: &str) -> gpui::Result<FaceData> {
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt};
+    use windows::{
+        Win32::Graphics::DirectWrite::*,
+        core::{HSTRING, Interface},
+    };
     // Resolve the regular face through Windows so user-installed fonts and
     // localized family names use the same file and TTC index as the editor.
     unsafe {
@@ -71,4 +73,32 @@ fn load_face(family: &str) -> gpui::Result<FaceData> {
             .map_err(|_| std::io::Error::other("Unsupported font format"))?;
         Ok((bytes, index))
     }
+}
+
+#[cfg(not(windows))]
+fn load_face(family: &str) -> gpui::Result<FaceData> {
+    use std::sync::OnceLock;
+    static DB: OnceLock<fontdb::Database> = OnceLock::new();
+    let db = DB.get_or_init(|| {
+        let mut db = fontdb::Database::new();
+        db.load_system_fonts();
+        db
+    });
+    let query = fontdb::Query {
+        families: &[fontdb::Family::Name(family)],
+        weight: fontdb::Weight::NORMAL,
+        stretch: fontdb::Stretch::Normal,
+        style: fontdb::Style::Normal,
+    };
+    let id = db
+        .query(&query)
+        .ok_or_else(|| std::io::Error::other(family.to_owned()))?;
+    let loaded = db
+        .with_face_data(id, |bytes, index| {
+            ttf_parser::Face::parse(bytes, index)
+                .map_err(|_| std::io::Error::other("Unsupported font format"))?;
+            Ok::<FaceData, std::io::Error>((bytes.to_vec(), index))
+        })
+        .ok_or_else(|| std::io::Error::other("Missing font file"))??;
+    Ok(loaded)
 }

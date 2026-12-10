@@ -546,12 +546,7 @@ impl Reader {
                     .py_2()
                     .border_b_1()
                     .border_color(c.line)
-                    .child(
-                        div()
-                            .font_family("Segoe MDL2 Assets")
-                            .text_color(c.muted)
-                            .child("\u{e721}"),
-                    )
+                    .child(crate::icons::icon_colored("\u{e721}", 13., c.muted))
                     .child(div().min_w_0().flex_1().child(self.palette.input.clone()))
                     .child(self.header_button(
                         ("close-command-palette", "\u{e711}", tr("关闭（Esc）")),

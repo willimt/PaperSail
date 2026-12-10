@@ -48,12 +48,17 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "正在检测 Typst…" => "Checking Typst…",
         "正在读取 Markdown 文件…" => "Inspecting Markdown files…",
         "未检测到 typst.exe" => "typst.exe not found",
+        "未检测到 typst" => "typst not found",
         "未找到 Typst（typst.exe），请先点击「自动下载 Typst」或手动指定路径。" => {
             "typst.exe not found. Click Download Typst or Browse to select it first."
+        }
+        "未找到 Typst（typst），请先点击「自动下载 Typst」或手动指定路径。" => {
+            "typst not found. Click Download Typst or Browse to select it first."
         }
         "自动下载 Typst" => "Download Typst",
         "手动指定…" => "Browse…",
         "选择 typst.exe" => "Select typst.exe",
+        "选择 typst" => "Select typst",
         "正在下载 Typst…" => "Downloading Typst…",
         "Typst 下载并校验完成。" => "Typst downloaded and verified.",
         "导入 .typ…" => "Import .typ…",

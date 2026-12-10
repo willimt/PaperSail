@@ -1,12 +1,5 @@
 use crate::i18n::tr;
-use sha2::{Digest, Sha256};
-use windows::Win32::Security::Cryptography::{
-    BCRYPT_ALG_HANDLE, BCRYPT_ECCKEY_BLOB, BCRYPT_ECCPUBLIC_BLOB, BCRYPT_ECDSA_P256_ALGORITHM,
-    BCRYPT_ECDSA_PUBLIC_P256_MAGIC, BCRYPT_FLAGS, BCRYPT_KEY_HANDLE,
-    BCRYPT_OPEN_ALGORITHM_PROVIDER_FLAGS, BCryptCloseAlgorithmProvider, BCryptDestroyKey,
-    BCryptImportKeyPair, BCryptOpenAlgorithmProvider, BCryptVerifySignature,
-};
-use windows::core::PCWSTR;
+use ring::signature::{ECDSA_P256_SHA256_FIXED, UnparsedPublicKey};
 
 const P256_SPKI_PREFIX: [u8; 26] = [
     0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a,
@@ -18,25 +11,7 @@ pub(super) fn configured_public_key() -> Option<&'static str> {
 }
 
 pub(super) fn validate_public_key(public_key_b64: &str) -> Result<(), String> {
-    ecc_public_blob(public_key_b64).map(|_| ())
-}
-
-struct AlgHandle(BCRYPT_ALG_HANDLE);
-impl Drop for AlgHandle {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = BCryptCloseAlgorithmProvider(self.0, 0);
-        }
-    }
-}
-
-struct KeyHandle(BCRYPT_KEY_HANDLE);
-impl Drop for KeyHandle {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = BCryptDestroyKey(self.0);
-        }
-    }
+    extract_public_key_point(public_key_b64).map(|_| ())
 }
 
 fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
@@ -82,7 +57,7 @@ fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-fn ecc_public_blob(public_key_b64: &str) -> Result<[u8; 72], String> {
+fn extract_public_key_point(public_key_b64: &str) -> Result<[u8; 65], String> {
     let raw = decode_base64(public_key_b64)?;
     let point = if raw.len() == 65 {
         raw.as_slice()
@@ -94,15 +69,9 @@ fn ecc_public_blob(public_key_b64: &str) -> Result<[u8; 72], String> {
     if point[0] != 0x04 {
         return Err(tr("更新签名公钥无效").into());
     }
-    let header = BCRYPT_ECCKEY_BLOB {
-        dwMagic: BCRYPT_ECDSA_PUBLIC_P256_MAGIC,
-        cbKey: 32,
-    };
-    let mut blob = [0u8; 72];
-    blob[..4].copy_from_slice(&header.dwMagic.to_le_bytes());
-    blob[4..8].copy_from_slice(&header.cbKey.to_le_bytes());
-    blob[8..].copy_from_slice(&point[1..]);
-    Ok(blob)
+    let mut out = [0u8; 65];
+    out.copy_from_slice(point);
+    Ok(out)
 }
 
 pub(super) fn verify_manifest(
@@ -115,43 +84,18 @@ pub(super) fn verify_manifest(
     if sig.len() != 64 {
         return Err(tr("更新签名校验失败").into());
     }
-    let blob = ecc_public_blob(public_key_b64)?;
-    let digest = Sha256::digest(manifest_bytes);
-
-    let mut alg = BCRYPT_ALG_HANDLE::default();
-    unsafe {
-        BCryptOpenAlgorithmProvider(
-            &mut alg,
-            BCRYPT_ECDSA_P256_ALGORITHM,
-            PCWSTR::null(),
-            BCRYPT_OPEN_ALGORITHM_PROVIDER_FLAGS(0),
-        )
-        .ok()
-        .map_err(|_| tr("无法初始化更新签名校验"))?;
-    }
-    let alg = AlgHandle(alg);
-
-    let mut key = BCRYPT_KEY_HANDLE::default();
-    unsafe {
-        BCryptImportKeyPair(alg.0, None, BCRYPT_ECCPUBLIC_BLOB, &mut key, &blob, 0)
-            .ok()
-            .map_err(|_| tr("更新签名公钥无效"))?;
-    }
-    let key = KeyHandle(key);
-
-    let status = unsafe { BCryptVerifySignature(key.0, None, &digest, &sig, BCRYPT_FLAGS(0)) };
-    if status.is_err() {
-        return Err(tr("更新清单签名校验失败，已拒绝安装。").into());
-    }
-    Ok(())
+    let point = extract_public_key_point(public_key_b64)?;
+    let verifier = UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, &point);
+    verifier
+        .verify(manifest_bytes, &sig)
+        .map_err(|_| tr("更新清单签名校验失败，已拒绝安装。").into())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows::Win32::Security::Cryptography::{
-        BCryptExportKey, BCryptFinalizeKeyPair, BCryptGenerateKeyPair, BCryptSignHash,
-    };
+    use ring::rand::SystemRandom;
+    use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
 
     fn encode_base64(bytes: &[u8]) -> String {
         const TABLE: &[u8; 64] =
@@ -179,71 +123,26 @@ mod tests {
     }
 
     fn generate_and_sign(payload: &[u8]) -> (String, String, String) {
-        let mut alg = BCRYPT_ALG_HANDLE::default();
-        unsafe {
-            BCryptOpenAlgorithmProvider(
-                &mut alg,
-                BCRYPT_ECDSA_P256_ALGORITHM,
-                PCWSTR::null(),
-                BCRYPT_OPEN_ALGORITHM_PROVIDER_FLAGS(0),
-            )
-            .ok()
-            .unwrap();
-        }
-        let alg = AlgHandle(alg);
+        let rng = SystemRandom::new();
+        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
+        let key_pair =
+            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
+                .unwrap();
 
-        let mut key = BCRYPT_KEY_HANDLE::default();
-        unsafe {
-            BCryptGenerateKeyPair(alg.0, &mut key, 256, 0).ok().unwrap();
-            BCryptFinalizeKeyPair(key, 0).ok().unwrap();
-        }
-        let key = KeyHandle(key);
-
-        let mut blob = [0u8; 72];
-        let mut exported = 0u32;
-        unsafe {
-            BCryptExportKey(
-                key.0,
-                None,
-                BCRYPT_ECCPUBLIC_BLOB,
-                Some(&mut blob),
-                &mut exported,
-                0,
-            )
-            .ok()
-            .unwrap();
-        }
-        assert_eq!(exported, 72);
-
-        let mut sec1 = [0u8; 65];
-        sec1[0] = 0x04;
-        sec1[1..].copy_from_slice(&blob[8..]);
+        let sec1 = key_pair.public_key().as_ref();
+        assert_eq!(sec1.len(), 65);
 
         let mut spki = Vec::with_capacity(P256_SPKI_PREFIX.len() + 65);
         spki.extend_from_slice(&P256_SPKI_PREFIX);
-        spki.extend_from_slice(&sec1);
+        spki.extend_from_slice(sec1);
 
-        let digest = Sha256::digest(payload);
-        let mut sig = [0u8; 64];
-        let mut sig_len = 0u32;
-        unsafe {
-            BCryptSignHash(
-                key.0,
-                None,
-                &digest,
-                Some(&mut sig),
-                &mut sig_len,
-                BCRYPT_FLAGS(0),
-            )
-            .ok()
-            .unwrap();
-        }
-        assert_eq!(sig_len, 64);
+        let sig = key_pair.sign(&rng, payload).unwrap();
+        assert_eq!(sig.as_ref().len(), 64);
 
         (
-            encode_base64(&sec1),
+            encode_base64(sec1),
             encode_base64(&spki),
-            encode_base64(&sig),
+            encode_base64(sig.as_ref()),
         )
     }
 

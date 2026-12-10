@@ -557,16 +557,21 @@ mod tests {
 
     #[test]
     fn incremental_updates_require_a_packaged_launcher() {
+        let exe_name = if cfg!(windows) {
+            "PaperSail.exe"
+        } else {
+            "papersail"
+        };
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
-        let exe = root.join("PaperSail.exe");
+        let exe = root.join(exe_name);
         fs::write(&exe, []).unwrap();
         assert_eq!(packaged_directory(&exe), None);
         fs::write(root.join("PaperSail.portable"), []).unwrap();
         assert_eq!(packaged_directory(&exe).as_deref(), Some(root));
         let active = root.join("PaperSailVersions").join("a".repeat(64));
         assert_eq!(
-            packaged_directory(&active.join("PaperSail.exe")).as_deref(),
+            packaged_directory(&active.join(exe_name)).as_deref(),
             Some(active.as_path())
         );
     }

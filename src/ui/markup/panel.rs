@@ -89,11 +89,7 @@ impl Reader {
                 row()
                     .px(px(5.))
                     .text_color(c.accent)
-                    .child(
-                        div()
-                            .font_family("Segoe MDL2 Assets")
-                            .child(drawing_icon(mode)),
-                    )
+                    .child(crate::icons::icon(drawing_icon(mode), 13.))
                     .child(
                         div()
                             .text_size(gpui::rems(12. / 16.))
@@ -581,14 +577,7 @@ impl Reader {
                                 .hover(move |s| s.bg(c.muted.opacity(0.11)))
                                 .focus(move |s| s.bg(c.selection_background(0.15)))
                                 .tooltip(move |_, cx| cx.new(|_| SummaryTip(tip.clone(), c)).into())
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .font_family("Segoe MDL2 Assets")
-                                        .text_size(gpui::rems(11. / 16.))
-                                        .text_color(icon_color)
-                                        .child(glyph),
-                                )
+                                .child(crate::icons::icon_colored(glyph, 11., icon_color))
                                 .child(
                                     div()
                                         .min_w_0()

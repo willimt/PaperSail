@@ -5,6 +5,11 @@ use gpui::{prelude::*, *};
 const TOP_RESIZE_INSET: f32 = 4.;
 pub(super) const ZEN_BAR_HEIGHT: f32 = 28.;
 
+pub(crate) fn macos_traffic_light_spacer(window: &Window) -> Option<Div> {
+    (cfg!(target_os = "macos") && !window.is_fullscreen())
+        .then(|| div().w(px(76.)).h_full().flex_none())
+}
+
 impl Reader {
     pub(super) fn zen_title_bar(&self, c: Colors, window: &Window, cx: &Context<Self>) -> Div {
         div()
@@ -14,6 +19,9 @@ impl Reader {
             .items_center()
             .pl(px(6.))
             .bg(c.canvas)
+            .when_some(macos_traffic_light_spacer(window), |bar, spacer| {
+                bar.child(spacer)
+            })
             .child(self.header_button(
                 ("exit-zen", "\u{e72b}", tr("退出禅模式（Esc）")),
                 Some(tr("退出禅模式")),
@@ -52,6 +60,9 @@ impl Reader {
             })
             .border_b_1()
             .border_color(colors.line)
+            .when_some(macos_traffic_light_spacer(window), |bar, spacer| {
+                bar.child(spacer)
+            })
             .child(
                 drag_region().child(
                     div()
@@ -87,6 +98,9 @@ pub(super) fn drag_region() -> Div {
 }
 
 pub(super) fn caption_controls(c: Colors, window: &Window, _: &Context<Reader>) -> Div {
+    if cfg!(target_os = "macos") {
+        return div().flex_none();
+    }
     let maximized = window.is_maximized();
     let ink = if window.is_window_active() {
         c.ink
@@ -96,13 +110,13 @@ pub(super) fn caption_controls(c: Colors, window: &Window, _: &Context<Reader>) 
     let inset = if maximized { 0. } else { TOP_RESIZE_INSET };
     let mut controls = div().h_full().flex_none().flex();
     for (id, glyph, area) in [
-        ("caption-minimize", '\u{e921}', WindowControlArea::Min),
+        ("caption-minimize", "\u{e921}", WindowControlArea::Min),
         (
             "caption-maximize",
-            if maximized { '\u{e923}' } else { '\u{e922}' },
+            if maximized { "\u{e923}" } else { "\u{e922}" },
             WindowControlArea::Max,
         ),
-        ("caption-close", '\u{e8bb}', WindowControlArea::Close),
+        ("caption-close", "\u{e8bb}", WindowControlArea::Close),
     ] {
         let is_close = area == WindowControlArea::Close;
         let native_hover = area == WindowControlArea::Max;
@@ -112,6 +126,9 @@ pub(super) fn caption_controls(c: Colors, window: &Window, _: &Context<Reader>) 
                 .relative()
                 .w(px(46.))
                 .h_full()
+                .flex()
+                .items_center()
+                .justify_center()
                 .text_color(ink)
                 .hover(move |style| {
                     if is_close {
@@ -125,25 +142,7 @@ pub(super) fn caption_controls(c: Colors, window: &Window, _: &Context<Reader>) 
                 .when(!native_hover, |d| {
                     d.on_mouse_move(|_, _, cx| cx.stop_propagation())
                 })
-                .child(
-                    canvas(
-                        |_, _, _| (),
-                        move |bounds, (), window, cx| {
-                            // Text elements shape before hover styles are resolved.
-                            // Paint the symbol in the same hover color as its surface.
-                            let glyph: SharedString = glyph.to_string().into();
-                            let mut run = window.text_style().to_run(glyph.len());
-                            run.font = font("Segoe MDL2 Assets");
-                            let line =
-                                window
-                                    .text_system()
-                                    .shape_line(glyph, px(10.), &[run], None);
-                            let origin = point(bounds.center().x - line.width * 0.5, bounds.top());
-                            let _ = line.paint(origin, bounds.size.height, window, cx);
-                        },
-                    )
-                    .size_full(),
-                )
+                .child(crate::icons::icon_px(glyph, 11.))
                 // Only the native hit area has a top inset so the entire button
                 // can be painted while Windows keeps its resize edge.
                 .child(

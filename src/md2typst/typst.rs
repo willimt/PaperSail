@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+#[cfg(windows)]
 use zip::ZipArchive;
 
 #[cfg(windows)]
@@ -14,10 +15,60 @@ use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+#[cfg(windows)]
+const TYPST_BIN_NAME: &str = "typst.exe";
+#[cfg(not(windows))]
+const TYPST_BIN_NAME: &str = "typst";
+
 pub const TYPST_DOWNLOAD_URL: &str =
     "https://github.com/typst/typst/releases/download/v0.14.2/typst-x86_64-pc-windows-msvc.zip";
 pub const TYPST_EXE_SHA256: &str =
     "1bfcabe2756657587c5f879041b55265c2a954c2ba8125ada842d2a33b371695";
+
+#[cfg(not(windows))]
+fn typst_archive_spec() -> Option<(&'static str, &'static str)> {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        Some((
+            "https://github.com/typst/typst/releases/download/v0.14.2/typst-aarch64-apple-darwin.tar.xz",
+            "470aa49a2298d20b65c119a10e4ff8808550453e0cb4d85625b89caf0cedf048",
+        ))
+    }
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    {
+        Some((
+            "https://github.com/typst/typst/releases/download/v0.14.2/typst-x86_64-apple-darwin.tar.xz",
+            "4e91d8e1e33ab164f949c5762e01ee3faa585c8615a2a6bd5e3677fa8506b249",
+        ))
+    }
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        Some((
+            "https://github.com/typst/typst/releases/download/v0.14.2/typst-x86_64-unknown-linux-musl.tar.xz",
+            "a6044cbad2a954deb921167e257e120ac0a16b20339ec01121194ff9d394996d",
+        ))
+    }
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    {
+        Some((
+            "https://github.com/typst/typst/releases/download/v0.14.2/typst-aarch64-unknown-linux-musl.tar.xz",
+            "491b101aa40a3a7ea82a3f8a6232cabb4e6a7e233810082e5ac812d43fdcd47a",
+        ))
+    }
+    #[cfg(not(any(
+        all(
+            target_os = "macos",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ),
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+    )))]
+    {
+        None
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct TypstCompileResult {
@@ -38,13 +89,13 @@ pub fn data_tools_dir() -> Result<PathBuf, String> {
 }
 
 pub fn data_typst_path() -> Result<PathBuf, String> {
-    Ok(data_tools_dir()?.join("typst.exe"))
+    Ok(data_tools_dir()?.join(TYPST_BIN_NAME))
 }
 
 fn find_in_path() -> Option<PathBuf> {
     let path_var = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&path_var) {
-        let candidate = dir.join("typst.exe");
+        let candidate = dir.join(TYPST_BIN_NAME);
         if candidate.is_file() {
             return Some(candidate);
         }
@@ -71,13 +122,13 @@ pub fn resolve_typst_binary(configured_path: &str) -> (Option<PathBuf>, TypstSou
     if let Ok(exe) = std::env::current_exe()
         && let Some(exe_dir) = exe.parent()
     {
-        let beside = exe_dir.join("tools").join("typst.exe");
+        let beside = exe_dir.join("tools").join(TYPST_BIN_NAME);
         if beside.is_file() {
             return (Some(beside), TypstSource::PortableTools);
         }
         let root_tools = crate::update::install_root(exe_dir)
             .join("tools")
-            .join("typst.exe");
+            .join(TYPST_BIN_NAME);
         if root_tools.is_file() {
             return (Some(root_tools), TypstSource::PortableTools);
         }
@@ -104,9 +155,15 @@ pub fn check_typst_version(configured_path: &str) -> TypstStatus {
             path: String::new(),
             version: String::new(),
             source: TypstSource::None,
+            #[cfg(windows)]
             error: Some(crate::tr_format!(
                 "未找到 Typst（typst.exe），可点击「自动下载」或手动指定路径。",
                 "typst.exe not found. Click Download Typst or Browse to locate it."
+            )),
+            #[cfg(not(windows))]
+            error: Some(crate::tr_format!(
+                "未找到 Typst（typst），可点击「自动下载」或手动指定路径。",
+                "typst not found. Click Download Typst or Browse to locate it."
             )),
         };
     };
@@ -230,6 +287,7 @@ pub fn compile_typst(
     let Some(bin_path) = bin else {
         return TypstCompileResult {
             success: false,
+            #[cfg(windows)]
             diagnostics: vec![DiagnosticItem {
                 severity: DiagnosticSeverity::Error,
                 message: crate::tr_format!(
@@ -242,6 +300,21 @@ pub fn compile_typst(
                 hint: Some(crate::tr_format!(
                     "请点击「自动下载 Typst」或在设置中指定 typst.exe 路径。",
                     "Click Download Typst or Browse to select typst.exe."
+                )),
+            }],
+            #[cfg(not(windows))]
+            diagnostics: vec![DiagnosticItem {
+                severity: DiagnosticSeverity::Error,
+                message: crate::tr_format!(
+                    "未找到 Typst 可执行文件（typst）",
+                    "Typst executable (typst) not found"
+                ),
+                file: None,
+                line: None,
+                column: None,
+                hint: Some(crate::tr_format!(
+                    "请点击「自动下载 Typst」或在设置中指定 typst 路径。",
+                    "Click Download Typst or Browse to select typst."
                 )),
             }],
         };
@@ -503,13 +576,94 @@ pub fn download_typst(
 
 #[cfg(not(windows))]
 pub fn download_typst(
-    _cancel: &AtomicBool,
-    _on_progress: &(dyn Fn(u64, Option<u64>) + Send + Sync),
+    cancel: &AtomicBool,
+    on_progress: &(dyn Fn(u64, Option<u64>) + Send + Sync),
 ) -> Result<PathBuf, String> {
-    Err(crate::tr_format!(
-        "仅支持在 Windows 自动下载 Typst。",
-        "Automatic Typst download is only supported on Windows."
-    ))
+    let Some((url, archive_sha256)) = typst_archive_spec() else {
+        return Err(crate::tr_format!(
+            "当前平台架构暂不支持自动下载 Typst，请手动安装 typst 并指定路径。",
+            "Automatic Typst download is unavailable for this architecture. Please install typst and select its path."
+        ));
+    };
+
+    let tools_dir = data_tools_dir()?;
+    fs::create_dir_all(&tools_dir).map_err(|e| e.to_string())?;
+    let dest_exe = tools_dir.join(TYPST_BIN_NAME);
+
+    let stage_archive = tools_dir.join(format!(".typst-{}.tar.xz.part", std::process::id()));
+    let stage_exe = tools_dir.join(format!(".typst-{}.part", std::process::id()));
+    let _ = fs::remove_file(&stage_archive);
+    let _ = fs::remove_file(&stage_exe);
+
+    let result = (|| -> Result<PathBuf, String> {
+        {
+            let mut archive_writer = fs::File::create(&stage_archive).map_err(|e| e.to_string())?;
+            let http_opts = super::http::HttpRequestOptions {
+                user_agent: "PaperSail",
+                accept: None,
+                max_bytes: 64 * 1024 * 1024,
+                timeouts_ms: (10000, 15000, 15000, 30000),
+                bypass_proxy_for_loopback: false,
+                disallow_private_targets: false,
+            };
+            super::http::download_to_writer(
+                url,
+                &http_opts,
+                cancel,
+                on_progress,
+                &mut archive_writer,
+            )?;
+        }
+
+        verify_sha256_file(&stage_archive, archive_sha256)?;
+
+        let archive_file = fs::File::open(&stage_archive).map_err(|e| e.to_string())?;
+        let xz = xz2::read::XzDecoder::new(archive_file);
+        let mut archive = tar::Archive::new(xz);
+        let mut found = false;
+        let entries = archive.entries().map_err(|e| e.to_string())?;
+        for entry_res in entries {
+            let mut entry = entry_res.map_err(|e| e.to_string())?;
+            if entry.header().entry_type().is_dir() {
+                continue;
+            }
+            let path_str = entry
+                .path()
+                .map_err(|e| e.to_string())?
+                .to_string_lossy()
+                .replace('\\', "/");
+            if path_str == "typst" || path_str.ends_with("/typst") {
+                let mut out = fs::File::create(&stage_exe).map_err(|e| e.to_string())?;
+                std::io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
+                out.flush().map_err(|e| e.to_string())?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let mut perms = out.metadata().map_err(|e| e.to_string())?.permissions();
+                    perms.set_mode(0o755);
+                    out.set_permissions(perms).map_err(|e| e.to_string())?;
+                }
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            return Err(crate::tr_format!(
+                "下载包中未找到 typst。",
+                "typst was not found in the downloaded archive."
+            ));
+        }
+
+        if dest_exe.exists() {
+            let _ = fs::remove_file(&dest_exe);
+        }
+        fs::rename(&stage_exe, &dest_exe).map_err(|e| e.to_string())?;
+        Ok(dest_exe.clone())
+    })();
+
+    let _ = fs::remove_file(&stage_archive);
+    let _ = fs::remove_file(&stage_exe);
+    result
 }
 
 #[cfg(test)]

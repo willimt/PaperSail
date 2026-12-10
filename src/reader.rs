@@ -271,6 +271,7 @@ enum Command {
         Vec<usize>,
         Reply<Vec<u8>>,
     ),
+    #[cfg(windows)]
     RenderPrintPage(
         u64,
         Option<PathBuf>,
@@ -280,6 +281,7 @@ enum Command {
             Result<crate::pdf::doc_tools::print::RenderedPrintPage, String>,
         >,
     ),
+    #[cfg(windows)]
     EndPrint(std::sync::mpsc::SyncSender<()>),
     SelectText(u64, SelectionQuery, Reply<TextSelection>),
     Snapshot(
@@ -336,9 +338,9 @@ impl Command {
             | Self::Snapshot(..)
             | Self::ExportAnnotations(..)
             | Self::DocumentTool(..)
-            | Self::RenderPrintPage(..)
-            | Self::EndPrint(..)
             | Self::Measure(_, _, true, _) => Priority::Normal,
+            #[cfg(windows)]
+            Self::RenderPrintPage(..) | Self::EndPrint(..) => Priority::Normal,
         }
     }
 }
@@ -354,6 +356,7 @@ impl PdfService {
         thread::spawn(move || {
             let mut engine = None;
             let mut documents = Documents::new();
+            #[cfg(windows)]
             let mut print_snapshot: Option<(u64, u64, PathBuf, PdfDocument)> = None;
             for (tab, command) in rx {
                 let current = |id| {
@@ -371,6 +374,7 @@ impl PdfService {
                         });
                         match result {
                             Ok(doc) => {
+                                #[cfg(windows)]
                                 if print_snapshot
                                     .as_ref()
                                     .is_some_and(|(t, _, _, _)| *t == tab)
@@ -437,6 +441,7 @@ impl PdfService {
                                     can_annotate: new_doc.can_annotate(),
                                 };
                                 if reply.send(Ok(opened)).is_ok() {
+                                    #[cfg(windows)]
                                     if print_snapshot
                                         .as_ref()
                                         .is_some_and(|(t, _, _, _)| *t == tab)
@@ -472,6 +477,7 @@ impl PdfService {
                                 doc.render_tile(index, region, enhance_text, &hidden)
                             }));
                     }
+                    #[cfg(windows)]
                     Command::RenderPrintPage(id, snapshot, page, annotations, reply) => {
                         let result = current(id).and_then(|doc| {
                             if let Some(path) = snapshot {
@@ -502,6 +508,7 @@ impl PdfService {
                         });
                         let _ = reply.send(result);
                     }
+                    #[cfg(windows)]
                     Command::EndPrint(done) => {
                         if print_snapshot
                             .as_ref()
@@ -569,6 +576,7 @@ impl PdfService {
                         let _ = reply.send(result);
                     }
                     Command::Close => {
+                        #[cfg(windows)]
                         if print_snapshot
                             .as_ref()
                             .is_some_and(|(t, _, _, _)| *t == tab)
@@ -681,6 +689,7 @@ impl PdfWorker {
         self.request(|reply| Command::Measure(id, range, urgent, reply))
     }
 
+    #[cfg(windows)]
     pub fn print_handle(&self) -> PrintSender {
         PrintSender {
             tab: self.tab,
@@ -828,12 +837,14 @@ impl PdfWorker {
     }
 }
 
+#[cfg(windows)]
 #[derive(Clone)]
 pub struct PrintSender {
     tab: u64,
     tx: PrioritySender<(u64, Command)>,
 }
 
+#[cfg(windows)]
 impl PrintSender {
     pub fn render_page_blocking(
         &self,

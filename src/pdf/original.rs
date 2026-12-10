@@ -1,18 +1,25 @@
 use super::{PdfDocument, PdfEngine};
 use crate::i18n::tr;
 use same_file::Handle;
-use std::{fs, io, os::windows::ffi::OsStrExt, path::Path};
-use windows::{
-    Win32::Storage::FileSystem::{
-        MOVEFILE_WRITE_THROUGH, MoveFileExW, REPLACE_FILE_FLAGS, ReplaceFileW,
-    },
-    core::PCWSTR,
-};
+use std::{fs, io, path::Path};
 
+#[cfg(windows)]
 fn wide(p: &Path) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
     p.as_os_str().encode_wide().chain(Some(0)).collect()
 }
-fn replace(dst: &Path, src: &Path, backup: &Path) -> Result<(), String> {
+
+struct ReplaceOutcome {
+    check_backup_identity: bool,
+    expected_staged: Option<[u64; 3]>,
+}
+
+#[cfg(windows)]
+fn replace(dst: &Path, src: &Path, backup: &Path) -> Result<ReplaceOutcome, String> {
+    use windows::{
+        Win32::Storage::FileSystem::{REPLACE_FILE_FLAGS, ReplaceFileW},
+        core::PCWSTR,
+    };
     let (dst, src, backup) = (wide(dst), wide(src), wide(backup));
     unsafe {
         ReplaceFileW(
@@ -24,12 +31,71 @@ fn replace(dst: &Path, src: &Path, backup: &Path) -> Result<(), String> {
             None,
         )
     }
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+    Ok(ReplaceOutcome {
+        check_backup_identity: true,
+        expected_staged: None,
+    })
 }
+
+#[cfg(unix)]
+fn replace(dst: &Path, src: &Path, backup: &Path) -> Result<ReplaceOutcome, String> {
+    let _ = fs::remove_file(backup);
+    let backup_linked = fs::hard_link(dst, backup).is_ok();
+    if !backup_linked {
+        fs::copy(dst, backup).map_err(|e| e.to_string())?;
+    }
+    match fs::rename(src, dst) {
+        Ok(()) => Ok(ReplaceOutcome {
+            check_backup_identity: backup_linked,
+            expected_staged: None,
+        }),
+        Err(err) if err.kind() == io::ErrorKind::CrossesDevices => {
+            let parent = dst.parent().ok_or_else(|| err.to_string())?;
+            let mut staged = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+            let mut reader = fs::File::open(src).map_err(|e| e.to_string())?;
+            io::copy(&mut reader, &mut staged).map_err(|e| e.to_string())?;
+            staged.as_file().sync_all().map_err(|e| e.to_string())?;
+            let new_id = file_id(staged.as_file()).map_err(|e| e.to_string())?;
+            staged.persist(dst).map_err(|e| e.error.to_string())?;
+            let _ = fs::remove_file(src);
+            Ok(ReplaceOutcome {
+                check_backup_identity: backup_linked,
+                expected_staged: Some(new_id),
+            })
+        }
+        Err(err) => Err(err.to_string()),
+    }
+}
+
+#[cfg(windows)]
+fn move_replacing(src: &Path, dst: &Path) -> bool {
+    use windows::{
+        Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW},
+        core::PCWSTR,
+    };
+    let (old, new) = (wide(src), wide(dst));
+    unsafe {
+        MoveFileExW(
+            PCWSTR(old.as_ptr()),
+            PCWSTR(new.as_ptr()),
+            MOVEFILE_WRITE_THROUGH,
+        )
+    }
+    .is_ok()
+}
+
+#[cfg(unix)]
+fn move_replacing(src: &Path, dst: &Path) -> bool {
+    fs::rename(src, dst).is_ok()
+}
+
 fn identity(doc: &PdfDocument) -> io::Result<Handle> {
     doc._memory._file.try_clone().and_then(Handle::from_file)
 }
-fn file_id(f: &fs::File) -> io::Result<[u32; 3]> {
+
+#[cfg(windows)]
+fn file_id(f: &fs::File) -> io::Result<[u64; 3]> {
     use std::os::windows::io::AsRawHandle;
     use windows::Win32::{
         Foundation::HANDLE,
@@ -38,10 +104,17 @@ fn file_id(f: &fs::File) -> io::Result<[u32; 3]> {
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     unsafe { GetFileInformationByHandle(HANDLE(f.as_raw_handle()), &mut info) }?;
     Ok([
-        info.dwVolumeSerialNumber,
-        info.nFileIndexHigh,
-        info.nFileIndexLow,
+        u64::from(info.dwVolumeSerialNumber),
+        u64::from(info.nFileIndexHigh),
+        u64::from(info.nFileIndexLow),
     ])
+}
+
+#[cfg(unix)]
+fn file_id(f: &fs::File) -> io::Result<[u64; 3]> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = f.metadata()?;
+    Ok([meta.dev(), meta.ino(), 0])
 }
 
 impl PdfDocument {
@@ -91,12 +164,18 @@ impl PdfDocument {
             return Err(tr("原文件已被其他程序替换，请将修改另存为副本。").into());
         }
         let backup = stage.with_file_name("previous.pdf");
-        let output = replace(&self.path, stage, &backup).and_then(|()| {
-            if Handle::from_path(&backup).map_err(|e| e.to_string())? != id {
+        let mut expected_staged = staged;
+        let output = replace(&self.path, stage, &backup).and_then(|outcome| {
+            if let Some(new_id) = outcome.expected_staged {
+                expected_staged = new_id;
+            }
+            if outcome.check_backup_identity
+                && Handle::from_path(&backup).map_err(|e| e.to_string())? != id
+            {
                 return Err(tr("保存期间原文件已被其他程序替换。").into());
             }
             let reopened = open(&self.path)?;
-            if file_id(&reopened._memory._file).map_err(|e| e.to_string())? != staged {
+            if file_id(&reopened._memory._file).map_err(|e| e.to_string())? != expected_staged {
                 return Err(tr("保存期间目标文件发生变化。").into());
             }
             Ok(reopened)
@@ -105,19 +184,11 @@ impl PdfDocument {
             Ok(reopened) => Ok(reopened),
             Err(error) if backup.is_file() => {
                 let restored = match fs::File::open(&self.path).and_then(|f| file_id(&f)) {
-                    Ok(at_path) if at_path == staged => {
+                    Ok(at_path) if at_path == expected_staged => {
                         replace(&self.path, &backup, &stage.with_file_name("rejected.pdf")).is_ok()
                     }
                     Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                        let (old, new) = (wide(&backup), wide(&self.path));
-                        unsafe {
-                            MoveFileExW(
-                                PCWSTR(old.as_ptr()),
-                                PCWSTR(new.as_ptr()),
-                                MOVEFILE_WRITE_THROUGH,
-                            )
-                        }
-                        .is_ok()
+                        move_replacing(&backup, &self.path)
                     }
                     _ => false,
                 };

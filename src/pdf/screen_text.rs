@@ -1,4 +1,4 @@
-use super::{Api, GetProcAddress, Module, OwnedHandle, RasterRegion, Raw};
+use super::{Api, Module, OwnedHandle, RasterRegion, Raw};
 use std::cell::RefCell;
 use std::ffi::c_int;
 
@@ -36,7 +36,7 @@ impl TextApi {
     pub(super) fn load(module: &Module) -> Option<Self> {
         macro_rules! bind {
             ($name:literal, $fn_ty:ty) => {{
-                let address = unsafe { GetProcAddress(module.0.as_ptr(), $name.as_ptr()) };
+                let address = module.symbol($name);
                 if address.is_null() {
                     return None;
                 }
@@ -44,7 +44,7 @@ impl TextApi {
             }};
         }
         let bounds = unsafe {
-            let address = GetProcAddress(module.0.as_ptr(), c"FPDFPageObj_GetBounds".as_ptr());
+            let address = module.symbol(c"FPDFPageObj_GetBounds");
             (!address.is_null()).then(|| {
                 std::mem::transmute::<
                     Raw,

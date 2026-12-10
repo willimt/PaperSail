@@ -369,13 +369,7 @@ impl Reader {
                     .border_color(c.line)
                     .rounded_md()
                     .text_sm()
-                    .child(
-                        div()
-                            .font_family("Segoe MDL2 Assets")
-                            .text_size(gpui::rems(12. / 16.))
-                            .text_color(c.muted)
-                            .child("\u{e721}"),
-                    )
+                    .child(crate::icons::icon_colored("\u{e721}", 12., c.muted))
                     .child(div().flex_1().min_w_0().child(self.search.input.clone())),
             )
             .child(option_button(

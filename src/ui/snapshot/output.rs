@@ -62,7 +62,13 @@ impl Destination {
 
 enum Output {
     File(tempfile::NamedTempFile, Destination),
-    Clipboard { dib: Vec<u8>, png: Vec<u8> },
+    Clipboard {
+        dib: Vec<u8>,
+        png: Vec<u8>,
+        rgba: Vec<u8>,
+        width: u32,
+        height: u32,
+    },
 }
 
 impl Output {
@@ -74,10 +80,18 @@ impl Output {
             temp.as_file().sync_all().map_err(|e| e.to_string())?;
             Ok(Self::File(temp, dest))
         } else {
+            let width = image.width;
+            let height = image.height;
             let dib = clipboard::dib(&image, pixels_per_meter(dpi));
             let mut png = Vec::new();
             encode_png(&mut image, dpi, &mut png)?;
-            Ok(Self::Clipboard { dib, png })
+            Ok(Self::Clipboard {
+                dib,
+                png,
+                rgba: image.bgra,
+                width,
+                height,
+            })
         }
     }
 }
@@ -208,10 +222,15 @@ impl Reader {
                                     dest.path.display()
                                 ))
                             }
-                            Output::Clipboard { dib, png } => {
-                                let owner = crate::settings_ui::window::native_handle(w)
+                            Output::Clipboard {
+                                dib,
+                                png,
+                                rgba,
+                                width,
+                                height,
+                            } => {
+                                clipboard::write_image(w, cx, &dib, &png, &rgba, width, height)
                                     .map_err(|e| e.to_string())?;
-                                clipboard::publish(owner, &dib, &png).map_err(|e| e.to_string())?;
                                 Ok(tr("截图已复制到剪贴板。").into())
                             }
                         }
@@ -248,7 +267,7 @@ mod tests {
             height: 2,
             bgra: vec![3, 2, 1, 255, 30, 20, 10, 255],
         };
-        let Output::Clipboard { dib, png } = Output::prepare(image, 300, None).unwrap() else {
+        let Output::Clipboard { dib, png, .. } = Output::prepare(image, 300, None).unwrap() else {
             panic!()
         };
         assert_eq!(&dib[40..], &[30, 20, 10, 255, 3, 2, 1, 255]);

@@ -276,9 +276,10 @@ impl FindInput {
         }
         let key = &event.keystroke;
         let modifiers = key.modifiers;
-        if modifiers.alt || modifiers.platform {
+        if modifiers.alt || crate::shortcuts::has_foreign_platform_modifier(&modifiers) {
             return;
         }
+        let primary = crate::shortcuts::is_primary_modifier(&modifiers);
         let range = self.selection();
         let previous = || {
             self.text[..self.caret]
@@ -293,7 +294,7 @@ impl FindInput {
                     .next()
                     .map_or(0, char::len_utf8)
         };
-        match (modifiers.control, key.key.as_str()) {
+        match (primary, key.key.as_str()) {
             (true, "z") | (true, "y") if !modifiers.shift || key.key == "z" => {
                 let redo = key.key == "y" || modifiers.shift;
                 if let Some((anchor, caret)) = self.history.step(&mut self.text, redo) {
@@ -490,7 +491,7 @@ impl Render for FindInput {
             .on_key_down(cx.listener(Self::key))
             .when(self.multiline.is_some(), |d| {
                 d.on_scroll_wheel(cx.listener(|s, e: &ScrollWheelEvent, _, cx| {
-                    if e.modifiers.control {
+                    if crate::shortcuts::is_primary_modifier(&e.modifiers) {
                         return;
                     }
                     if let Some(layout) = &mut s.multiline {

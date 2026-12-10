@@ -515,6 +515,12 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "提示：当前模型可能不支持图像输入，请在「设置 → AI 与翻译」填写视觉模型，或切换为「Windows 本地 OCR」。" => {
             "Tip: This model may not support image inputs. Set a vision model or switch to Windows Local OCR in Settings → AI & Translation."
         }
+        "提示：当前模型可能不支持图像输入，请在「设置 → AI 与翻译」填写视觉模型，或切换为「Apple Vision 本地 OCR」。" => {
+            "Tip: This model may not support image inputs. Set a vision model or switch to Apple Vision Local OCR in Settings → AI & Translation."
+        }
+        "提示：当前模型可能不支持图像输入，请在「设置 → AI 与翻译」填写视觉模型，或切换为「Tesseract 本地 OCR」。" => {
+            "Tip: This model may not support image inputs. Set a vision model or switch to Tesseract Local OCR in Settings → AI & Translation."
+        }
         "未检测到可用的 Windows 本地 OCR 语言包，请在 Windows「设置 → 时间和语言」安装语言包，或在 PaperSail 设置中切换为「AI 视觉模型」。" => {
             "No Windows OCR language packs are installed. Install one in Windows Settings → Time & Language, or switch to AI Vision in PaperSail Settings."
         }

@@ -297,7 +297,7 @@ impl Reader {
                       f: fn(&mut Self, &mut Window, &mut Context<Self>)| {
             self.button(
                 id,
-                if compact { glyph } else { label },
+                if compact { "" } else { label },
                 colors,
                 false,
                 move |r, window, cx| {
@@ -308,10 +308,7 @@ impl Reader {
             )
             .flex_none()
             .px(px(if compact { 6. } else { 8. }))
-            .when(compact, |d| {
-                d.font_family("Segoe MDL2 Assets")
-                    .text_size(gpui::rems(13. / 16.))
-            })
+            .when(compact, |d| d.child(crate::icons::icon(glyph, 13.)))
             .tooltip(move |_, cx| cx.new(|_| tabs::HeaderTip(tip.clone(), colors)).into())
         };
         if self.has_selection() {

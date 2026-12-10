@@ -110,9 +110,20 @@ pub(crate) fn decorate_vision_error(err: String) -> String {
     {
         format!(
             "{err}\n{}",
-            tr(
-                "提示：当前模型可能不支持图像输入，请在「设置 → AI 与翻译」填写视觉模型，或切换为「Windows 本地 OCR」。"
-            )
+            tr({
+                #[cfg(windows)]
+                {
+                    "提示：当前模型可能不支持图像输入，请在「设置 → AI 与翻译」填写视觉模型，或切换为「Windows 本地 OCR」。"
+                }
+                #[cfg(target_os = "macos")]
+                {
+                    "提示：当前模型可能不支持图像输入，请在「设置 → AI 与翻译」填写视觉模型，或切换为「Apple Vision 本地 OCR」。"
+                }
+                #[cfg(target_os = "linux")]
+                {
+                    "提示：当前模型可能不支持图像输入，请在「设置 → AI 与翻译」填写视觉模型，或切换为「Tesseract 本地 OCR」。"
+                }
+            })
         )
     } else {
         err
@@ -628,6 +639,6 @@ mod tests {
         );
 
         let decorated = decorate_vision_error("unknown variant `image_url`".into());
-        assert!(decorated.contains("Windows 本地 OCR"));
+        assert!(decorated.contains(crate::preferences::AiOcrEngine::WindowsLocal.source_label()));
     }
 }

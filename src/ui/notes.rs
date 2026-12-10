@@ -405,23 +405,22 @@ impl Reader {
         if typing && input.is_some_and(|i| i.read(cx).is_composing()) {
             return true;
         }
+        let primary = crate::shortcuts::is_primary_modifier(&k.modifiers);
         if !k.modifiers.modified()
             && k.key == "escape"
             && (self.notes.placing || self.notes.card.is_some())
         {
             self.cancel_note(w, cx);
-        } else if k.modifiers.control
+        } else if primary
             && !k.modifiers.alt
             && !k.modifiers.shift
-            && !k.modifiers.platform
             && k.key == "enter"
             && input.is_some()
         {
             self.accept_note(w, cx);
-        } else if k.modifiers.control
+        } else if primary
             && k.modifiers.shift
             && !k.modifiers.alt
-            && !k.modifiers.platform
             && k.key == "delete"
             && input.is_some()
         {
@@ -671,9 +670,7 @@ impl Reader {
                         .justify_center()
                         .bg(c.selection_background(0.09))
                         .text_color(c.accent)
-                        .font_family("Segoe MDL2 Assets")
-                        .text_size(gpui::rems(12. / 16.))
-                        .child("\u{e70b}"),
+                        .child(crate::icons::icon("\u{e70b}", 12.)),
                 )
                 .child(
                     div()

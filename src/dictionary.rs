@@ -195,6 +195,13 @@ impl Dictionary {
             if local.is_file() {
                 return Ok(local);
             }
+            #[cfg(target_os = "macos")]
+            {
+                let resources = dir.join("../Resources/dictionaries/sumatra-text-v1.pack.gz");
+                if resources.is_file() {
+                    return Ok(resources);
+                }
+            }
             let root =
                 crate::update::install_root(dir).join("dictionaries/sumatra-text-v1.pack.gz");
             if root.is_file() {

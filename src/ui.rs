@@ -1147,7 +1147,7 @@ impl Reader {
             return;
         }
         self.page_wheel = Default::default();
-        if !event.modifiers.control || event.modifiers.alt {
+        if !crate::shortcuts::is_primary_modifier(&event.modifiers) || event.modifiers.alt {
             self.wheel_remainder = 0.;
             return;
         }

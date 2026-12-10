@@ -7,12 +7,7 @@ use std::{cell::Cell, rc::Rc};
 pub(super) const HEIGHT: f32 = 34.;
 
 pub(super) fn symbol(glyph: &'static str, size: f32, color: Hsla) -> Div {
-    div()
-        .flex_none()
-        .font_family("Segoe MDL2 Assets")
-        .text_size(gpui::rems(size / 16.))
-        .text_color(color)
-        .child(glyph)
+    crate::icons::icon_colored(glyph, size, color)
 }
 
 fn anchored_button(bounds: Rc<Cell<Bounds<Pixels>>>, button: Stateful<Div>) -> Div {
@@ -85,12 +80,7 @@ impl Reader {
             .gap(px(5.))
             .when(label.is_none(), |d| d.w(px(28.)))
             .when(label.is_some(), |d| d.px(px(6.)))
-            .child(
-                div()
-                    .font_family("Segoe MDL2 Assets")
-                    .text_size(gpui::rems(13. / 16.))
-                    .child(glyph),
-            )
+            .child(crate::icons::icon(glyph, 13.))
             .when_some(label, |d, text| {
                 d.child(
                     div()
@@ -113,9 +103,7 @@ impl Reader {
             )
             .w(px(25.))
             .h(px(24.))
-            .font_family("Segoe MDL2 Assets")
-            .text_size(gpui::rems(10. / 16.))
-            .child(SharedString::new_static(glyph))
+            .child(crate::icons::icon(glyph, 10.))
         };
         div()
             .flex()
@@ -198,6 +186,10 @@ impl Reader {
             .items_center()
             .gap(px(2.))
             .pl(px(5.))
+            .when_some(
+                window_chrome::macos_traffic_light_spacer(window),
+                |bar, spacer| bar.child(spacer),
+            )
             .child(anchored_button(
                 self.anchors.palette.clone(),
                 self.header_button(

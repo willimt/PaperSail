@@ -279,6 +279,55 @@ impl ShortcutAction {
     }
 
     const fn default_specs(self) -> &'static [&'static str] {
+        #[cfg(target_os = "macos")]
+        {
+            match self {
+                Self::OpenPdf => &["Cmd+O"],
+                Self::CloseTab => &["Cmd+W"],
+                Self::ReopenClosedTab => &["Cmd+Shift+T"],
+                Self::NextTab => &["Ctrl+Tab"],
+                Self::PrevTab => &["Ctrl+Shift+Tab"],
+                Self::SaveAnnotatedCopy => &["Cmd+S"],
+                Self::PrintDocument => &["Cmd+P"],
+                Self::OpenSettings => &["Cmd+,"],
+                Self::ToggleCommandPalette => &["Cmd+Shift+P"],
+                Self::ViewContinuous => &["Cmd+1"],
+                Self::ViewSingle => &["Cmd+2"],
+                Self::ViewFacing => &["Cmd+3"],
+                Self::ViewCover => &["Cmd+4"],
+                Self::ToggleZen => &["Cmd+Shift+J"],
+                Self::ToggleFullscreen => &["F11"],
+                Self::ToggleSidebar => &["F12"],
+                Self::ZoomIn => &["Cmd++", "Cmd+="],
+                Self::ZoomOut => &["Cmd+-"],
+                Self::ResetZoom => &["Cmd+0"],
+                Self::PrevPage => &["Left"],
+                Self::NextPage => &["Right"],
+                Self::PrevSpread => &["PageUp"],
+                Self::NextSpread => &["PageDown"],
+                Self::FirstPage => &["Home"],
+                Self::LastPage => &["End"],
+                Self::GoToPage => &["Cmd+G"],
+                Self::NavBack => &["Alt+Left"],
+                Self::NavForward => &["Alt+Right"],
+                Self::ToggleBookmark => &["Cmd+D"],
+                Self::Find => &["Cmd+F"],
+                Self::FindNext => &["F3"],
+                Self::FindPrev => &["Shift+F3"],
+                Self::CopySelection => &["Cmd+C"],
+                Self::LookupSelection => &["Cmd+Shift+D"],
+                Self::TranslateSelection => &["Alt+T"],
+                Self::HighlightSelection => &["Cmd+Shift+H"],
+                Self::DeleteSelectedMarkup => &["Delete"],
+                Self::UndoAnnotation => &["Cmd+Z"],
+                Self::RedoAnnotation => &["Cmd+Y", "Cmd+Shift+Z"],
+                Self::ToggleNoteMode => &["Cmd+Shift+N"],
+                Self::ToggleSnapshot => &["Alt+S"],
+                Self::SnapshotCopy => &["Cmd+C"],
+                Self::SnapshotSave => &["Cmd+S"],
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
         match self {
             Self::OpenPdf => &["Ctrl+O"],
             Self::CloseTab => &["Ctrl+W"],
@@ -356,37 +405,58 @@ impl CaptureError {
     }
 }
 
+pub(crate) fn is_primary_modifier(modifiers: &gpui::Modifiers) -> bool {
+    if cfg!(target_os = "macos") {
+        modifiers.platform && !modifiers.control
+    } else {
+        modifiers.control && !modifiers.platform
+    }
+}
+
+pub(crate) fn has_foreign_platform_modifier(modifiers: &gpui::Modifiers) -> bool {
+    if cfg!(target_os = "macos") {
+        false
+    } else {
+        modifiers.platform
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct KeyChord {
     pub ctrl: bool,
     pub alt: bool,
     pub shift: bool,
+    pub cmd: bool,
     pub key: String,
 }
 
 impl KeyChord {
     pub fn from_keystroke(ks: &Keystroke) -> Result<Self, CaptureError> {
-        if ks.modifiers.platform {
+        if !cfg!(target_os = "macos") && ks.modifiers.platform {
             return Err(CaptureError::PlatformModifier);
         }
         let key = normalize_key(&ks.key);
         if key.is_empty() {
             return Err(CaptureError::UnsupportedKey);
         }
-        if matches!(key.as_str(), "control" | "ctrl" | "shift" | "alt") {
+        if matches!(
+            key.as_str(),
+            "control" | "ctrl" | "shift" | "alt" | "platform" | "cmd" | "command" | "super"
+        ) {
             return Err(CaptureError::ModifierOnly);
         }
         let ctrl = ks.modifiers.control;
         let alt = ks.modifiers.alt;
         let shift = ks.modifiers.shift;
+        let cmd = cfg!(target_os = "macos") && ks.modifiers.platform;
         if key == "escape" {
-            return if !ctrl && !alt && !shift {
+            return if !ctrl && !alt && !shift && !cmd {
                 Err(CaptureError::Cancelled)
             } else {
                 Err(CaptureError::ReservedEscapeKey)
             };
         }
-        if key == "tab" && !ctrl && !alt {
+        if key == "tab" && !ctrl && !alt && !cmd {
             return Err(CaptureError::ReservedFocusKey);
         }
         if !is_valid_key(&key) {
@@ -396,12 +466,18 @@ impl KeyChord {
             ctrl,
             alt,
             shift,
+            cmd,
             key,
         })
     }
 
     pub fn matches_keystroke(&self, ks: &Keystroke) -> bool {
-        !ks.modifiers.platform
+        let cmd_matches = if cfg!(target_os = "macos") {
+            self.cmd == ks.modifiers.platform
+        } else {
+            !self.cmd && !ks.modifiers.platform
+        };
+        cmd_matches
             && self.ctrl == ks.modifiers.control
             && self.alt == ks.modifiers.alt
             && self.shift == ks.modifiers.shift
@@ -413,11 +489,16 @@ impl KeyChord {
     }
 
     pub fn is_non_typing(&self) -> bool {
-        self.ctrl || self.alt || self.is_function_key()
+        self.ctrl || self.alt || self.cmd || self.is_function_key()
     }
 
     pub fn is_standard_text_edit(&self) -> bool {
-        self.ctrl
+        let primary = if cfg!(target_os = "macos") {
+            self.cmd && !self.ctrl
+        } else {
+            self.ctrl && !self.cmd
+        };
+        primary
             && !self.alt
             && ((!self.shift
                 && matches!(
@@ -428,7 +509,7 @@ impl KeyChord {
     }
 
     pub fn display(&self) -> String {
-        self.format_with(|key| match key {
+        self.format_with(true, |key| match key {
             "left" => "←".to_owned(),
             "right" => "→".to_owned(),
             "up" => "↑".to_owned(),
@@ -442,7 +523,7 @@ impl KeyChord {
     }
 
     pub fn to_storage_string(&self) -> String {
-        self.format_with(|key| match key {
+        self.format_with(false, |key| match key {
             "left" => "Left".to_owned(),
             "right" => "Right".to_owned(),
             "up" => "Up".to_owned(),
@@ -455,8 +536,11 @@ impl KeyChord {
         })
     }
 
-    fn format_with(&self, key_fmt: impl FnOnce(&str) -> String) -> String {
-        let mut parts = Vec::with_capacity(4);
+    fn format_with(&self, _display: bool, key_fmt: impl FnOnce(&str) -> String) -> String {
+        let mut parts = Vec::with_capacity(5);
+        if self.cmd {
+            parts.push("Cmd".to_owned());
+        }
         if self.ctrl {
             parts.push("Ctrl".to_owned());
         }
@@ -475,6 +559,7 @@ impl KeyChord {
         let mut ctrl = false;
         let mut alt = false;
         let mut shift = false;
+        let mut cmd = false;
         loop {
             if let Some(next) =
                 strip_modifier(rest, "ctrl").or_else(|| strip_modifier(rest, "control"))
@@ -496,12 +581,21 @@ impl KeyChord {
                 }
                 shift = true;
                 rest = next;
+            } else if let Some(next) = strip_modifier(rest, "cmd")
+                .or_else(|| strip_modifier(rest, "command"))
+                .or_else(|| strip_modifier(rest, "⌘"))
+            {
+                if cmd {
+                    return None;
+                }
+                cmd = true;
+                rest = next;
             } else {
                 break;
             }
         }
         let key = normalize_key(rest);
-        if key.is_empty() || key == "escape" || (key == "tab" && !ctrl && !alt) {
+        if key.is_empty() || key == "escape" || (key == "tab" && !ctrl && !alt && !cmd) {
             return None;
         }
         if !is_valid_key(&key) {
@@ -511,6 +605,7 @@ impl KeyChord {
             ctrl,
             alt,
             shift,
+            cmd,
             key,
         })
     }
@@ -874,10 +969,19 @@ mod tests {
         );
         let mut win_ks = ks(true, false, false, "o");
         win_ks.modifiers.platform = true;
+        #[cfg(not(target_os = "macos"))]
         assert_eq!(
             KeyChord::from_keystroke(&win_ks),
             Err(CaptureError::PlatformModifier)
         );
+        #[cfg(target_os = "macos")]
+        {
+            let mut cmd_ks = ks(false, false, false, "o");
+            cmd_ks.modifiers.platform = true;
+            let parsed = KeyChord::from_keystroke(&cmd_ks).unwrap();
+            assert_eq!(parsed.display(), "Cmd+O");
+            assert!(parsed.matches_keystroke(&cmd_ks));
+        }
         assert_eq!(
             KeyChord::from_keystroke(&ks(false, false, false, "\n")),
             Err(CaptureError::UnsupportedKey)
@@ -921,11 +1025,16 @@ mod tests {
     #[test]
     fn conflicts_replace_clear_reset_and_scope_isolation() {
         let mut overrides = ShortcutOverrides::default();
-        // SnapshotCopy and CopySelection both default to Ctrl+C and do not conflict.
-        let ctrl_c = vec![KeyChord::parse("Ctrl+C").unwrap()];
+        let primary = if cfg!(target_os = "macos") {
+            "Cmd"
+        } else {
+            "Ctrl"
+        };
+        // SnapshotCopy and CopySelection both default to primary+C and do not conflict.
+        let primary_c = vec![KeyChord::parse(&format!("{primary}+C")).unwrap()];
         assert!(
             overrides
-                .find_conflicts(ShortcutAction::SnapshotCopy, &ctrl_c)
+                .find_conflicts(ShortcutAction::SnapshotCopy, &primary_c)
                 .is_empty()
         );
         // ToggleSnapshot has Scope::Both, so Alt+T conflicts with Reader action TranslateSelection.
@@ -936,13 +1045,13 @@ mod tests {
             vec![(ShortcutAction::TranslateSelection, alt_t[0].clone())]
         );
 
-        // Replacing Redo's Ctrl+Shift+Z onto OpenPdf preserves Ctrl+Y on Redo.
-        let ctrl_shift_z = vec![KeyChord::parse("Ctrl+Shift+Z").unwrap()];
-        overrides.replace_bindings(ShortcutAction::OpenPdf, ctrl_shift_z.clone());
-        assert_eq!(overrides.bindings(ShortcutAction::OpenPdf), ctrl_shift_z);
+        // Replacing Redo's primary+Shift+Z onto OpenPdf preserves primary+Y on Redo.
+        let primary_shift_z = vec![KeyChord::parse(&format!("{primary}+Shift+Z")).unwrap()];
+        overrides.replace_bindings(ShortcutAction::OpenPdf, primary_shift_z.clone());
+        assert_eq!(overrides.bindings(ShortcutAction::OpenPdf), primary_shift_z);
         assert_eq!(
             overrides.bindings(ShortcutAction::RedoAnnotation),
-            vec![KeyChord::parse("Ctrl+Y").unwrap()]
+            vec![KeyChord::parse(&format!("{primary}+Y")).unwrap()]
         );
 
         overrides.clear(ShortcutAction::OpenPdf);

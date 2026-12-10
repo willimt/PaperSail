@@ -212,6 +212,12 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "密钥使用 Windows DPAPI 加密保存在本机，不会明文写入配置文件；本地 Ollama 等无需密钥的服务可留空。" => {
             "Keys are encrypted locally with Windows DPAPI and never stored in plaintext config; leave empty for local Ollama."
         }
+        "密钥使用 macOS 钥匙串派生的本机加密密钥加密保存，不会明文写入配置文件；本地 Ollama 等无需密钥的服务可留空。" => {
+            "Keys are encrypted locally using a key derived from macOS Keychain and never stored in plaintext config; leave empty for local Ollama."
+        }
+        "密钥使用本机安全密钥（Secret Service / 0600 密钥文件）加密保存，不会明文写入配置文件；本地 Ollama 等无需密钥的服务可留空。" => {
+            "Keys are encrypted locally using a machine secret (Secret Service / 0600 keyfile) and never stored in plaintext config; leave empty for local Ollama."
+        }
         "模型名称" => "Model",
         "翻译偏好" => "Translation preferences",
         "默认目标语言" => "Default target language",
@@ -225,6 +231,10 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "自定义系统提示词（可选）" => "Custom system prompt (optional)",
         "恢复默认提示词" => "Reset default prompt",
         "Windows 本地 OCR" => "Windows Local OCR",
+        "Apple Vision 本地 OCR" => "Apple Vision Local OCR",
+        "Tesseract 本地 OCR" => "Tesseract Local OCR",
+        "选择颜色" => "Choose color",
+        "确定" => "OK",
         "AI 视觉模型" => "AI Vision",
         "留空则复用上方模型（如 gpt-4o-mini / qwen2.5vl）" => {
             "Leave empty to reuse the model above (e.g. gpt-4o-mini / qwen2.5vl)"
@@ -233,6 +243,12 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "OCR 引擎" => "OCR engine",
         "「Windows 本地 OCR」纯离线识字；「AI 视觉模型」适合公式、表格与图表，需支持 image_url 的多模态模型。" => {
             "Windows Local OCR runs offline; AI Vision excels at formulas, tables, and figures using a multimodal model supporting image_url."
+        }
+        "「Apple Vision 本地 OCR」纯离线识字；「AI 视觉模型」适合公式、表格与图表，需支持 image_url 的多模态模型。" => {
+            "Apple Vision Local OCR runs offline; AI Vision excels at formulas, tables, and figures using a multimodal model supporting image_url."
+        }
+        "「Tesseract 本地 OCR」纯离线识字（需安装 tesseract）；「AI 视觉模型」适合公式、表格与图表，需支持 image_url 的多模态模型。" => {
+            "Tesseract Local OCR runs offline (requires tesseract); AI Vision excels at formulas, tables, and figures using a multimodal model supporting image_url."
         }
         "自动（系统语言）" => "Auto (System)",
         "正在检测系统 OCR 语言包…" => "Detecting Windows OCR language packs…",
@@ -248,6 +264,12 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "本地 OCR 语言" => "Local OCR language",
         "当前系统未检测到 Windows OCR 语言包，请在系统「设置 → 时间和语言」安装语言包，或切换为「AI 视觉模型」。" => {
             "No Windows OCR language packs found. Install one in Windows Settings → Time & Language, or switch to AI Vision."
+        }
+        "未能读取系统 Apple Vision OCR 语言列表，请检查系统语言设置，或切换为「AI 视觉模型」。" => {
+            "Could not read Apple Vision OCR languages. Check macOS language settings, or switch to AI Vision."
+        }
+        "未检测到 Tesseract OCR（或缺少语言包），请安装 tesseract-ocr 与 tesseract-ocr-chi-sim / tesseract-ocr-eng，或切换为「AI 视觉模型」。" => {
+            "Tesseract OCR (or language data) was not found. Install tesseract-ocr with tesseract-ocr-chi-sim / tesseract-ocr-eng, or switch to AI Vision."
         }
         "视觉模型名称（可选）" => "Vision model name (optional)",
         "留空则复用上方的默认模型名称；若默认模型不支持识图，可在此单独指定多模态模型。" => {

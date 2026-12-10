@@ -566,6 +566,7 @@ mod tests {
         assert!(restored.fields.is_empty());
     }
 
+    #[cfg(windows)]
     #[test]
     fn locked_draft_can_be_discarded_after_retry() {
         use std::os::windows::fs::OpenOptionsExt;

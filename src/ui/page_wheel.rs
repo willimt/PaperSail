@@ -1,27 +1,49 @@
 use gpui::{ScrollDelta, ScrollWheelEvent, TouchPhase};
 use std::time::{Duration, Instant};
-use windows::Win32::UI::{
-    Input::{GetCurrentInputMessageSource, IMDT_TOUCHPAD, INPUT_MESSAGE_SOURCE},
-    WindowsAndMessaging::{SPI_GETWHEELSCROLLLINES, SystemParametersInfoW},
-};
 
 // GPUI multiplies WM_MOUSEWHEEL detents by the Windows scroll-line setting.
 pub(super) fn notches(lines: f32) -> f32 {
-    let mut lines_per_notch = 0_u32;
-    let result = unsafe {
-        SystemParametersInfoW(
-            SPI_GETWHEELSCROLLLINES,
-            0,
-            Some((&raw mut lines_per_notch).cast()),
-            Default::default(),
-        )
-    };
-    lines
-        / if result.is_ok() && lines_per_notch > 0 {
-            lines_per_notch as f32
-        } else {
-            3.
-        }
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SPI_GETWHEELSCROLLLINES, SystemParametersInfoW,
+        };
+        let mut lines_per_notch = 0_u32;
+        let result = unsafe {
+            SystemParametersInfoW(
+                SPI_GETWHEELSCROLLLINES,
+                0,
+                Some((&raw mut lines_per_notch).cast()),
+                Default::default(),
+            )
+        };
+        lines
+            / if result.is_ok() && lines_per_notch > 0 {
+                lines_per_notch as f32
+            } else {
+                3.
+            }
+    }
+    #[cfg(not(windows))]
+    {
+        lines / 3.
+    }
+}
+
+fn current_input_is_touchpad() -> bool {
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::Input::{
+            GetCurrentInputMessageSource, IMDT_TOUCHPAD, INPUT_MESSAGE_SOURCE,
+        };
+        let mut source = INPUT_MESSAGE_SOURCE::default();
+        unsafe { GetCurrentInputMessageSource(&mut source) }.is_ok()
+            && source.deviceType == IMDT_TOUCHPAD
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
 }
 
 const GESTURE_IDLE: Duration = Duration::from_millis(180);
@@ -50,9 +72,7 @@ impl PageWheel {
             let (distance, precise) = match event.delta {
                 ScrollDelta::Pixels(_) => (-y / PIXELS_PER_TURN, true),
                 ScrollDelta::Lines(_) => {
-                    let mut source = INPUT_MESSAGE_SOURCE::default();
-                    let touchpad = unsafe { GetCurrentInputMessageSource(&mut source) }.is_ok()
-                        && source.deviceType == IMDT_TOUCHPAD;
+                    let touchpad = current_input_is_touchpad();
                     (-notches(y), touchpad)
                 }
             };

@@ -307,13 +307,12 @@ impl Reader {
                         .justify_center()
                         .items_center()
                         .rounded_sm()
-                        .font_family("Segoe MDL2 Assets")
-                        .text_size(gpui::rems(12. / 16.))
                         .text_color(if enabled {
                             c.muted
                         } else {
                             c.muted.opacity(0.45)
                         })
+                        .child(crate::icons::icon(glyph, 12.))
                         .tooltip(move |_, cx| cx.new(|_| ChapterTip(tip.into(), c)).into())
                         .when(enabled, |d| {
                             d.tab_index(0)
@@ -323,8 +322,7 @@ impl Reader {
                                 .on_click(cx.listener(move |r, _, _, cx| {
                                     r.set_all_chapters_expanded(expand, cx)
                                 }))
-                        })
-                        .child(glyph),
+                        }),
                 );
             }
         }

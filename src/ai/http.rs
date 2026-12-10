@@ -363,18 +363,244 @@ pub(crate) fn post_json(
 
 #[cfg(not(windows))]
 pub(crate) fn post_json(
-    _url: &url::Url,
-    _api_key: &str,
-    _body: &[u8],
-    _expect_stream: bool,
-    _timeout_secs: u16,
-    _cancel: &CancelToken,
-    _on_delta: &mut dyn FnMut(&str) -> bool,
+    url: &url::Url,
+    api_key: &str,
+    body: &[u8],
+    expect_stream: bool,
+    timeout_secs: u16,
+    cancel: &CancelToken,
+    on_delta: &mut dyn FnMut(&str) -> bool,
 ) -> Result<PostResponse, HttpError> {
-    Err(HttpError::Failed(crate::tr_format!(
-        "当前仅支持在 Windows 上使用 WinHTTP 请求 AI 接口。",
-        "AI requests via WinHTTP are only supported on Windows."
-    )))
+    let clean_key = validate_api_key_header(api_key).map_err(HttpError::Failed)?;
+    let is_loopback = url
+        .host_str()
+        .map(|h| {
+            let clean = h.trim_matches(['[', ']']);
+            clean.eq_ignore_ascii_case("localhost") || clean == "127.0.0.1" || clean == "::1"
+        })
+        .unwrap_or(false);
+
+    if is_loopback {
+        return post_ureq_once(
+            url,
+            clean_key,
+            body,
+            expect_stream,
+            timeout_secs,
+            false,
+            cancel,
+            on_delta,
+        )
+        .map_err(|(err, _)| err);
+    }
+
+    match post_ureq_once(
+        url,
+        clean_key,
+        body,
+        expect_stream,
+        timeout_secs,
+        true,
+        cancel,
+        on_delta,
+    ) {
+        Ok(res) => Ok(res),
+        Err((first_err, retryable)) if retryable && !cancel.is_cancelled() => {
+            match post_ureq_once(
+                url,
+                clean_key,
+                body,
+                expect_stream,
+                timeout_secs,
+                false,
+                cancel,
+                on_delta,
+            ) {
+                Ok(res) => Ok(res),
+                Err((HttpError::Cancelled, _)) => Err(HttpError::Cancelled),
+                Err(_) => Err(first_err),
+            }
+        }
+        Err((err, _)) => Err(err),
+    }
+}
+
+#[cfg(not(windows))]
+#[allow(clippy::too_many_arguments)]
+fn post_ureq_once(
+    url: &url::Url,
+    api_key: &str,
+    body: &[u8],
+    expect_stream: bool,
+    timeout_secs: u16,
+    use_proxy: bool,
+    cancel: &CancelToken,
+    on_delta: &mut dyn FnMut(&str) -> bool,
+) -> Result<PostResponse, (HttpError, bool)> {
+    use std::io::Read;
+    use std::sync::Once;
+    use std::time::Duration;
+    use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+
+    static TLS_INIT: Once = Once::new();
+    TLS_INIT.call_once(|| {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    });
+
+    if cancel.is_cancelled() {
+        return Err((HttpError::Cancelled, false));
+    }
+
+    let wait = Duration::from_secs(u64::from(timeout_secs.clamp(5, 600)));
+    let mut cfg = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_connect(Some(Duration::from_secs(12)))
+        .timeout_send_body(Some(Duration::from_secs(12)))
+        .timeout_recv_response(Some(wait))
+        .timeout_recv_body(Some(wait))
+        .tls_config(
+            TlsConfig::builder()
+                .provider(TlsProvider::Rustls)
+                .root_certs(RootCerts::PlatformVerifier)
+                .build(),
+        );
+    cfg = if use_proxy {
+        cfg.proxy(ureq::Proxy::try_from_env())
+    } else {
+        cfg.proxy(None)
+    };
+    let agent = ureq::Agent::new_with_config(cfg.build());
+
+    let mut req = agent
+        .post(url.as_str())
+        .header("User-Agent", "PaperSail")
+        .header("Content-Type", "application/json")
+        .header(
+            "Accept",
+            if expect_stream {
+                "text/event-stream, application/json"
+            } else {
+                "application/json"
+            },
+        );
+    if !api_key.is_empty() {
+        req = req.header("Authorization", &format!("Bearer {api_key}"));
+    }
+
+    let mut resp = req.send(body).map_err(|err| {
+        if cancel.is_cancelled() {
+            return (HttpError::Cancelled, false);
+        }
+        let retryable = matches!(
+            err,
+            ureq::Error::HostNotFound
+                | ureq::Error::ConnectionFailed
+                | ureq::Error::Timeout(_)
+                | ureq::Error::Io(_)
+                | ureq::Error::InvalidProxyUrl
+        );
+        (HttpError::Failed(err.to_string()), retryable)
+    })?;
+
+    if cancel.is_cancelled() {
+        return Err((HttpError::Cancelled, false));
+    }
+
+    let status = resp.status().as_u16();
+    let mime = resp
+        .body()
+        .mime_type()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let mut reader = resp.body_mut().as_reader();
+    let mut buf = [0u8; 8192];
+
+    if !(200..300).contains(&status) {
+        let mut err_body = Vec::new();
+        while err_body.len() < MAX_ERROR_BYTES {
+            match reader.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    let take = n.min(MAX_ERROR_BYTES - err_body.len());
+                    err_body.extend_from_slice(&buf[..take]);
+                }
+            }
+        }
+        if cancel.is_cancelled() {
+            return Err((HttpError::Cancelled, false));
+        }
+        let detail = extract_api_error_message(&err_body);
+        return Err((
+            HttpError::Failed(format_http_status_error(
+                u32::from(status),
+                detail.as_deref(),
+            )),
+            false,
+        ));
+    }
+
+    let is_sse = expect_stream && !mime.contains("application/json");
+    if !is_sse {
+        let mut out = Vec::new();
+        while out.len() < MAX_JSON_RESPONSE_BYTES {
+            if cancel.is_cancelled() {
+                return Err((HttpError::Cancelled, false));
+            }
+            match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let take = n.min(MAX_JSON_RESPONSE_BYTES - out.len());
+                    out.extend_from_slice(&buf[..take]);
+                }
+                Err(e) => {
+                    if cancel.is_cancelled() {
+                        return Err((HttpError::Cancelled, false));
+                    }
+                    return Err((HttpError::Failed(e.to_string()), false));
+                }
+            }
+        }
+        return Ok(PostResponse::Json(out));
+    }
+
+    let mut parser = SseParser::default();
+    let mut raw_sample = Vec::new();
+    loop {
+        if cancel.is_cancelled() {
+            return Err((HttpError::Cancelled, false));
+        }
+        let read = match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) => {
+                if cancel.is_cancelled() {
+                    return Err((HttpError::Cancelled, false));
+                }
+                return Err((HttpError::Failed(e.to_string()), false));
+            }
+        };
+        let chunk = &buf[..read];
+        if raw_sample.len() < MAX_RAW_SAMPLE_BYTES {
+            let take = chunk.len().min(MAX_RAW_SAMPLE_BYTES - raw_sample.len());
+            raw_sample.extend_from_slice(&chunk[..take]);
+        }
+        if parser
+            .push_bytes(chunk, on_delta)
+            .map_err(|e| (HttpError::Failed(e), false))?
+        {
+            return Ok(PostResponse::Streamed {
+                raw_sample,
+                saw_sse: parser.saw_sse(),
+            });
+        }
+    }
+    parser
+        .finish(on_delta)
+        .map_err(|e| (HttpError::Failed(e), false))?;
+    Ok(PostResponse::Streamed {
+        raw_sample,
+        saw_sse: parser.saw_sse(),
+    })
 }
 
 #[cfg(windows)]
@@ -1041,14 +1267,22 @@ mod tests {
         let token = CancelToken::new();
         assert!(!token.is_cancelled());
 
-        let fake_ptr = std::ptr::dangling_mut::<std::ffi::c_void>();
-        assert!(token.register_handle(fake_ptr));
-        assert_eq!(token.take_handle(), Some(fake_ptr));
-        assert_eq!(token.take_handle(), None);
+        #[cfg(windows)]
+        {
+            let fake_ptr = std::ptr::dangling_mut::<std::ffi::c_void>();
+            assert!(token.register_handle(fake_ptr));
+            assert_eq!(token.take_handle(), Some(fake_ptr));
+            assert_eq!(token.take_handle(), None);
 
-        token.cancel();
-        assert!(token.is_cancelled());
-        assert!(!token.register_handle(fake_ptr));
-        assert_eq!(token.take_handle(), None);
+            token.cancel();
+            assert!(token.is_cancelled());
+            assert!(!token.register_handle(fake_ptr));
+            assert_eq!(token.take_handle(), None);
+        }
+        #[cfg(not(windows))]
+        {
+            token.cancel();
+            assert!(token.is_cancelled());
+        }
     }
 }

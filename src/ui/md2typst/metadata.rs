@@ -310,10 +310,19 @@ pub(super) fn render(
             win.typst_status.version, src_tag, win.typst_status.path
         )
     } else {
-        win.typst_status
-            .error
-            .clone()
-            .unwrap_or_else(|| tr("未检测到 typst.exe").into())
+        win.typst_status.error.clone().unwrap_or_else(|| {
+            tr({
+                #[cfg(windows)]
+                {
+                    "未检测到 typst.exe"
+                }
+                #[cfg(not(windows))]
+                {
+                    "未检测到 typst"
+                }
+            })
+            .into()
+        })
     };
 
     root.child(
@@ -367,7 +376,19 @@ pub(super) fn render(
                                     files: true,
                                     directories: false,
                                     multiple: false,
-                                    prompt: Some(tr("选择 typst.exe").into()),
+                                    prompt: Some(
+                                        tr({
+                                            #[cfg(windows)]
+                                            {
+                                                "选择 typst.exe"
+                                            }
+                                            #[cfg(not(windows))]
+                                            {
+                                                "选择 typst"
+                                            }
+                                        })
+                                        .into(),
+                                    ),
                                 });
                                 cx.spawn(async move |this, cx| {
                                     if let Ok(Ok(Some(paths))) = prompt.await

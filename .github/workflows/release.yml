@@ -222,3 +222,83 @@ jobs:
           git -C $site add -A -- .gitattributes papersail.json* folioferry.json* manifest.json* blocks
           git -C $site commit -m "Publish PaperSail $version update blocks"
           git -C $site push origin HEAD:refs/heads/updates
+
+  release-macos:
+    needs: release
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rust_target: aarch64-apple-darwin
+            arch: arm64
+          - rust_target: x86_64-apple-darwin
+            arch: x64
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release.outputs.release_tag }}
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.rust_target }}
+
+      - name: Build macOS app bundle and disk image
+        env:
+          PAPERSAIL_UPDATE_PUBKEY: ${{ vars.PAPERSAIL_UPDATE_PUBKEY }}
+        run: |
+          chmod +x scripts/*.sh
+          ./scripts/package-macos.sh --target "${{ matrix.rust_target }}"
+
+      - name: Upload macOS release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.release.outputs.release_tag }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          gh release upload "$RELEASE_TAG" \
+            "dist/PaperSail-macos-${ARCH}.dmg" \
+            "dist/PaperSail-macos-${ARCH}.tar.gz" \
+            --repo "$GITHUB_REPOSITORY" \
+            --clobber
+
+  release-linux:
+    needs: release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release.outputs.release_tag }}
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev libvulkan-dev libfontconfig1-dev \
+            libfreetype6-dev libssl-dev pkg-config
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build Linux release archive
+        env:
+          PAPERSAIL_UPDATE_PUBKEY: ${{ vars.PAPERSAIL_UPDATE_PUBKEY }}
+        run: |
+          chmod +x scripts/*.sh
+          ./scripts/package-linux.sh --target x86_64-unknown-linux-gnu
+
+      - name: Upload Linux release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.release.outputs.release_tag }}
+        run: |
+          gh release upload "$RELEASE_TAG" \
+            "dist/PaperSail-linux-x64.tar.gz" \
+            --repo "$GITHUB_REPOSITORY" \
+            --clobber

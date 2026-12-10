@@ -561,14 +561,16 @@ pub(super) fn section(
         .flex()
         .flex_col()
         .child(section_label("截图识别（OCR）", colors))
-        .child(
-            row(
-                colors,
-                "OCR 引擎",
-                "「Windows 本地 OCR」纯离线识字；「AI 视觉模型」适合公式、表格与图表，需支持 image_url 的多模态模型。",
-            )
-            .child(ocr_engine_group),
-        );
+        .child(row(
+            colors,
+            "OCR 引擎",
+            #[cfg(windows)]
+            "「Windows 本地 OCR」纯离线识字；「AI 视觉模型」适合公式、表格与图表，需支持 image_url 的多模态模型。",
+            #[cfg(target_os = "macos")]
+            "「Apple Vision 本地 OCR」纯离线识字；「AI 视觉模型」适合公式、表格与图表，需支持 image_url 的多模态模型。",
+            #[cfg(target_os = "linux")]
+            "「Tesseract 本地 OCR」纯离线识字（需安装 tesseract）；「AI 视觉模型」适合公式、表格与图表，需支持 image_url 的多模态模型。",
+        ).child(ocr_engine_group));
 
     if reader.prefs.ai.ocr_engine == AiOcrEngine::WindowsLocal {
         let mut lang_choices = choice_group(colors);
@@ -648,9 +650,20 @@ pub(super) fn section(
                         div()
                             .text_size(gpui::rems(12. / 16.))
                             .text_color(rgb(colors.muted))
-                            .child(tr(
-                                "当前系统未检测到 Windows OCR 语言包，请在系统「设置 → 时间和语言」安装语言包，或切换为「AI 视觉模型」。",
-                            )),
+                            .child(tr({
+                                #[cfg(windows)]
+                                {
+                                    "当前系统未检测到 Windows OCR 语言包，请在系统「设置 → 时间和语言」安装语言包，或切换为「AI 视觉模型」。"
+                                }
+                                #[cfg(target_os = "macos")]
+                                {
+                                    "未能读取系统 Apple Vision OCR 语言列表，请检查系统语言设置，或切换为「AI 视觉模型」。"
+                                }
+                                #[cfg(target_os = "linux")]
+                                {
+                                    "未检测到 Tesseract OCR（或缺少语言包），请安装 tesseract-ocr 与 tesseract-ocr-chi-sim / tesseract-ocr-eng，或切换为「AI 视觉模型」。"
+                                }
+                            })),
                     )
                 }),
         );
@@ -755,9 +768,20 @@ pub(super) fn section(
                             div()
                                 .text_size(gpui::rems(12. / 16.))
                                 .text_color(rgb(colors.muted))
-                                .child(tr(
-                                    "密钥使用 Windows DPAPI 加密保存在本机，不会明文写入配置文件；本地 Ollama 等无需密钥的服务可留空。",
-                                )),
+                                .child(tr({
+                                    #[cfg(windows)]
+                                    {
+                                        "密钥使用 Windows DPAPI 加密保存在本机，不会明文写入配置文件；本地 Ollama 等无需密钥的服务可留空。"
+                                    }
+                                    #[cfg(target_os = "macos")]
+                                    {
+                                        "密钥使用 macOS 钥匙串派生的本机加密密钥加密保存，不会明文写入配置文件；本地 Ollama 等无需密钥的服务可留空。"
+                                    }
+                                    #[cfg(all(unix, not(target_os = "macos")))]
+                                    {
+                                        "密钥使用本机安全密钥（Secret Service / 0600 密钥文件）加密保存，不会明文写入配置文件；本地 Ollama 等无需密钥的服务可留空。"
+                                    }
+                                })),
                         ),
                 )
                 .child(

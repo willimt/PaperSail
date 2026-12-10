@@ -15,10 +15,13 @@ pub(crate) mod snapshot;
 pub(crate) use snapshot::snapshot_region;
 pub(crate) mod selection;
 
-use std::ffi::{CString, c_char, c_int, c_void};
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::fs::File;
+#[cfg(windows)]
 use std::os::windows::ffi::OsStrExt;
+#[cfg(windows)]
 use std::os::windows::fs::OpenOptionsExt;
+#[cfg(windows)]
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::ptr::{self, NonNull};
@@ -54,6 +57,7 @@ impl PageSize {
     }
 }
 
+#[cfg(windows)]
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn LoadLibraryExW(name: *const u16, reserved: Raw, flags: u32) -> Raw;
@@ -72,17 +76,79 @@ unsafe extern "system" {
     fn CloseHandle(handle: Raw) -> i32;
 }
 
-struct Module(NonNull<c_void>);
+pub(super) struct Module(NonNull<c_void>);
 
-impl Drop for Module {
-    fn drop(&mut self) {
+impl Module {
+    #[cfg(windows)]
+    fn open(path: &Path) -> Result<Self, String> {
+        let wide: Vec<_> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        // LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32
+        let raw = unsafe { LoadLibraryExW(wide.as_ptr(), ptr::null_mut(), 0x100 | 0x800) };
+        NonNull::new(raw).map(Self).ok_or_else(|| {
+            crate::tr_format!(
+                "无法加载 {}：{}",
+                "Could not load {}: {}",
+                path.display(),
+                std::io::Error::last_os_error()
+            )
+        })
+    }
+
+    #[cfg(unix)]
+    fn open(path: &Path) -> Result<Self, String> {
+        use std::os::unix::ffi::OsStrExt;
+        let cpath = CString::new(path.as_os_str().as_bytes()).map_err(|_| {
+            crate::tr_format!(
+                "无法加载 {}：路径包含空字节",
+                "Could not load {}: path contains interior NUL",
+                path.display()
+            )
+        })?;
+        let raw = unsafe { libc::dlopen(cpath.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
+        NonNull::new(raw).map(Self).ok_or_else(|| {
+            let err = unsafe {
+                let ptr = libc::dlerror();
+                if ptr.is_null() {
+                    "dlopen failed".to_owned()
+                } else {
+                    CStr::from_ptr(ptr).to_string_lossy().into_owned()
+                }
+            };
+            crate::tr_format!(
+                "无法加载 {}：{}",
+                "Could not load {}: {}",
+                path.display(),
+                err
+            )
+        })
+    }
+
+    pub(super) fn symbol(&self, name: &CStr) -> Raw {
+        #[cfg(windows)]
         unsafe {
-            FreeLibrary(self.0.as_ptr());
+            GetProcAddress(self.0.as_ptr(), name.as_ptr())
+        }
+        #[cfg(unix)]
+        unsafe {
+            libc::dlsym(self.0.as_ptr(), name.as_ptr())
         }
     }
 }
 
-// The symbol names and Windows x64 ABI match PDFium's public/fpdf{view,_text}.h.
+impl Drop for Module {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        unsafe {
+            FreeLibrary(self.0.as_ptr());
+        }
+        #[cfg(unix)]
+        unsafe {
+            libc::dlclose(self.0.as_ptr());
+        }
+    }
+}
+
+// The symbol names and C ABI match PDFium's public/fpdf{view,_text}.h.
 macro_rules! pdf_symbols {
     ($($name:ident : fn($($arg:ty),*) $(-> $ret:ty)?),+ $(,)?) => {
         #[allow(non_snake_case)]
@@ -92,9 +158,9 @@ macro_rules! pdf_symbols {
             fn load(module: &Module) -> Result<Self, String> {
                 Ok(Self {
                     $($name: {
-                        let proc = unsafe { GetProcAddress(
-                            module.0.as_ptr(), concat!(stringify!($name), "\0").as_ptr().cast()
-                        ) };
+                        let sym = CStr::from_bytes_with_nul(concat!(stringify!($name), "\0").as_bytes())
+                            .expect("symbol name");
+                        let proc = module.symbol(sym);
                         if proc.is_null() { return Err(crate::tr_format!("PDFium 缺少接口 {}", "PDFium is missing the {} interface", stringify!($name))); }
                         unsafe { std::mem::transmute::<Raw, unsafe extern "system" fn($($arg),*) $(-> $ret)?>(proc) }
                     }),+
@@ -239,31 +305,70 @@ impl Drop for Runtime {
 
 pub struct PdfEngine(Rc<Runtime>);
 
+fn pdfium_library_name() -> &'static str {
+    if cfg!(windows) {
+        "pdfium.dll"
+    } else if cfg!(target_os = "macos") {
+        "libpdfium.dylib"
+    } else {
+        "libpdfium.so"
+    }
+}
+
 fn library_path() -> Result<PathBuf, String> {
-    if let Some(value) = std::env::var_os("PAPERSAIL_PDFIUM_DLL")
+    if let Some(value) = std::env::var_os("PAPERSAIL_PDFIUM_LIB")
+        .or_else(|| std::env::var_os("PAPERSAIL_PDFIUM_DLL"))
         .or_else(|| std::env::var_os("FOLIOFERRY_PDFIUM_DLL"))
         .or_else(|| std::env::var_os("PAPERRIPPLE_PDFIUM_DLL"))
     {
         let path = PathBuf::from(value);
         if !path.is_absolute() {
-            return Err(tr("PAPERSAIL_PDFIUM_DLL 必须是 DLL 的绝对路径").into());
+            return Err(tr("PAPERSAIL_PDFIUM_LIB 必须是动态库的绝对路径").into());
         }
         return Ok(path);
     }
-    let mut path = std::env::current_exe().map_err(|e| e.to_string())?;
-    path.set_file_name("pdfium.dll");
+    let lib_name = pdfium_library_name();
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut path = exe.clone();
+    path.set_file_name(lib_name);
     if path.is_file() {
         return Ok(path);
+    }
+    #[cfg(unix)]
+    if let Some(exe_dir) = exe.parent()
+        && let Some(parent) = exe_dir.parent()
+    {
+        #[cfg(target_os = "macos")]
+        {
+            let frameworks = parent.join("Frameworks").join(lib_name);
+            if frameworks.is_file() {
+                return Ok(frameworks);
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let lib_dir = parent.join("lib").join(lib_name);
+            if lib_dir.is_file() {
+                return Ok(lib_dir);
+            }
+        }
     }
     if cfg!(any(debug_assertions, test))
         && let Some(root) = option_env!("CARGO_MANIFEST_DIR")
     {
-        let vendor = Path::new(root).join("vendor/pdfium/pdfium.dll");
-        if vendor.is_file() {
-            return Ok(vendor);
+        for candidate in [
+            Path::new(root).join("vendor/pdfium").join(lib_name),
+            Path::new(root).join("vendor/pdfium/lib").join(lib_name),
+        ] {
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
         }
     }
-    Err(tr("找不到 PDF 引擎，请将 x64 pdfium.dll 放在 PaperSail.exe 旁边。").into())
+    Err(crate::tr_format!(
+        "找不到 PDF 引擎（{lib_name}），请将其放在应用程序旁边。",
+        "PDF engine ({lib_name}) not found. Place it next to the application."
+    ))
 }
 
 pub(crate) const PASSWORD_REQUIRED: &str = "请输入此 PDF 的打开密码";
@@ -274,17 +379,7 @@ impl PdfEngine {
             .try_lock()
             .map_err(|_| tr("PDF 引擎已被另一个工作线程占用"))?;
         let path = library_path()?;
-        let wide: Vec<_> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-        // LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32
-        let raw = unsafe { LoadLibraryExW(wide.as_ptr(), ptr::null_mut(), 0x100 | 0x800) };
-        let module = Module(NonNull::new(raw).ok_or_else(|| {
-            crate::tr_format!(
-                "无法加载 {}：{}",
-                "Could not load {}: {}",
-                path.display(),
-                std::io::Error::last_os_error()
-            )
-        })?);
+        let module = Module::open(&path)?;
         let api = Api::load(&module)?;
         let screen_text = screen_text::TextApi::load(&module);
         unsafe {
@@ -372,6 +467,7 @@ struct FileView {
 }
 
 impl FileView {
+    #[cfg(windows)]
     fn open(path: &Path) -> Result<Self, String> {
         // Permit rename/replace; prevent concurrent writes to the mapped bytes.
         let file = File::options()
@@ -411,12 +507,49 @@ impl FileView {
             _file: file,
         })
     }
+
+    #[cfg(unix)]
+    fn open(path: &Path) -> Result<Self, String> {
+        use std::os::unix::io::AsRawFd;
+        let file = File::open(path).map_err(|e| {
+            crate::tr_format!("无法读取 {}：{e}", "Could not read {}: {e}", path.display())
+        })?;
+        let len = usize::try_from(file.metadata().map_err(|e| e.to_string())?.len())
+            .map_err(|_| tr("文件超出进程地址空间"))?;
+        if len == 0 {
+            return Err(tr("PDF 文件为空").into());
+        }
+        let raw = unsafe {
+            libc::mmap(
+                ptr::null_mut(),
+                len,
+                libc::PROT_READ,
+                libc::MAP_PRIVATE,
+                file.as_raw_fd(),
+                0,
+            )
+        };
+        if raw == libc::MAP_FAILED {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        let start = NonNull::new(raw).ok_or_else(|| tr("无法映射 PDF 文件").to_owned())?;
+        Ok(Self {
+            start,
+            len,
+            _file: file,
+        })
+    }
 }
 
 impl Drop for FileView {
     fn drop(&mut self) {
+        #[cfg(windows)]
         unsafe {
             UnmapViewOfFile(self.start.as_ptr());
+        }
+        #[cfg(unix)]
+        unsafe {
+            libc::munmap(self.start.as_ptr(), self.len);
         }
     }
 }

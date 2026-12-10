@@ -65,9 +65,9 @@ struct Bookmark {
 
 impl Bookmark {
     fn new(position: ReadingPosition, title: Option<String>) -> Result<Self, String> {
-        let id = windows::core::GUID::new().map_err(|e| e.to_string())?;
+        let id = uuid::Uuid::new_v4().to_string();
         Ok(Self {
-            id: format!("{id:?}"),
+            id,
             position,
             page_bookmark: title.is_none(),
             title,

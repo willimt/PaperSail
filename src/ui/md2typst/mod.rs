@@ -14,7 +14,7 @@ use crate::md2typst::{
 use crate::preferences::{MarkdownPreferences, Preferences};
 use crate::settings_ui::{
     corners::{RADIUS, apply as apply_corners},
-    window::{attach_to_owner, native_handle},
+    window::{attach_to_owner, macos_traffic_light_position, native_handle},
 };
 use gpui::{
     AnyWindowHandle, App, Context, Div, Entity, ExternalPaths, FocusHandle, Focusable, FontWeight,
@@ -146,8 +146,8 @@ impl MarkdownWindow {
         );
         let options = WindowOptions {
             kind: WindowKind::Floating,
-            show: false,
-            focus: false,
+            show: !cfg!(windows),
+            focus: !cfg!(windows),
             display_id: display.map(|d| d.id()),
             window_bounds: Some(WindowBounds::Windowed(gpui::Bounds::new(
                 origin,
@@ -157,7 +157,7 @@ impl MarkdownWindow {
             titlebar: Some(gpui::TitlebarOptions {
                 title: Some(tr("Markdown 转 Typst / PDF").into()),
                 appears_transparent: true,
-                ..Default::default()
+                traffic_light_position: macos_traffic_light_position(),
             }),
             ..Default::default()
         };
@@ -646,8 +646,17 @@ impl MarkdownWindow {
 
         let md_prefs = self.md_prefs(cx);
         if resolve_typst_binary(&md_prefs.typst_path).0.is_none() {
-            let err_msg: String =
-                tr("未找到 Typst（typst.exe），请先点击「自动下载 Typst」或手动指定路径。").into();
+            let err_msg: String = tr({
+                #[cfg(windows)]
+                {
+                    "未找到 Typst（typst.exe），请先点击「自动下载 Typst」或手动指定路径。"
+                }
+                #[cfg(not(windows))]
+                {
+                    "未找到 Typst（typst），请先点击「自动下载 Typst」或手动指定路径。"
+                }
+            })
+            .into();
             self.typst_status = TypstStatus {
                 available: false,
                 path: String::new(),

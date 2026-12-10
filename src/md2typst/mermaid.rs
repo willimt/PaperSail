@@ -167,7 +167,7 @@ pub fn theme_variables(theme: MermaidThemeId) -> Value {
             "clusterBorder": "#9fb3c8"
         }),
         MermaidThemeId::ModernIndigo => json!({
-            "fontFamily": "\"Microsoft YaHei\", \"Segoe UI\", sans-serif",
+            "fontFamily": "\"PingFang SC\", \"Noto Sans CJK SC\", \"Microsoft YaHei\", \"Segoe UI\", sans-serif",
             "fontSize": "15px",
             "primaryColor": "#eff6ff",
             "primaryBorderColor": "#93c5fd",
@@ -183,7 +183,7 @@ pub fn theme_variables(theme: MermaidThemeId) -> Value {
             "clusterBorder": "#cbd5e1"
         }),
         MermaidThemeId::ClaudeWarm => json!({
-            "fontFamily": "\"Noto Sans CJK SC\", \"Microsoft YaHei\", \"Segoe UI\", sans-serif",
+            "fontFamily": "\"PingFang SC\", \"Noto Sans CJK SC\", \"Microsoft YaHei\", \"Segoe UI\", sans-serif",
             "fontSize": "15px",
             "primaryColor": "#f2efe7",
             "primaryBorderColor": "#c5beb3",
@@ -199,7 +199,7 @@ pub fn theme_variables(theme: MermaidThemeId) -> Value {
             "clusterBorder": "#d6cfc3"
         }),
         MermaidThemeId::CleanSlate => json!({
-            "fontFamily": "\"Noto Sans CJK SC\", \"Microsoft YaHei\", \"Segoe UI\", sans-serif",
+            "fontFamily": "\"PingFang SC\", \"Noto Sans CJK SC\", \"Microsoft YaHei\", \"Segoe UI\", sans-serif",
             "fontSize": "15px",
             "primaryColor": "#eff3f2",
             "primaryBorderColor": "#b8c4c0",
@@ -362,30 +362,88 @@ pub fn resolve_browser_candidates(configured: &str) -> Vec<PathBuf> {
         push_unique(PathBuf::from(trimmed));
     }
 
-    push_unique(PathBuf::from(
-        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-    ));
-    push_unique(PathBuf::from(
-        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
-    ));
-    push_unique(PathBuf::from(
-        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-    ));
-    push_unique(PathBuf::from(
-        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-    ));
+    #[cfg(windows)]
+    {
+        push_unique(PathBuf::from(
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        ));
+        push_unique(PathBuf::from(
+            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        ));
+        push_unique(PathBuf::from(
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        ));
+        push_unique(PathBuf::from(
+            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        ));
 
-    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        let base = PathBuf::from(local);
-        push_unique(base.join(r"Microsoft\Edge\Application\msedge.exe"));
-        push_unique(base.join(r"Google\Chrome\Application\chrome.exe"));
-        push_unique(base.join(r"BraveSoftware\Brave-Browser\Application\brave.exe"));
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            let base = PathBuf::from(local);
+            push_unique(base.join(r"Microsoft\Edge\Application\msedge.exe"));
+            push_unique(base.join(r"Google\Chrome\Application\chrome.exe"));
+            push_unique(base.join(r"BraveSoftware\Brave-Browser\Application\brave.exe"));
+        }
+
+        if let Some(path_var) = std::env::var_os("PATH") {
+            for dir in std::env::split_paths(&path_var) {
+                for bin in ["msedge.exe", "chrome.exe", "brave.exe"] {
+                    push_unique(dir.join(bin));
+                }
+            }
+        }
     }
 
-    if let Some(path_var) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&path_var) {
-            for bin in ["msedge.exe", "chrome.exe", "brave.exe"] {
-                push_unique(dir.join(bin));
+    #[cfg(target_os = "macos")]
+    {
+        const APP_BINS: [&str; 4] = [
+            "Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+            "Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+            "Applications/Chromium.app/Contents/MacOS/Chromium",
+        ];
+        for rel in APP_BINS {
+            push_unique(PathBuf::from("/").join(rel));
+        }
+        if let Some(home) = std::env::var_os("HOME") {
+            let home_dir = PathBuf::from(home);
+            for rel in APP_BINS {
+                push_unique(home_dir.join(rel));
+            }
+        }
+        if let Some(path_var) = std::env::var_os("PATH") {
+            for dir in std::env::split_paths(&path_var) {
+                for bin in ["google-chrome", "chromium", "msedge", "brave-browser"] {
+                    push_unique(dir.join(bin));
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        for abs in [
+            "/usr/bin/google-chrome",
+            "/usr/bin/google-chrome-stable",
+            "/usr/bin/chromium",
+            "/usr/bin/chromium-browser",
+            "/usr/bin/microsoft-edge",
+            "/usr/bin/brave-browser",
+            "/snap/bin/chromium",
+        ] {
+            push_unique(PathBuf::from(abs));
+        }
+        if let Some(path_var) = std::env::var_os("PATH") {
+            for dir in std::env::split_paths(&path_var) {
+                for bin in [
+                    "google-chrome",
+                    "google-chrome-stable",
+                    "chromium",
+                    "chromium-browser",
+                    "microsoft-edge",
+                    "brave-browser",
+                ] {
+                    push_unique(dir.join(bin));
+                }
             }
         }
     }

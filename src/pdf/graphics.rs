@@ -17,12 +17,17 @@ pub struct Listing {
 }
 
 pub(crate) fn draft_key_for_path(path: &std::path::Path) -> Option<String> {
-    use std::os::windows::fs::OpenOptionsExt;
-    let file = std::fs::File::options()
-        .read(true)
-        .share_mode(0x1 | 0x4)
-        .open(path)
-        .ok()?;
+    #[cfg(windows)]
+    let file = {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::File::options()
+            .read(true)
+            .share_mode(0x1 | 0x4)
+            .open(path)
+            .ok()?
+    };
+    #[cfg(not(windows))]
+    let file = std::fs::File::open(path).ok()?;
     draft_key_from_file(path, &file, None)
 }
 
@@ -33,32 +38,46 @@ fn draft_key_from_file(
 ) -> Option<String> {
     use sha2::{Digest, Sha256};
     use std::io::{Read, Seek, SeekFrom};
-    use std::os::windows::{ffi::OsStrExt, io::AsRawHandle};
-    use windows::Win32::{
-        Foundation::HANDLE,
-        Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle},
-    };
-    let mut info = BY_HANDLE_FILE_INFORMATION::default();
-    unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }.ok()?;
     let mut hash = Sha256::new();
-    for c in path
-        .canonicalize()
-        .unwrap_or_else(|_| path.to_path_buf())
-        .as_os_str()
-        .encode_wide()
+    let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    #[cfg(windows)]
     {
-        hash.update(c.to_le_bytes());
+        use std::os::windows::{ffi::OsStrExt, io::AsRawHandle};
+        use windows::Win32::{
+            Foundation::HANDLE,
+            Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle},
+        };
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }.ok()?;
+        for c in canonical.as_os_str().encode_wide() {
+            hash.update(c.to_le_bytes());
+        }
+        for value in [
+            info.dwVolumeSerialNumber,
+            info.nFileIndexHigh,
+            info.nFileIndexLow,
+            info.nFileSizeHigh,
+            info.nFileSizeLow,
+            info.ftLastWriteTime.dwHighDateTime,
+            info.ftLastWriteTime.dwLowDateTime,
+        ] {
+            hash.update(value.to_le_bytes());
+        }
     }
-    for value in [
-        info.dwVolumeSerialNumber,
-        info.nFileIndexHigh,
-        info.nFileIndexLow,
-        info.nFileSizeHigh,
-        info.nFileSizeLow,
-        info.ftLastWriteTime.dwHighDateTime,
-        info.ftLastWriteTime.dwLowDateTime,
-    ] {
-        hash.update(value.to_le_bytes());
+    #[cfg(unix)]
+    {
+        use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
+        let meta = file.metadata().ok()?;
+        hash.update(canonical.as_os_str().as_bytes());
+        for value in [
+            meta.dev(),
+            meta.ino(),
+            meta.size(),
+            meta.mtime() as u64,
+            meta.mtime_nsec() as u64,
+        ] {
+            hash.update(value.to_le_bytes());
+        }
     }
     if let Some(bytes) = mapped {
         hash.update(&bytes[..bytes.len().min(65536)]);

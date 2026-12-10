@@ -4,17 +4,28 @@ use crate::{
     ui::Reader,
 };
 use gpui::{prelude::*, *};
+#[cfg(windows)]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+#[cfg(windows)]
 use windows::Win32::{
-    Foundation::{COLORREF, GetLastError, HWND, SetLastError, WIN32_ERROR},
-    UI::WindowsAndMessaging::{
-        GWL_EXSTYLE, GWLP_HWNDPARENT, GetWindowLongW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-        SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos,
-        WINDOW_LONG_PTR_INDEX, WS_EX_APPWINDOW,
+    Foundation::{GetLastError, HWND, SetLastError, WIN32_ERROR},
+    UI::{
+        Input::KeyboardAndMouse::EnableWindow,
+        WindowsAndMessaging::{
+            GWL_EXSTYLE, GWLP_HWNDPARENT, GetWindowLongW, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+            SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW,
+            SetWindowPos, WINDOW_LONG_PTR_INDEX, WS_EX_APPWINDOW,
+        },
     },
 };
 
-pub(crate) fn native_handle(window: &Window) -> Result<HWND> {
+#[cfg(windows)]
+pub(crate) type NativeOwner = HWND;
+#[cfg(not(windows))]
+pub(crate) type NativeOwner = ();
+
+#[cfg(windows)]
+pub(crate) fn native_handle(window: &Window) -> Result<NativeOwner> {
     let handle = HasWindowHandle::window_handle(window)
         .map_err(|error| std::io::Error::other(error.to_string()))?;
     match handle.as_raw() {
@@ -23,6 +34,12 @@ pub(crate) fn native_handle(window: &Window) -> Result<HWND> {
     }
 }
 
+#[cfg(not(windows))]
+pub(crate) fn native_handle(_window: &Window) -> Result<NativeOwner> {
+    Ok(())
+}
+
+#[cfg(windows)]
 fn set_window_value(hwnd: HWND, index: WINDOW_LONG_PTR_INDEX, value: isize) -> Result<()> {
     // A zero previous value is valid for a window with no previous owner.
     unsafe {
@@ -37,7 +54,8 @@ fn set_window_value(hwnd: HWND, index: WINDOW_LONG_PTR_INDEX, value: isize) -> R
     Ok(())
 }
 
-pub(crate) fn attach_to_owner(window: &Window, owner: HWND) -> Result<HWND> {
+#[cfg(windows)]
+pub(crate) fn attach_to_owner(window: &Window, owner: NativeOwner) -> Result<NativeOwner> {
     let hwnd = native_handle(window)?;
     set_window_value(hwnd, GWLP_HWNDPARENT, owner.0 as isize)?;
     // GPUI gives floating windows WS_EX_APPWINDOW. An owned window without
@@ -63,10 +81,32 @@ pub(crate) fn attach_to_owner(window: &Window, owner: HWND) -> Result<HWND> {
     Ok(hwnd)
 }
 
+#[cfg(not(windows))]
+pub(crate) fn attach_to_owner(_window: &Window, _owner: NativeOwner) -> Result<NativeOwner> {
+    Ok(())
+}
+
+#[cfg(windows)]
+pub(crate) fn set_owner_enabled(owner: NativeOwner, enabled: bool) {
+    unsafe {
+        let _ = EnableWindow(owner, enabled);
+    }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn set_owner_enabled(_owner: NativeOwner, _enabled: bool) {}
+
+pub(crate) fn macos_traffic_light_position() -> Option<Point<Pixels>> {
+    if cfg!(target_os = "macos") {
+        Some(point(px(12.), px(10.)))
+    } else {
+        None
+    }
+}
+
 pub(crate) struct SettingsWindow {
     pub(super) reader: Entity<Reader>,
-    // The chooser owns the 16 Windows custom swatches until it returns.
-    pub(super) picker_swatches: Option<[COLORREF; 16]>,
+    pub(super) picking_color: bool,
     draft_summary: Option<(usize, u64)>,
     filter: Entity<FindInput>,
     shortcut_editor: Entity<super::shortcuts::ShortcutEditor>,
@@ -97,8 +137,8 @@ impl SettingsWindow {
         );
         let options = WindowOptions {
             kind: WindowKind::Floating,
-            show: false,
-            focus: false,
+            show: !cfg!(windows),
+            focus: !cfg!(windows),
             display_id: display.map(|d| d.id()),
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                 origin,
@@ -108,7 +148,7 @@ impl SettingsWindow {
             titlebar: Some(TitlebarOptions {
                 title: Some(tr("PaperSail 设置").into()),
                 appears_transparent: true,
-                ..Default::default()
+                traffic_light_position: macos_traffic_light_position(),
             }),
             ..Default::default()
         };
@@ -162,7 +202,7 @@ impl SettingsWindow {
                     shortcut_editor,
                     shortcut_scroll: ScrollHandle::new(),
                     owner,
-                    picker_swatches: Some([COLORREF(0xffffff); 16]),
+                    picking_color: false,
                     draft_summary: None,
                     focus: cx.focus_handle(),
                     _subscriptions: subscriptions,
@@ -280,23 +320,31 @@ impl SettingsWindow {
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
         let m = key.modifiers;
+        let primary = if cfg!(target_os = "macos") {
+            m.platform
+        } else {
+            m.control
+        };
         let searching = self.filter.focus_handle(cx).is_focused(window);
         if m.alt
-            || m.platform
+            || (if cfg!(target_os = "macos") {
+                m.control
+            } else {
+                m.platform
+            })
             || (searching && self.filter.read(cx).is_composing())
             || super::updates::is_composing(window, cx)
             || super::ai::is_composing(window, cx)
         {
             return;
         }
-        if super::ai::is_input_focused(window, cx) && !m.control && !m.shift && key.key == "escape"
-        {
+        if super::ai::is_input_focused(window, cx) && !primary && !m.shift && key.key == "escape" {
             window.focus(&self.focus);
             window.prevent_default();
             cx.stop_propagation();
             return;
         }
-        match (m.control, m.shift, key.key.as_str()) {
+        match (primary, m.shift, key.key.as_str()) {
             (false, false, "up" | "down" | "enter") if searching => {
                 let query = self.filter.read(cx).value().trim().to_lowercase();
                 let matches: Vec<_> =

@@ -1022,13 +1022,7 @@ impl Reader {
 }
 
 fn settings_icon(glyph: &'static str, color: u32) -> Div {
-    div()
-        .flex_none()
-        .font_family("Segoe MDL2 Assets")
-        .font_weight(FontWeight::NORMAL)
-        .text_size(gpui::rems(13. / 16.))
-        .text_color(rgb(color))
-        .child(glyph)
+    crate::icons::icon_colored(glyph, 13., rgb(color).into())
 }
 
 #[cfg(test)]

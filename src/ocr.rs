@@ -326,7 +326,281 @@ mod platform {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+mod platform {
+    use super::{OcrLanguageInfo, normalize_ocr_lines};
+    use std::ffi::{CStr, CString, c_char, c_int};
+    use std::ptr;
+
+    unsafe extern "C" {
+        fn papersail_macos_free_str(ptr: *mut c_char);
+        fn papersail_macos_ocr_languages() -> *mut c_char;
+        fn papersail_macos_ocr_bgra(
+            width: u32,
+            height: u32,
+            bgra: *const u8,
+            len: usize,
+            lang_tag: *const c_char,
+            out_text: *mut *mut c_char,
+            out_err: *mut *mut c_char,
+        ) -> c_int;
+    }
+
+    unsafe fn take_c_string(ptr: *mut c_char) -> String {
+        if ptr.is_null() {
+            return String::new();
+        }
+        let s = unsafe { CStr::from_ptr(ptr) }
+            .to_string_lossy()
+            .into_owned();
+        unsafe { papersail_macos_free_str(ptr) };
+        s
+    }
+
+    pub(super) fn available_languages() -> Vec<OcrLanguageInfo> {
+        let raw = unsafe { take_c_string(papersail_macos_ocr_languages()) };
+        let mut out = Vec::new();
+        for line in raw.lines() {
+            let Some((tag, display)) = line.split_once('\t') else {
+                continue;
+            };
+            let tag = tag.trim();
+            if tag.is_empty() {
+                continue;
+            }
+            let display_name = display.trim();
+            out.push(OcrLanguageInfo {
+                tag: tag.to_owned(),
+                display_name: if display_name.is_empty() {
+                    tag.to_owned()
+                } else {
+                    display_name.to_owned()
+                },
+            });
+        }
+        out.sort_by(|a, b| a.tag.cmp(&b.tag));
+        out.dedup_by(|a, b| a.tag == b.tag);
+        out
+    }
+
+    pub(super) fn recognize_bgra(
+        width: u32,
+        height: u32,
+        bgra: &[u8],
+        language_tag: &str,
+    ) -> Result<String, String> {
+        let tag_c = if language_tag.trim().is_empty() {
+            None
+        } else {
+            Some(
+                CString::new(language_tag.trim())
+                    .map_err(|_| "OCR language tag contains interior NUL".to_owned())?,
+            )
+        };
+        let mut out_text: *mut c_char = ptr::null_mut();
+        let mut out_err: *mut c_char = ptr::null_mut();
+        let rc = unsafe {
+            papersail_macos_ocr_bgra(
+                width,
+                height,
+                bgra.as_ptr(),
+                bgra.len(),
+                tag_c.as_ref().map_or(ptr::null(), |s| s.as_ptr()),
+                &mut out_text,
+                &mut out_err,
+            )
+        };
+        let text = unsafe { take_c_string(out_text) };
+        let err = unsafe { take_c_string(out_err) };
+        if rc != 0 {
+            return Err(if err.is_empty() {
+                "Apple Vision OCR failed.".to_owned()
+            } else {
+                err
+            });
+        }
+        let lines: Vec<String> = text.lines().map(ToOwned::to_owned).collect();
+        Ok(normalize_ocr_lines(&lines))
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn tesseract_display_name(tag: &str) -> String {
+    match tag {
+        "chi_sim" => "简体中文 (chi_sim)".to_owned(),
+        "chi_tra" => "繁體中文 (chi_tra)".to_owned(),
+        "eng" => "English (eng)".to_owned(),
+        "jpn" => "日本語 (jpn)".to_owned(),
+        "kor" => "한국어 (kor)".to_owned(),
+        "fra" => "Français (fra)".to_owned(),
+        "deu" => "Deutsch (deu)".to_owned(),
+        "spa" => "Español (spa)".to_owned(),
+        "rus" => "Русский (rus)".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn parse_tesseract_languages(stdout: &str) -> Vec<OcrLanguageInfo> {
+    let mut out = Vec::new();
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with("List of available languages")
+            || trimmed.eq_ignore_ascii_case("osd")
+            || trimmed.contains(' ')
+            || trimmed.contains(':')
+        {
+            continue;
+        }
+        out.push(OcrLanguageInfo {
+            tag: trimmed.to_owned(),
+            display_name: tesseract_display_name(trimmed),
+        });
+    }
+    out.sort_by(|a, b| a.tag.cmp(&b.tag));
+    out.dedup_by(|a, b| a.tag == b.tag);
+    out
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn select_tesseract_language(
+    requested: &str,
+    available: &[OcrLanguageInfo],
+) -> Result<String, String> {
+    if available.is_empty() {
+        return Err(
+            "未检测到可用的 Tesseract 语言包（如 tesseract-ocr-chi-sim / tesseract-ocr-eng），请安装语言包或切换为「AI 视觉模型」。"
+                .into(),
+        );
+    }
+    let trimmed = requested.trim();
+    if !trimmed.is_empty() {
+        let parts: Vec<&str> = trimmed
+            .split('+')
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .collect();
+        if parts.is_empty() {
+            return Err("无效的 OCR 语言标识。".into());
+        }
+        for part in &parts {
+            if !available.iter().any(|info| info.tag == *part) {
+                return Err(crate::tr_format!(
+                    "系统未安装 {part} 的 Tesseract OCR 语言包，请在设置中改用其他语言或切换为「AI 视觉模型」。",
+                    "Tesseract OCR language pack for {part} is not installed. Choose another language or switch to AI Vision in Settings."
+                ));
+            }
+        }
+        return Ok(parts.join("+"));
+    }
+
+    let has = |tag: &str| available.iter().any(|info| info.tag == tag);
+    if has("chi_sim") && has("eng") {
+        Ok("chi_sim+eng".into())
+    } else if has("chi_sim") {
+        Ok("chi_sim".into())
+    } else if has("eng") {
+        Ok("eng".into())
+    } else {
+        Ok(available[0].tag.clone())
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod platform {
+    use super::{
+        OcrLanguageInfo, bgra_to_png, normalize_ocr_lines, parse_tesseract_languages,
+        select_tesseract_language,
+    };
+    use std::io::Write;
+    use std::path::PathBuf;
+    use std::process::{Command, Stdio};
+
+    fn find_tesseract() -> Option<PathBuf> {
+        if let Some(env_bin) = std::env::var_os("PAPERSAIL_TESSERACT_BIN") {
+            let p = PathBuf::from(env_bin);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+        if let Some(path_var) = std::env::var_os("PATH") {
+            for dir in std::env::split_paths(&path_var) {
+                let candidate = dir.join("tesseract");
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+        None
+    }
+
+    pub(super) fn available_languages() -> Vec<OcrLanguageInfo> {
+        let Some(bin) = find_tesseract() else {
+            return Vec::new();
+        };
+        let Ok(output) = Command::new(bin)
+            .arg("--list-langs")
+            .stdin(Stdio::null())
+            .output()
+        else {
+            return Vec::new();
+        };
+        if !output.status.success() {
+            return Vec::new();
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let mut langs = parse_tesseract_languages(&stdout);
+        if langs.is_empty() {
+            langs = parse_tesseract_languages(&stderr);
+        }
+        langs
+    }
+
+    pub(super) fn recognize_bgra(
+        width: u32,
+        height: u32,
+        bgra: &[u8],
+        language_tag: &str,
+    ) -> Result<String, String> {
+        let bin = find_tesseract().ok_or_else(|| {
+            crate::tr_format!(
+                "未检测到 tesseract 命令。请安装 Tesseract OCR（例如 sudo apt install tesseract-ocr tesseract-ocr-chi-sim tesseract-ocr-eng），或在设置中切换为「AI 视觉模型」。",
+                "tesseract was not found. Install Tesseract OCR (e.g. sudo apt install tesseract-ocr tesseract-ocr-chi-sim tesseract-ocr-eng), or switch to AI Vision in Settings."
+            )
+        })?;
+        let available = available_languages();
+        let lang = select_tesseract_language(language_tag, &available)?;
+        let png = bgra_to_png(width, height, bgra)?;
+
+        let mut child = Command::new(bin)
+            .args(["stdin", "stdout", "-l", &lang, "--psm", "6"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("Failed to start tesseract: {e}"))?;
+
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(&png).map_err(|e| e.to_string())?;
+        }
+        let output = child.wait_with_output().map_err(|e| e.to_string())?;
+        if !output.status.success() {
+            let err = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+            return Err(if err.is_empty() {
+                format!("tesseract exited with status {}", output.status)
+            } else {
+                err
+            });
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        let lines: Vec<String> = text.lines().map(ToOwned::to_owned).collect();
+        Ok(normalize_ocr_lines(&lines))
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 mod platform {
     use super::OcrLanguageInfo;
 
@@ -340,7 +614,7 @@ mod platform {
         _bgra: &[u8],
         _language_tag: &str,
     ) -> Result<String, String> {
-        Err("Windows local OCR is only supported on Windows.".into())
+        Err("Local OCR is not supported on this platform.".into())
     }
 }
 
@@ -422,5 +696,31 @@ mod tests {
             normalize_ocr_lines(&lines),
             "1. 全局禁用中断 (DINT 或 SETC INTM)。\n2. Clear the PIEIER bit in CPU register.\n3. 参见 Figure 4-2 与表 1（表中数值）。\n4. The author wrote “hello world” and ‘foo’.\n5. 参见“表格”内容。"
         );
+    }
+
+    #[test]
+    fn tesseract_language_list_and_selection_work_across_platforms() {
+        let raw = "List of available languages in \"/usr/share/tesseract-ocr/5/tessdata/\" (4):\nchi_sim\neng\njpn\nosd\n";
+        let langs = super::parse_tesseract_languages(raw);
+        assert_eq!(
+            langs.iter().map(|l| l.tag.as_str()).collect::<Vec<_>>(),
+            vec!["chi_sim", "eng", "jpn"]
+        );
+        assert_eq!(
+            super::select_tesseract_language("", &langs).unwrap(),
+            "chi_sim+eng"
+        );
+        assert_eq!(
+            super::select_tesseract_language("jpn", &langs).unwrap(),
+            "jpn"
+        );
+        assert!(super::select_tesseract_language("deu", &langs).is_err());
+
+        let eng_only = super::parse_tesseract_languages("eng\n");
+        assert_eq!(
+            super::select_tesseract_language("", &eng_only).unwrap(),
+            "eng"
+        );
+        assert!(super::select_tesseract_language("", &[]).is_err());
     }
 }

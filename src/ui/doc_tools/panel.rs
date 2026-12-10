@@ -45,13 +45,7 @@ impl Reader {
             .focus(move |d| d.bg(c.selection_background(0.14)))
             .hover(move |d| d.bg(c.canvas))
             .cursor_pointer()
-            .child(
-                div()
-                    .font_family("Segoe MDL2 Assets")
-                    .text_size(gpui::rems(13. / 16.))
-                    .text_color(c.muted)
-                    .child(glyph),
-            )
+            .child(crate::icons::icon_colored(glyph, 13., c.muted))
             .child(div().flex_1().child(title))
             .child(
                 div()

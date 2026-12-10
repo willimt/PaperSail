@@ -32,6 +32,7 @@ struct ReleaseLayout {
     feed: &'static str,
 }
 
+#[cfg(windows)]
 const CURRENT: ReleaseLayout = ReleaseLayout {
     product: "PaperSail",
     executable: "PaperSail.exe",
@@ -39,6 +40,15 @@ const CURRENT: ReleaseLayout = ReleaseLayout {
     store: "PaperSailVersions",
     feed: "https://raw.githubusercontent.com/willimt/PaperSail/updates/papersail.json",
 };
+#[cfg(not(windows))]
+const CURRENT: ReleaseLayout = ReleaseLayout {
+    product: "PaperSail",
+    executable: "papersail",
+    marker: "PaperSail.portable",
+    store: "PaperSailVersions",
+    feed: "https://raw.githubusercontent.com/willimt/PaperSail/updates/papersail.json",
+};
+#[cfg(windows)]
 const FOLIO: ReleaseLayout = ReleaseLayout {
     product: "FolioFerry",
     executable: "FolioFerry.exe",
@@ -46,7 +56,16 @@ const FOLIO: ReleaseLayout = ReleaseLayout {
     store: "FolioFerryVersions",
     feed: "https://raw.githubusercontent.com/willimt/PaperSail/updates/folioferry.json",
 };
+#[cfg(not(windows))]
+const FOLIO: ReleaseLayout = ReleaseLayout {
+    product: "FolioFerry",
+    executable: "folioferry",
+    marker: "FolioFerry.portable",
+    store: "FolioFerryVersions",
+    feed: "https://raw.githubusercontent.com/willimt/PaperSail/updates/folioferry.json",
+};
 // Existing root launchers validate the original product, filenames and version store.
+#[cfg(windows)]
 const LEGACY: ReleaseLayout = ReleaseLayout {
     product: "PaperRipple",
     executable: "PaperRipple.exe",
@@ -54,6 +73,58 @@ const LEGACY: ReleaseLayout = ReleaseLayout {
     store: "PaperRippleVersions",
     feed: "https://raw.githubusercontent.com/willimt/PaperSail/updates/manifest.json",
 };
+#[cfg(not(windows))]
+const LEGACY: ReleaseLayout = ReleaseLayout {
+    product: "PaperRipple",
+    executable: "paperripple",
+    marker: "PaperRipple.portable",
+    store: "PaperRippleVersions",
+    feed: "https://raw.githubusercontent.com/willimt/PaperSail/updates/manifest.json",
+};
+
+pub(crate) const fn current_target() -> &'static str {
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    {
+        "windows-x64"
+    }
+    #[cfg(all(target_os = "windows", target_arch = "aarch64"))]
+    {
+        "windows-arm64"
+    }
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        "macos-arm64"
+    }
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    {
+        "macos-x64"
+    }
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        "linux-x64"
+    }
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    {
+        "linux-arm64"
+    }
+    #[cfg(not(any(
+        all(
+            target_os = "windows",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        all(
+            target_os = "macos",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+    )))]
+    {
+        "unknown"
+    }
+}
 
 const LAYOUTS: [&ReleaseLayout; 3] = [&CURRENT, &FOLIO, &LEGACY];
 
@@ -149,17 +220,53 @@ pub fn feed_url(input: &str) -> Result<Url, String> {
     }
     Ok(url)
 }
-fn allowed_path(path: &str, layout: &ReleaseLayout) -> bool {
-    if path == layout.executable
-        || path == layout.marker
-        || matches!(
-            path,
-            "pdfium.dll"
-                | "vcruntime140.dll"
-                | "dictionaries/sumatra-text-v1.pack.gz"
-                | "tools/mermaid.min.js.gz"
-        )
+fn allowed_runtime_asset(path: &str) -> bool {
+    if matches!(
+        path,
+        "dictionaries/sumatra-text-v1.pack.gz" | "tools/mermaid.min.js.gz"
+    ) {
+        return true;
+    }
+    #[cfg(windows)]
     {
+        matches!(path, "pdfium.dll" | "vcruntime140.dll")
+    }
+    #[cfg(target_os = "macos")]
+    {
+        path == "libpdfium.dylib"
+    }
+    #[cfg(target_os = "linux")]
+    {
+        path == "libpdfium.so"
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    {
+        false
+    }
+}
+
+fn missing_required_files(layout: &ReleaseLayout, seen: &HashSet<String>) -> bool {
+    #[cfg(windows)]
+    let required = [
+        layout.executable,
+        "pdfium.dll",
+        "vcruntime140.dll",
+        layout.marker,
+    ];
+    #[cfg(target_os = "macos")]
+    let required = [layout.executable, "libpdfium.dylib", layout.marker];
+    #[cfg(target_os = "linux")]
+    let required = [layout.executable, "libpdfium.so", layout.marker];
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    let required = [layout.executable, layout.marker];
+
+    !required
+        .iter()
+        .all(|s| seen.contains(&s.to_ascii_lowercase()))
+}
+
+fn allowed_path(path: &str, layout: &ReleaseLayout) -> bool {
+    if path == layout.executable || path == layout.marker || allowed_runtime_asset(path) {
         return true;
     }
     path.starts_with("licenses/")
@@ -190,7 +297,7 @@ fn parse(bytes: &[u8]) -> Result<Manifest, String> {
         .find(|l| l.product == m.product)
         .ok_or(tr("更新清单与此版本不兼容"))?;
     if !matches!(m.format, 1 | 2)
-        || m.target != "windows-x64"
+        || m.target != current_target()
         || m.block_size != BLOCK
         || m.files.len() > 2048
     {
@@ -211,15 +318,7 @@ fn parse(bytes: &[u8]) -> Result<Manifest, String> {
             return Err(tr("更新文件路径、大小或校验信息无效").into());
         }
     }
-    if ![
-        layout.executable,
-        "pdfium.dll",
-        "vcruntime140.dll",
-        layout.marker,
-    ]
-    .iter()
-    .all(|s| seen.contains(&s.to_ascii_lowercase()))
-    {
+    if missing_required_files(layout, &seen) {
         return Err(tr("更新缺少必需文件").into());
     }
     Ok(m)
@@ -796,6 +895,15 @@ pub(crate) fn install_with_progress(
             if !f.path.starts_with("licenses/") {
                 out.sync_all().map_err(|e| e.to_string())?;
             }
+            #[cfg(unix)]
+            if f.path == layout.executable
+                || matches!(f.path.as_str(), "libpdfium.dylib" | "libpdfium.so")
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mut perms = out.metadata().map_err(|e| e.to_string())?.permissions();
+                perms.set_mode(0o755);
+                out.set_permissions(perms).map_err(|e| e.to_string())?;
+            }
         }
         drop(open_sources);
         if block_dir.exists() {
@@ -1012,6 +1120,7 @@ pub(crate) fn taskbar_identity_for(current_exe: &Path) -> Option<TaskbarIdentity
     })
 }
 
+#[cfg(windows)]
 pub(crate) fn taskbar_identity() -> Option<TaskbarIdentity> {
     let exe = std::env::current_exe().ok()?;
     taskbar_identity_for(&exe)
@@ -1079,6 +1188,7 @@ fn active_launch_target(current_exe: &Path, current_version: &str) -> Option<Pat
     candidates.into_iter().next().map(|(_, exe)| exe)
 }
 
+#[cfg(windows)]
 #[repr(C)]
 #[derive(Default)]
 struct FileTime {
@@ -1086,6 +1196,7 @@ struct FileTime {
     high: u32,
 }
 
+#[cfg(windows)]
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn GetProcessTimes(
@@ -1097,6 +1208,7 @@ unsafe extern "system" {
     ) -> i32;
 }
 
+#[cfg(windows)]
 fn process_creation_time(handle: *mut std::ffi::c_void) -> Option<u64> {
     let mut creation = FileTime::default();
     let mut exit = FileTime::default();
@@ -1143,13 +1255,6 @@ pub fn launch_active() -> bool {
 }
 
 pub fn wait_for_previous_instance() {
-    use windows::Win32::{
-        Foundation::CloseHandle,
-        System::Threading::{
-            OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
-            WaitForSingleObject,
-        },
-    };
     let raw = std::env::var(RESTART_WAIT_PID_ENV).ok();
     unsafe {
         std::env::remove_var(RESTART_WAIT_PID_ENV);
@@ -1161,20 +1266,48 @@ pub fn wait_for_previous_instance() {
     else {
         return;
     };
-    unsafe {
-        if let Ok(handle) = OpenProcess(
-            PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
-            false,
-            pid,
-        ) {
-            let same_instance = match expected_created {
-                Some(expected) => process_creation_time(handle.0) == Some(expected),
-                None => true,
-            };
-            if same_instance {
-                let _ = WaitForSingleObject(handle, 15_000);
+    #[cfg(windows)]
+    {
+        use windows::Win32::{
+            Foundation::CloseHandle,
+            System::Threading::{
+                OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+                WaitForSingleObject,
+            },
+        };
+        unsafe {
+            if let Ok(handle) = OpenProcess(
+                PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+                false,
+                pid,
+            ) {
+                let same_instance = match expected_created {
+                    Some(expected) => process_creation_time(handle.0) == Some(expected),
+                    None => true,
+                };
+                if same_instance {
+                    let _ = WaitForSingleObject(handle, 15_000);
+                }
+                let _ = CloseHandle(handle);
             }
-            let _ = CloseHandle(handle);
+        }
+    }
+    #[cfg(unix)]
+    {
+        let _ = expected_created;
+        let Ok(pid_t) = libc::pid_t::try_from(pid) else {
+            return;
+        };
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        while std::time::Instant::now() < deadline {
+            let alive = unsafe {
+                let rc = libc::kill(pid_t, 0);
+                rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+            };
+            if !alive {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
         }
     }
 }
@@ -1186,8 +1319,13 @@ pub(crate) fn restart_target() -> Result<PathBuf, String> {
 }
 
 pub(crate) fn spawn_restart(target: &Path, paths: &[PathBuf]) -> Result<(), String> {
-    use windows::Win32::System::Threading::GetCurrentProcess;
-    let created = unsafe { process_creation_time(GetCurrentProcess().0) };
+    #[cfg(windows)]
+    let created = {
+        use windows::Win32::System::Threading::GetCurrentProcess;
+        unsafe { process_creation_time(GetCurrentProcess().0) }
+    };
+    #[cfg(not(windows))]
+    let created: Option<u64> = None;
     Command::new(target)
         .env(
             RESTART_WAIT_PID_ENV,

@@ -125,12 +125,7 @@ impl Reader {
                                 .flex()
                                 .items_center()
                                 .gap_2()
-                                .child(
-                                    div()
-                                        .font_family("Segoe MDL2 Assets")
-                                        .text_color(c.accent)
-                                        .child("\u{e72e}"),
-                                )
+                                .child(crate::icons::icon_colored("\u{e72e}", 14., c.accent))
                                 .child(
                                     div()
                                         .text_lg()

@@ -104,11 +104,15 @@ pub(super) fn section(
             row(
                 colors,
                 "默认 PDF 应用",
-                "在 Windows 的默认应用设置中选择打开 PDF 的程序。",
+                crate::association::settings_description(),
             )
             .child(button("设置默认应用", false, colors, cx, |r, cx| {
-                match crate::association::register() {
-                    Ok(()) => cx.open_url("ms-settings:defaultapps?registeredAppUser=PaperSail"),
+                match crate::association::register_and_open(cx) {
+                    Ok(Some(notice)) => {
+                        r.message = notice.into();
+                        cx.notify();
+                    }
+                    Ok(None) => {}
                     Err(e) => {
                         r.message = crate::tr_format!(
                             "无法注册 PDF 打开方式：{e}",

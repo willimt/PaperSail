@@ -1161,9 +1161,7 @@ impl Workspace {
                                     }
                                 });
                             })
-                            .font_family("Segoe MDL2 Assets")
-                            .text_size(gpui::rems(9. / 16.))
-                            .child("\u{e711}"),
+                            .child(crate::icons::icon("\u{e711}", 9.)),
                     ),
             );
         }

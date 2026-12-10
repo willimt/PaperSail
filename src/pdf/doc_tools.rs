@@ -537,6 +537,7 @@ pub(super) fn check_workflows(engine: &PdfEngine, source: &PdfDocument) {
         );
         assert!(forms::fields(&shared, page).unwrap()[0].1.value.is_empty());
     }
+    #[cfg(windows)]
     if std::env::var_os("PAPERSAIL_TEST_PRINT").is_some() {
         let output = tmp.path().join("virtual-printer.pdf");
         print::check_virtual(&filled, &output);

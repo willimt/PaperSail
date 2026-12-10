@@ -269,6 +269,21 @@ pub fn format_today_cn() -> String {
             return format!("{} 年 {} 月 {} 日", st.year, st.month, st.day);
         }
     }
+    #[cfg(unix)]
+    {
+        let mut now: libc::time_t = 0;
+        unsafe { libc::time(&mut now) };
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        let ptr = unsafe { libc::localtime_r(&now, &mut tm) };
+        if !ptr.is_null() {
+            return format!(
+                "{} 年 {} 月 {} 日",
+                tm.tm_year + 1900,
+                tm.tm_mon + 1,
+                tm.tm_mday
+            );
+        }
+    }
     "2026 年 1 月 1 日".to_string()
 }
 

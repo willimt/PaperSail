@@ -4,13 +4,15 @@ use crate::{
     preferences::Preferences,
     settings_ui::{
         corners,
-        window::{attach_to_owner, native_handle},
+        window::{
+            NativeOwner, attach_to_owner, macos_traffic_light_position, native_handle,
+            set_owner_enabled,
+        },
     },
 };
 use futures_channel::oneshot;
 use gpui::{prelude::*, *};
 use std::sync::Arc;
-use windows::Win32::{Foundation::HWND, UI::Input::KeyboardAndMouse::EnableWindow};
 
 type Choice = Option<(String, f32)>;
 
@@ -53,8 +55,8 @@ fn open(
     );
     let options = WindowOptions {
         kind: WindowKind::Floating,
-        show: false,
-        focus: false,
+        show: !cfg!(windows),
+        focus: !cfg!(windows),
         is_minimizable: false,
         is_resizable: false,
         display_id: display.map(|d| d.id()),
@@ -62,7 +64,7 @@ fn open(
         titlebar: Some(TitlebarOptions {
             title: Some(format!("{} · PaperSail", tr("字体和字号")).into()),
             appears_transparent: true,
-            ..Default::default()
+            traffic_light_position: macos_traffic_light_position(),
         }),
         ..Default::default()
     };
@@ -79,16 +81,12 @@ fn open(
         };
         p.owner = Some(hwnd);
         p._corners = corners::apply(child, w, cx);
-        unsafe {
-            let _ = EnableWindow(hwnd, false);
-        }
+        set_owner_enabled(hwnd, false);
         cx.on_release(move |_, cx| {
             cx.defer(move |cx| {
                 let _ = parent.update(cx, |_, w, _| {
                     if native_handle(w).ok() == Some(hwnd) {
-                        unsafe {
-                            let _ = EnableWindow(hwnd, true);
-                        }
+                        set_owner_enabled(hwnd, true);
                         w.activate_window();
                     }
                 });
@@ -126,7 +124,7 @@ fn cached_font_families(text_system: &Arc<WindowTextSystem>) -> Arc<Vec<(String,
 struct Picker {
     prefs: Preferences,
     range: (i32, i32),
-    owner: Option<HWND>,
+    owner: Option<NativeOwner>,
     families: Vec<FontFamily>,
     visible: Vec<usize>,
     selected: Option<usize>,
@@ -216,9 +214,7 @@ impl Picker {
     }
     fn close(&self, w: &mut Window) {
         if let Some(hwnd) = self.owner {
-            unsafe {
-                let _ = EnableWindow(hwnd, true);
-            }
+            set_owner_enabled(hwnd, true);
         }
         w.remove_window();
     }
@@ -338,14 +334,7 @@ impl Render for Picker {
                 })
                 .rounded(px(4.))
                 .when(id == "search-font", |d| {
-                    d.child(
-                        div()
-                            .flex_none()
-                            .font_family("Segoe MDL2 Assets")
-                            .text_size(gpui::rems(13. / 16.))
-                            .text_color(muted)
-                            .child("\u{e721}"),
-                    )
+                    d.child(crate::icons::icon_colored("\u{e721}", 13., muted.into()))
                 })
                 .child(div().flex_1().min_w_0().child(field.clone()))
         };
@@ -463,6 +452,9 @@ impl Render for Picker {
                     .bg(rgb(c.chrome))
                     .border_b_1()
                     .border_color(line)
+                    .when(cfg!(target_os = "macos") && !w.is_fullscreen(), |d| {
+                        d.child(div().w(px(64.)).h_full().flex_none())
+                    })
                     .child(
                         div()
                             .flex_1()

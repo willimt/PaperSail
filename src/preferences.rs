@@ -157,9 +157,27 @@ impl AiOcrEngine {
 
     pub(crate) const fn source_label(self) -> &'static str {
         match self {
-            Self::WindowsLocal => "Windows 本地 OCR",
+            Self::WindowsLocal => {
+                if cfg!(target_os = "macos") {
+                    "Apple Vision 本地 OCR"
+                } else if cfg!(target_os = "linux") {
+                    "Tesseract 本地 OCR"
+                } else {
+                    "Windows 本地 OCR"
+                }
+            }
             Self::AiVision => "AI 视觉模型",
         }
+    }
+}
+
+pub(crate) fn default_ui_font() -> &'static str {
+    if cfg!(target_os = "macos") {
+        ".SystemUIFont"
+    } else if cfg!(target_os = "linux") {
+        "Sans"
+    } else {
+        "Segoe UI"
     }
 }
 
@@ -233,7 +251,7 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
-            ui_font: "Segoe UI".into(),
+            ui_font: default_ui_font().into(),
             ui_font_size: 10.,
             language: crate::i18n::Language::default(),
             update_feed: crate::update::default_feed().into(),
@@ -503,6 +521,32 @@ fn starts_with_profile_case_insensitive(path: &Path, prefix: &Path) -> bool {
     true
 }
 
+fn default_user_data_base() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        env::var_os("LOCALAPPDATA").map(PathBuf::from)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        env::var_os("HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .map(|h| h.join("Library").join("Application Support"))
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| {
+                env::var_os("HOME")
+                    .map(PathBuf::from)
+                    .filter(|p| p.is_absolute())
+                    .map(|h| h.join(".local").join("share"))
+            })
+    }
+}
+
 fn resolve_data_dir() -> Result<PathBuf, String> {
     if let Some(path) = data_dir_override() {
         let path = PathBuf::from(path);
@@ -558,12 +602,29 @@ fn resolve_data_dir() -> Result<PathBuf, String> {
             .map(profile_directory),
         );
     }
-    #[cfg(not(windows))]
-    directories.extend(
-        env::var_os("LOCALAPPDATA")
+    #[cfg(target_os = "macos")]
+    if let Some(home) = env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+    {
+        directories.push(profile_directory(
+            home.join("Library").join("Application Support"),
+        ));
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if let Some(xdg) = env::var_os("XDG_DATA_HOME")
             .map(PathBuf::from)
-            .map(profile_directory),
-    );
+            .filter(|p| p.is_absolute())
+        {
+            directories.push(profile_directory(xdg));
+        } else if let Some(home) = env::var_os("HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+        {
+            directories.push(profile_directory(home.join(".local").join("share")));
+        }
+    }
     directories.dedup();
     #[cfg(windows)]
     let portable = env::current_exe()
@@ -819,7 +880,7 @@ impl Preferences {
             {
                 return prefs.language;
             }
-        } else if let Some(local) = env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+        } else if let Some(local) = default_user_data_base() {
             for folder in ["PaperSail", "FolioFerry", "PaperRipple"] {
                 let p = local.join(folder).join("preferences.json");
                 if let Ok(bytes) = fs::read(&p)
@@ -876,7 +937,7 @@ impl Preferences {
             || prefs.ui_font.len() > 256
             || prefs.ui_font.chars().any(char::is_control)
         {
-            prefs.ui_font = "Segoe UI".into();
+            prefs.ui_font = default_ui_font().into();
         }
         prefs.ui_font_size = prefs.ui_font_size.clamp(
             crate::typography::UI_MIN as f32,
@@ -1129,7 +1190,7 @@ mod tests {
             serde_json::from_str(r#"{"default_zoom":125,"lookup_enabled":true}"#).unwrap();
         assert!(old.remember_position && old.restore_on_startup);
         assert_eq!(old.default_zoom, 125);
-        assert_eq!(old.ui_font, "Segoe UI");
+        assert_eq!(old.ui_font, default_ui_font());
         assert_eq!(old.ui_font_size, 10.);
         assert!(old.lookup_enabled);
         assert_eq!(old.highlight_color, HighlightColor::Yellow);

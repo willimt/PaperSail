@@ -22,8 +22,6 @@ impl Language {
     }
 
     pub(crate) fn installation_default(executable: &Path) -> Self {
-        use windows::Win32::System::WindowsProgramming::GetPrivateProfileStringW;
-        use windows::core::{HSTRING, w};
         let Some(directory) = executable.parent() else {
             return Self::default();
         };
@@ -38,21 +36,36 @@ impl Language {
         .find(|path| path.is_file()) else {
             return Self::default();
         };
-        let mut value = [0u16; 8];
-        let count = unsafe {
-            GetPrivateProfileStringW(
-                w!("Setup"),
-                w!("Language"),
-                w!("zh"),
-                Some(&mut value),
-                &HSTRING::from(path.as_os_str()),
-            )
+        let Ok(contents) = std::fs::read_to_string(&path) else {
+            return Self::default();
         };
-        if value[..count as usize] == [b'e' as u16, b'n' as u16] {
-            Self::En
-        } else {
-            Self::ZhCn
+        Self::from_install_ini(&contents)
+    }
+
+    fn from_install_ini(contents: &str) -> Self {
+        let mut in_setup = false;
+        for raw_line in contents.lines() {
+            let line = raw_line.trim().trim_start_matches('\u{feff}');
+            if line.is_empty() || line.starts_with(';') || line.starts_with('#') {
+                continue;
+            }
+            if let Some(section) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+                in_setup = section.trim().eq_ignore_ascii_case("Setup");
+                continue;
+            }
+            if in_setup
+                && let Some((key, val)) = line.split_once('=')
+                && key.trim().eq_ignore_ascii_case("Language")
+            {
+                let value = val.trim().trim_matches('"');
+                return if value.eq_ignore_ascii_case("en") {
+                    Self::En
+                } else {
+                    Self::ZhCn
+                };
+            }
         }
+        Self::default()
     }
 }
 
@@ -121,5 +134,18 @@ mod tests {
             (future.language, future.default_zoom),
             (Language::ZhCn, 125)
         );
+    }
+
+    #[test]
+    fn install_ini_language_is_parsed_without_win32() {
+        assert_eq!(
+            Language::from_install_ini("[Other]\nLanguage=en\n[Setup]\nLanguage=zh\n"),
+            Language::ZhCn
+        );
+        assert_eq!(
+            Language::from_install_ini("\u{feff}[setup]\n  language = en \n"),
+            Language::En
+        );
+        assert_eq!(Language::from_install_ini("[Setup]\n"), Language::ZhCn);
     }
 }
