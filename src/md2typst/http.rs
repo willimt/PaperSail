@@ -359,7 +359,15 @@ fn download_ureq_once(
             .get(current.as_str())
             .header("User-Agent", opts.user_agent);
         if let Some(accept) = opts.accept {
-            req = req.header("Accept", accept);
+            let val = accept.trim();
+            let val = val
+                .strip_prefix("Accept:")
+                .or_else(|| val.strip_prefix("accept:"))
+                .unwrap_or(val)
+                .trim();
+            if !val.is_empty() {
+                req = req.header("Accept", val);
+            }
         }
         let r = req.call().map_err(|err| {
             let retryable = matches!(

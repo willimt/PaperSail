@@ -1032,6 +1032,11 @@ mod tests {
     #[test]
     fn visible_setting_names_find_their_category() {
         let shortcuts = crate::shortcuts::ShortcutOverrides::default();
+        let (reopen_chord, snap_save_chord) = if cfg!(target_os = "macos") {
+            ("cmd+shift+t", "截图 cmd+s")
+        } else {
+            ("ctrl+shift+t", "截图 ctrl+s")
+        };
         for (index, query) in [
             (0, "工作区配色"),
             (0, "english"),
@@ -1046,7 +1051,7 @@ mod tests {
             (AI_SECTION, "视觉"),
             (5, "default pdf app"),
             (SHORTCUTS_SECTION, "keyboard shortcuts"),
-            (SHORTCUTS_SECTION, "ctrl+shift+t"),
+            (SHORTCUTS_SECTION, reopen_chord),
             (UPDATES_SECTION, "view licenses"),
             (1, "双页含封面"),
             (1, "125%"),
@@ -1056,7 +1061,7 @@ mod tests {
             (3, "导入词表"),
             (5, "默认 pdf 应用"),
             (SHORTCUTS_SECTION, "快捷键"),
-            (SHORTCUTS_SECTION, "截图 ctrl+s"),
+            (SHORTCUTS_SECTION, snap_save_chord),
             (UPDATES_SECTION, "查看许可"),
         ] {
             assert!(

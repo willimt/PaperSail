@@ -676,12 +676,23 @@ mod tests {
     #[test]
     fn settings_search_finds_actions_and_complete_key_chords() {
         let shortcuts = &ShortcutOverrides::default();
+        let (reopen_query, snap_save_query, save_term, expected_save) = if cfg!(target_os = "macos")
+        {
+            ("keyboard cmd ＋ shift ＋ t", "截图 cmd+s", "cmd+s", "Cmd+S")
+        } else {
+            (
+                "keyboard ctrl ＋ shift ＋ t",
+                "截图 ctrl+s",
+                "ctrl+s",
+                "Ctrl+S",
+            )
+        };
         for query in [
             "快捷键",
             "keyboard shortcuts",
             "恢复",
-            "keyboard ctrl ＋ shift ＋ t",
-            "截图 ctrl+s",
+            reopen_query,
+            snap_save_query,
             "Ctrl+滚轮",
             "cut",
             "key",
@@ -700,7 +711,7 @@ mod tests {
             vec![KeyChord::parse("Ctrl+PageDown").unwrap()],
         );
         assert!(has_match("Ctrl+PgDn", &custom));
-        let terms = &search_terms("ctrl+s");
+        let terms = &search_terms(save_term);
         let results: Vec<_> = GROUPS
             .iter()
             .flat_map(|group| {
@@ -715,7 +726,7 @@ mod tests {
         assert!(
             results
                 .iter()
-                .all(|keys| keys.split(" / ").any(|binding| binding == "Ctrl+S"))
+                .all(|keys| keys.split(" / ").any(|binding| binding == expected_save))
         );
         assert!(!has_match("Ctrl+Shift+Q", shortcuts));
     }
@@ -760,7 +771,12 @@ mod tests {
         shortcuts.clear(ShortcutAction::CloseTab);
 
         assert!(has_match("Ctrl+Shift+Q", &shortcuts));
-        assert!(!has_match("Ctrl+O", &shortcuts));
+        let open_binding = if cfg!(target_os = "macos") {
+            "Cmd+O"
+        } else {
+            "Ctrl+O"
+        };
+        assert!(!has_match(open_binding, &shortcuts));
         assert!(has_match("未设置", &shortcuts));
         assert!(has_match("unassigned", &shortcuts));
     }

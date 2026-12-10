@@ -73,7 +73,22 @@ mkdir -p "$WORK_DIR" "$VENDOR_DIR/lib"
 
 if [[ ! -f "$ARCHIVE" ]] || [[ "$(sha256_file "$ARCHIVE")" != "$HASH" ]]; then
   echo "Downloading PDFium (${TARGET}, chromium/${VERSION})..."
-  curl -fL --retry 3 --retry-delay 2 "$URL" -o "$ARCHIVE"
+  DOWNLOADED=0
+  TOKEN="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
+  if [[ -n "$TOKEN" ]] && command -v gh >/dev/null 2>&1; then
+    if GH_TOKEN="$TOKEN" gh release download "chromium/${VERSION}" \
+      -R bblanchon/pdfium-binaries \
+      -p "pdfium-${TARGET}.tgz" \
+      -D "$WORK_DIR" \
+      --clobber; then
+      DOWNLOADED=1
+    fi
+  fi
+  if [[ "$DOWNLOADED" -ne 1 ]]; then
+    curl -fL --retry 5 --retry-delay 3 --retry-all-errors \
+      -A "PaperSail-Build" \
+      "$URL" -o "$ARCHIVE"
+  fi
 fi
 
 ACTUAL_HASH="$(sha256_file "$ARCHIVE")"

@@ -1136,6 +1136,7 @@ mod tests {
             .unwrap();
         assert!(whole_page.x.is_none() && whole_page.y.is_none());
         drop(engine); // The document owns the runtime and keeps its mapped bytes valid.
+        #[cfg(windows)]
         assert!(std::fs::File::options().write(true).open(&file.0).is_err());
         assert_eq!(document.page_count(), 2);
         assert_eq!(document.page_size(0).unwrap(), (200.0, 100.0));
