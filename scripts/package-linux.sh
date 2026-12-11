@@ -63,6 +63,7 @@ cp -f "${ROOT_DIR}/vendor/pdfium/lib/libpdfium.so" "${APP_DIR}/libpdfium.so"
 chmod 0755 "${APP_DIR}/libpdfium.so"
 
 cp -f "${ROOT_DIR}/packaging/linux/papersail.desktop" "${APP_DIR}/papersail.desktop"
+cp -f "${ROOT_DIR}/assets/icons/PaperSail.png" "${APP_DIR}/PaperSail.png"
 cp -f "${ROOT_DIR}/assets/dictionary/sumatra-text-v1.pack.gz" "${APP_DIR}/dictionaries/sumatra-text-v1.pack.gz"
 cp -f "${ROOT_DIR}/assets/mermaid/mermaid.min.js.gz" "${APP_DIR}/tools/mermaid.min.js.gz"
 cp -f "${ROOT_DIR}/assets/dictionary/SumatraDict-NOTICE.txt" "${APP_DIR}/licenses/"

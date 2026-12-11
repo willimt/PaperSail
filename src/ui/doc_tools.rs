@@ -248,7 +248,7 @@ impl Reader {
         if !self.tools.visible {
             return false;
         }
-        if k.key == "escape" && !k.modifiers.control {
+        if k.key == "escape" && !k.modifiers.control && !k.modifiers.platform {
             if self
                 .tools
                 .range
@@ -261,7 +261,7 @@ impl Reader {
             cx.stop_propagation();
             return true;
         }
-        if k.key == "tab" && !k.modifiers.control {
+        if k.key == "tab" && !k.modifiers.control && !k.modifiers.platform {
             if k.modifiers.shift {
                 w.focus_prev();
             } else {

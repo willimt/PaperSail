@@ -654,7 +654,7 @@ impl Reader {
     }
 
     pub(crate) fn apply_preferences(&mut self, prefs: Preferences, cx: &mut Context<Self>) {
-        if self.prefs.enhance_text != prefs.enhance_text {
+        if self.prefs.enhance_text != prefs.enhance_text || self.prefs.lcd_text != prefs.lcd_text {
             // Keep the visible page in place until its replacement is ready.
             self.cancel_renders(None, cx);
         }

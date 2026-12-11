@@ -8,7 +8,7 @@
     <img src="https://img.shields.io/badge/Built%20with-Rust%20%2B%20GPUI%20%2B%20PDFium-1D4ED8?style=flat-square" alt="Built with Rust + GPUI + PDFium" />
     <img src="https://img.shields.io/badge/Portable%20ZIP-~25.6%20MB-059669?style=flat-square" alt="Portable ZIP ~25.6 MB" />
     <img src="https://img.shields.io/badge/Privacy-Offline%20First%20%2B%20Native%20Encryption-6D28D9?style=flat-square" alt="Privacy: Offline First + Native Encryption" />
-    <img src="https://img.shields.io/badge/Version-v1.8.2-334155?style=flat-square" alt="Version v1.8.2" />
+    <img src="https://img.shields.io/badge/Version-v1.8.3-334155?style=flat-square" alt="Version v1.8.3" />
   </p>
   <p>
     <strong>简体中文</strong> ·
@@ -199,7 +199,7 @@ PaperSail 不止是阅读器，还内置了一套完整的原生 **Markdown → 
 ### 系统要求
 - **Windows**：64 位 **Windows 10 / 11**（`x64`），零前置运行时依赖。
 - **macOS**：**macOS 12 Monterey 及以上**（提供 Apple Silicon `arm64` 与 Intel `x64` 构建），内嵌 `libpdfium.dylib` 与 Apple Vision 本地 OCR。
-- **Linux**：**64 位 Linux（`x64`，支持 X11 与 Wayland）**；核心功能开箱即用，如需在 Linux 启用本地离线 OCR 可安装 `tesseract-ocr` 及对应语言包（如 `tesseract-ocr-chi-sim`、`tesseract-ocr-eng`）。
+- **Linux**：**64 位 Linux（`x64` / `arm64`，支持 X11 与 Wayland）**；核心功能开箱即用，如需在 Linux 启用本地离线 OCR 可安装 `tesseract-ocr` 及对应语言包（如 `tesseract-ocr-chi-sim`、`tesseract-ocr-eng`）。
 - **按需扩展依赖**：仅在启用 Markdown → Typst/PDF 转换或 Mermaid 渲染时按需使用 `typst`（支持应用内一键下载）与本机 Chrome / Edge / Brave / Chromium 浏览器。
 
 ### 下载方式
@@ -210,7 +210,7 @@ PaperSail 不止是阅读器，还内置了一套完整的原生 **Markdown → 
 | **Windows x64** | **便携版 ZIP（~25.6 MB）** | [**下载 `PaperSail-windows-x64.zip`**](https://github.com/willimt/PaperSail/releases/latest/download/PaperSail-windows-x64.zip)<br />免安装解压即用，运行 `PaperSail.exe`（请保持同目录下 `pdfium.dll`、`vcruntime140.dll`、`dictionaries\`、`tools\`、`licenses\` 完整）。 |
 | **macOS Apple Silicon** | **DMG 镜像 / `.tar.gz`** | [**下载 `PaperSail-macos-arm64.dmg`**](https://github.com/willimt/PaperSail/releases/latest/download/PaperSail-macos-arm64.dmg) · [**`.tar.gz`**](https://github.com/willimt/PaperSail/releases/latest/download/PaperSail-macos-arm64.tar.gz)<br />打开 DMG 将 `PaperSail.app` 拖入「应用程序」（若首次打开遇未公证提示，可在右键打开或系统隐私设置中放行）。 |
 | **macOS Intel** | **DMG 镜像 / `.tar.gz`** | [**下载 `PaperSail-macos-x64.dmg`**](https://github.com/willimt/PaperSail/releases/latest/download/PaperSail-macos-x64.dmg) · [**`.tar.gz`**](https://github.com/willimt/PaperSail/releases/latest/download/PaperSail-macos-x64.tar.gz)<br />适用于 Intel Mac 的 `PaperSail.app` 安装镜像与归档包。 |
-| **Linux x64** | **便携归档 `.tar.gz`** | [**下载 `PaperSail-linux-x64.tar.gz`**](https://github.com/willimt/PaperSail/releases/latest/download/PaperSail-linux-x64.tar.gz)<br />解压后运行 `./papersail`（保持同目录 `libpdfium.so`、`dictionaries/`、`tools/`、`licenses/` 完整；内含 `papersail.desktop` 桌面入口）。 |
+| **Linux x64 / arm64** | **便携归档 `.tar.gz`** | [**下载 `PaperSail-linux-x64.tar.gz`**](https://github.com/willimt/PaperSail/releases/latest/download/PaperSail-linux-x64.tar.gz) · [**`PaperSail-linux-arm64.tar.gz`**](https://github.com/willimt/PaperSail/releases/latest/download/PaperSail-linux-arm64.tar.gz)<br />解压后运行 `./papersail`（保持同目录 `libpdfium.so`、`dictionaries/`、`tools/`、`licenses/` 完整；内含 `papersail.desktop` 与图标）。 |
 
 > 历史版本的完整变更日志与校验包可在 [GitHub Releases](https://github.com/willimt/PaperSail/releases) 查看；可在「设置 → 文件与隐私」注册默认 PDF 应用（Windows 打开默认应用设置、macOS 提供 Finder 指引、Linux 自动写入桌面入口并调用 `xdg-mime`）。
 
@@ -240,7 +240,7 @@ PaperSail 不止是阅读器，还内置了一套完整的原生 **Markdown → 
 | 分类 | 核心配置项 |
 | --- | --- |
 | **外观** | 4 套配色（**Zed** / **雾蓝** / **暖墨** / **自定义**可分别调色底色与强调色）、明暗模式（跟随系统/浅色/深色，PDF 纸面保持文档原色）、**简体中文 / English** 双语切换、8–16 pt 任意系统界面字体 |
-| **阅读** | 默认页面布局（连续滚动 / 单页 / 双页 / 双页含封面）、默认缩放（75% / 100% / 125% / 150%）、增强文字对比度、记住阅读位置、启动时恢复上次打开标签 |
+| **阅读** | 默认页面布局（连续滚动 / 单页 / 双页 / 双页含封面）、默认缩放（75% / 100% / 125% / 150%）、增强文字对比度、LCD 次像素文字渲染、记住阅读位置、启动时恢复上次打开标签 |
 | **批注与手写签名** | 默认高亮颜色（黄/绿/粉）、画笔颜色（墨黑/朱红/靛蓝/松绿）与线宽（细/粗）、**3 个常用手写签名槽位**画板录制与切换管理 |
 | **词典与查词** | 双击英文单词查词开关、内置词库状态管理、匹配单词原形、显示音标、导入或移除优先命中的 UTF-8 TSV 自定义词表 |
 | **AI 与翻译** | OpenAI / DeepSeek / OpenRouter / 本地 Ollama 一键预设、Base URL、本机加密 API Key 管理、模型/视觉模型名称、连通性测速、默认目标语言、划词快捷工具条开关、侧栏默认停靠开关、**OCR 引擎切换（本机离线 OCR / AI 视觉模型）** 与本地语言包选择、自定义系统提示词与超时 |

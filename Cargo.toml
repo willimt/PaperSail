@@ -1,6 +1,6 @@
 [package]
 name = "papersail"
-version = "1.8.2"
+version = "1.8.3"
 edition = "2024"
 description = "PaperSail — 原生跨平台 PDF 阅读器"
 repository = "https://github.com/willimt/PaperSail"

@@ -72,10 +72,48 @@ fn show_error(message: String) {
     }
 }
 
+#[cfg(target_os = "macos")]
+mod macos_menu {
+    use crate::i18n::tr;
+    use gpui::{App, KeyBinding, Menu, MenuItem, SystemMenuType, actions};
+
+    actions!(papersail, [Quit, Hide, HideOthers, ShowAll]);
+
+    pub(super) fn setup(cx: &mut App) {
+        cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.on_action(|_: &Hide, cx| cx.hide());
+        cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
+        cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
+        cx.bind_keys([
+            KeyBinding::new("cmd-q", Quit, None),
+            KeyBinding::new("cmd-h", Hide, None),
+            KeyBinding::new("cmd-alt-h", HideOthers, None),
+        ]);
+        cx.set_menus(vec![Menu {
+            name: "PaperSail".into(),
+            items: vec![
+                MenuItem::os_submenu(tr("服务"), SystemMenuType::Services),
+                MenuItem::separator(),
+                MenuItem::action(tr("隐藏 PaperSail"), Hide),
+                MenuItem::action(tr("隐藏其他"), HideOthers),
+                MenuItem::action(tr("全部显示"), ShowAll),
+                MenuItem::separator(),
+                MenuItem::action(tr("退出 PaperSail"), Quit),
+            ],
+        }]);
+    }
+}
+
 fn main() {
     update::wait_for_previous_instance();
     i18n::set_language(preferences::Preferences::peek_language());
-    let mut paths: Vec<_> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+    let mut paths: Vec<_> = std::env::args_os()
+        .skip(1)
+        .filter(|arg| {
+            !(cfg!(target_os = "macos") && arg.to_str().is_some_and(|s| s.starts_with("-psn_")))
+        })
+        .map(PathBuf::from)
+        .collect();
     let requests = match instance::connect(&paths, update::launch_active) {
         Ok(Some(requests)) => requests,
         Ok(None) => return,
@@ -113,6 +151,8 @@ fn main() {
     });
 
     app.run(move |cx: &mut App| {
+        #[cfg(target_os = "macos")]
+        macos_menu::setup(cx);
         while let Ok(extra) = open_url_rx.try_recv() {
             paths.extend(extra);
         }

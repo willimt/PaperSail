@@ -758,7 +758,7 @@ pub(super) fn check_export(engine: &super::PdfEngine, doc: &PdfDocument, source:
     assert_eq!(marks[1].color, [30, 200, 100]);
     let ids = [marks[0].index, marks[1].index];
     let hidden = two
-        .render_for_screen(0, (combined.width, combined.height), false, &ids)
+        .render_for_screen(0, (combined.width, combined.height), false, false, &ids)
         .unwrap();
     assert_eq!(hidden.marks.len(), 2);
     assert!(hidden.bgra == doc.render(0, 200).unwrap().bgra);

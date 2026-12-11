@@ -241,6 +241,15 @@ impl SettingsWindow {
         .detach();
     }
 
+    pub(crate) fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        super::ai::flush_on_close(&self.reader, cx);
+        window.remove_window();
+        let owner = self.owner;
+        App::defer(cx, move |cx| {
+            let _ = owner.update(cx, |_, w, _| w.activate_window());
+        });
+    }
+
     pub(crate) fn reveal(
         &mut self,
         section: Option<usize>,
@@ -395,12 +404,7 @@ impl SettingsWindow {
             }
             (false, false, "escape") | (true, false, "w") => {
                 if !event.is_held {
-                    super::ai::flush_on_close(&self.reader, cx);
-                    window.remove_window();
-                    let owner = self.owner;
-                    App::defer(cx, move |cx| {
-                        let _ = owner.update(cx, |_, w, _| w.activate_window());
-                    });
+                    self.close_window(window, cx);
                 }
             }
             (true, false, "f" | ",") => {

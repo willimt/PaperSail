@@ -576,7 +576,9 @@ pub(super) fn check_export(engine: &super::PdfEngine, doc: &super::PdfDocument) 
         let clean = doc.render(page, 500).unwrap();
         let render = output.render(page, 500).unwrap();
         let size = (render.width, render.height);
-        let untouched = output.render_for_screen(page, size, false, &[]).unwrap();
+        let untouched = output
+            .render_for_screen(page, size, false, false, &[])
+            .unwrap();
         assert_eq!(
             untouched.text_boxes.len(),
             2,
@@ -590,10 +592,12 @@ pub(super) fn check_export(engine: &super::PdfEngine, doc: &super::PdfDocument) 
         let mut edited = untouched.text_boxes.into_iter().next().unwrap();
         let source_index = edited.source_index;
         let mask = [source_index.unwrap()];
-        let screen = output.render_for_screen(page, size, false, &mask).unwrap();
+        let screen = output
+            .render_for_screen(page, size, false, false, &mask)
+            .unwrap();
         let second = screen.text_boxes[1].source_index.unwrap();
         let both = output
-            .render_for_screen(page, size, false, &[mask[0], second])
+            .render_for_screen(page, size, false, false, &[mask[0], second])
             .unwrap();
         assert!(
             both.bgra != screen.bgra,
@@ -602,17 +606,17 @@ pub(super) fn check_export(engine: &super::PdfEngine, doc: &super::PdfDocument) 
         let stamp = rows.iter().find(|r| r.label == "图章").unwrap().index;
         assert!(
             output
-                .render_for_screen(page, size, false, &[mask[0], stamp])
+                .render_for_screen(page, size, false, false, &[mask[0], stamp])
                 .is_err()
         );
         assert!(
             output
-                .render_for_screen(page, size, false, &[usize::MAX])
+                .render_for_screen(page, size, false, false, &[usize::MAX])
                 .is_err()
         );
         let duplicate_mask = [mask[0], mask[0]];
         let guarded = output
-            .render_for_screen(page, size, false, &duplicate_mask)
+            .render_for_screen(page, size, false, false, &duplicate_mask)
             .unwrap();
         assert!(
             guarded.bgra == screen.bgra,
@@ -654,7 +658,7 @@ pub(super) fn check_export(engine: &super::PdfEngine, doc: &super::PdfDocument) 
             .unwrap();
         assert!(native.bgra != render.bgra);
         let reread = reopened
-            .render_for_screen(page, size, false, &mask)
+            .render_for_screen(page, size, false, false, &mask)
             .unwrap();
         assert!(
             reread.bgra == screen.bgra,
@@ -700,7 +704,9 @@ pub(super) fn check_export(engine: &super::PdfEngine, doc: &super::PdfDocument) 
             )
             .unwrap();
         let edge_doc = engine.open(&edge_file, None).unwrap();
-        let edge_screen = edge_doc.render_for_screen(page, size, false, &[]).unwrap();
+        let edge_screen = edge_doc
+            .render_for_screen(page, size, false, false, &[])
+            .unwrap();
         assert!(
             edge_screen
                 .text_boxes
@@ -716,8 +722,18 @@ pub(super) fn check_export(engine: &super::PdfEngine, doc: &super::PdfDocument) 
             width: render.width,
             height: render.height,
         };
-        assert!(reopened.render_tile(page, region, false, &mask).unwrap() == reread.bgra);
-        assert!(reopened.render_tile(page, region, false, &[]).unwrap() == native.bgra);
+        assert!(
+            reopened
+                .render_tile(page, region, false, false, &mask)
+                .unwrap()
+                == reread.bgra
+        );
+        assert!(
+            reopened
+                .render_tile(page, region, false, false, &[])
+                .unwrap()
+                == native.bgra
+        );
         let api = &reopened.runtime.api;
         let pdf_page = reopened.page(page).unwrap();
         let index = source_index.unwrap();
@@ -760,7 +776,7 @@ pub(super) fn check_export(engine: &super::PdfEngine, doc: &super::PdfDocument) 
         .unwrap();
         let roundtrip = engine.open(&old_copy, None).unwrap();
         let screen = roundtrip
-            .render_for_screen(page, size, false, &mask)
+            .render_for_screen(page, size, false, false, &mask)
             .unwrap();
         let edited = screen
             .text_boxes

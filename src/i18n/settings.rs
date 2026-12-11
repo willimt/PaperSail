@@ -39,6 +39,10 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "让深色小字的细笔画更容易辨认。" => {
             "Deepen fine strokes in dark text to make small type easier to read."
         }
+        "LCD 次像素文字渲染" => "LCD subpixel text rendering",
+        "启用 ClearType 风格次像素抗锯齿，提升低分屏下小字清晰度（开启时替代灰度文字增强）。" => {
+            "Enable ClearType-style subpixel antialiasing for sharper small text on standard-DPI displays (replaces grayscale text enhancement when enabled)."
+        }
         "默认页面布局" => "Default page layout",
         "未记录阅读位置的文档采用此布局。" => {
             "Used for documents without a saved reading position."
@@ -305,6 +309,12 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "正在统计离线批注草稿…" => "Checking offline annotation drafts…",
         "更新资源地址超出允许的源范围。" => {
             "Update resource URL is outside the allowed origin."
+        }
+        "当前平台暂未提供应用内增量更新源，请点击「下载官方发行版」前往 GitHub Releases 获取最新版本。" => {
+            "In-app incremental updates are not yet published for this platform. Click Download official release to get the latest build from GitHub Releases."
+        }
+        "当前平台暂不支持官方应用内增量更新，可前往 GitHub Releases 下载新版，或配置自定义更新源。" => {
+            "Official in-app incremental updates are not yet available on this platform. Download updates from GitHub Releases or configure a custom feed."
         }
         _ => return None,
     })

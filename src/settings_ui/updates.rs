@@ -47,6 +47,7 @@ enum UpdateStatus {
     Installing(Option<update::InstallProgress>),
     InstallFailed(String),
     RestartFailed(String),
+    ManualReleaseOnly,
 }
 
 impl UpdateStatus {
@@ -104,6 +105,10 @@ impl UpdateStatus {
                 "无法重启以应用更新：{error}。请手动关闭并重新打开 PaperSail。",
                 "Could not restart to apply the update: {error}. Close and reopen PaperSail manually."
             ),
+            Self::ManualReleaseOnly => tr(
+                "当前平台暂未提供应用内增量更新源，请点击「下载官方发行版」前往 GitHub Releases 获取最新版本。",
+            )
+            .into(),
         }
     }
 }
@@ -203,7 +208,10 @@ pub(crate) fn observe(cx: &mut Context<Reader>) {
 impl State {
     fn schedule(&mut self, cx: &mut Context<Self>) {
         self.timer = None;
-        if self.automatic && !self.busy {
+        if self.automatic
+            && !self.busy
+            && (update::supports_incremental_updates() || !update::is_official_feed(&self.feed))
+        {
             let delay = cx
                 .background_executor()
                 .timer(next_check_delay(self.last_check, now()));
@@ -253,6 +261,11 @@ impl State {
         self.next = None;
         self.feed = value.clone();
         self.timer = None;
+        if !update::supports_incremental_updates() && update::is_official_feed(&value) {
+            self.status = UpdateStatus::ManualReleaseOnly;
+            cx.notify();
+            return;
+        }
         let checked_at = now();
         let current = self
             .staged_version
@@ -394,7 +407,9 @@ pub(super) fn section(c: Colors, auto_check: bool, window: &Window, cx: &Context
         .child(toggle(
             c,
             "自动检查更新",
-            if s.install_from.is_some() {
+            if !update::supports_incremental_updates() {
+                "当前平台暂不支持官方应用内增量更新，可前往 GitHub Releases 下载新版，或配置自定义更新源。"
+            } else if s.install_from.is_some() {
                 "每 24 小时检查一次，有新版本时可在此下载安装。"
             } else {
                 "每 24 小时检查一次。安装版和便携版支持应用内增量更新。"
@@ -483,7 +498,8 @@ pub(super) fn section(c: Colors, auto_check: bool, window: &Window, cx: &Context
         }
         if !edited
             && update::is_official_feed(&s.feed)
-            && (s.install_from.is_none()
+            && (!update::supports_incremental_updates()
+                || s.install_from.is_none()
                 || matches!(
                     s.status,
                     UpdateStatus::CheckFailed { .. } | UpdateStatus::InstallFailed(_)
@@ -506,6 +522,11 @@ pub(super) fn section(c: Colors, auto_check: bool, window: &Window, cx: &Context
             tr("正在处理上一个更新源，完成后可检查新地址。").into()
         } else if edited {
             tr("点击「检查更新」验证并保存此地址。").into()
+        } else if matches!(s.status, UpdateStatus::Idle)
+            && !update::supports_incremental_updates()
+            && update::is_official_feed(&s.feed)
+        {
+            UpdateStatus::ManualReleaseOnly.label()
         } else {
             s.status.label()
         }
@@ -528,7 +549,18 @@ pub(super) fn section(c: Colors, auto_check: bool, window: &Window, cx: &Context
 pub(super) fn licenses(c: Colors, cx: &Context<Reader>) -> Div {
     let path = std::env::current_exe()
         .ok()
-        .and_then(|p| p.parent().map(|d| d.join("licenses")))
+        .and_then(|p| {
+            let dir = p.parent()?;
+            let direct = dir.join("licenses");
+            #[cfg(target_os = "macos")]
+            if !direct.exists() {
+                let resources = dir.join("../Resources/licenses");
+                if resources.exists() {
+                    return Some(resources);
+                }
+            }
+            Some(direct)
+        })
         .unwrap_or_else(|| PathBuf::from("licenses"));
     row(c, "第三方许可", "PDFium、Rust 依赖与词典数据的来源和授权。").child(button(
         "查看许可",

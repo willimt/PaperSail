@@ -8,6 +8,8 @@
     <string>PaperSail</string>
     <key>CFBundleExecutable</key>
     <string>papersail</string>
+    <key>CFBundleIconFile</key>
+    <string>PaperSail</string>
     <key>CFBundleIdentifier</key>
     <string>io.github.willimt.PaperSail</string>
     <key>CFBundleInfoDictionaryVersion</key>

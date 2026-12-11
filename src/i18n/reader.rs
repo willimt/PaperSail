@@ -157,8 +157,8 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "找不到 PDF 引擎，请将 x64 pdfium.dll 放在 PaperSail.exe 旁边。" => {
             "PDF engine not found. Place the x64 pdfium.dll next to PaperSail.exe."
         }
-        "找不到内置词典文件，请确认 dictionaries\\sumatra-text-v1.pack.gz 位于程序目录中。" => {
-            "Built-in dictionary not found. Place dictionaries\\sumatra-text-v1.pack.gz in the application folder."
+        "找不到内置词典文件，请确认 dictionaries/sumatra-text-v1.pack.gz 位于程序目录中。" => {
+            "Built-in dictionary not found. Place dictionaries/sumatra-text-v1.pack.gz in the application folder."
         }
         "PAPERSAIL_DICTIONARY_PACK 必须是词典文件的绝对路径" => {
             "PAPERSAIL_DICTIONARY_PACK must be an absolute path to the dictionary file"

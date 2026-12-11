@@ -229,6 +229,7 @@ pub struct Preferences {
     pub default_zoom: u16,
     pub default_view: ViewMode,
     pub enhance_text: bool,
+    pub lcd_text: bool,
     pub sidebar_width: Option<u16>,
     pub highlight_color: HighlightColor,
     pub pen_color: usize,
@@ -262,6 +263,7 @@ impl Default for Preferences {
             default_zoom: 100,
             default_view: ViewMode::Continuous,
             enhance_text: true,
+            lcd_text: false,
             sidebar_width: None,
             highlight_color: HighlightColor::Yellow,
             pen_color: 0,
@@ -1177,10 +1179,17 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let file = directory.path().join("preferences.json");
         fs::write(&file, r#"{"default_zoom":125}"#).unwrap();
-        assert!(Preferences::load_at(&file, false).unwrap().enhance_text);
-        Preferences::update_at(directory.path(), |p| p.enhance_text = false).unwrap();
+        let initial = Preferences::load_at(&file, false).unwrap();
+        assert!(initial.enhance_text);
+        assert!(!initial.lcd_text);
+        Preferences::update_at(directory.path(), |p| {
+            p.enhance_text = false;
+            p.lcd_text = true;
+        })
+        .unwrap();
         let saved = Preferences::load_at(&file, false).unwrap();
         assert!(!saved.enhance_text);
+        assert!(saved.lcd_text);
         assert_eq!(saved.default_zoom, 125);
     }
 

@@ -257,7 +257,7 @@ impl Candidates {
             (api.FPDFFormObj_CountObjects, api.FPDFFormObj_GetObject)
         };
         let count = unsafe { count(parent) };
-        if depth > 8 || count < 0 || count as usize > 4096 - self.visited {
+        if depth > 8 || count < 0 || count as usize > 16_384 - self.visited {
             return false;
         }
         self.visited += count as usize;
@@ -386,8 +386,10 @@ pub(super) fn check_rendering(engine: &super::PdfEngine, doc: &super::PdfDocumen
     tests::check_backdrop_passes(engine, doc);
     let source = std::fs::read(&doc.path).unwrap();
     for (page, size) in [(0, (439, 220)), (1, (220, 439))] {
-        let native = doc.render_for_screen(page, size, false, &[]).unwrap();
-        let enhanced = doc.render_for_screen(page, size, true, &[]).unwrap();
+        let native = doc
+            .render_for_screen(page, size, false, false, &[])
+            .unwrap();
+        let enhanced = doc.render_for_screen(page, size, true, false, &[]).unwrap();
         assert!(
             native
                 .bgra
@@ -397,7 +399,9 @@ pub(super) fn check_rendering(engine: &super::PdfEngine, doc: &super::PdfDocumen
                 .count()
                 > 60
         );
-        let restored = doc.render_for_screen(page, size, false, &[]).unwrap();
+        let restored = doc
+            .render_for_screen(page, size, false, false, &[])
+            .unwrap();
         assert_eq!(native.bgra, restored.bgra);
         let region = RasterRegion {
             page_width: size.0,
@@ -407,7 +411,7 @@ pub(super) fn check_rendering(engine: &super::PdfEngine, doc: &super::PdfDocumen
             width: 130,
             height: 99,
         };
-        let tile = doc.render_tile(page, region, true, &[]).unwrap();
+        let tile = doc.render_tile(page, region, true, false, &[]).unwrap();
         let mut different = 0;
         for (row, line) in tile.chunks_exact(region.width as usize * 4).enumerate() {
             let start = ((region.y as usize + row) * size.0 as usize + region.x as usize) * 4;

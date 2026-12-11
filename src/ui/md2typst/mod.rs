@@ -863,11 +863,21 @@ impl MarkdownWindow {
         }
     }
 
+    pub(crate) fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_flag.store(true, Ordering::Relaxed);
+        window.remove_window();
+        let owner = self.owner;
+        App::defer(cx, move |cx| {
+            let _ = owner.update(cx, |_, w, _| w.activate_window());
+        });
+    }
+
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &event.keystroke;
         let m = k.modifiers;
+        let primary = crate::shortcuts::is_primary_modifier(&m);
         if m.alt
-            || m.platform
+            || crate::shortcuts::has_foreign_platform_modifier(&m)
             || self.title_input.read(cx).is_composing()
             || self.subtitle_input.read(cx).is_composing()
             || self.author_input.read(cx).is_composing()
@@ -875,15 +885,10 @@ impl MarkdownWindow {
         {
             return;
         }
-        match (m.control, m.shift, k.key.as_str()) {
+        match (primary, m.shift, k.key.as_str()) {
             (false, false, "escape") | (true, false, "w") => {
                 if !event.is_held {
-                    self.cancel_flag.store(true, Ordering::Relaxed);
-                    window.remove_window();
-                    let owner = self.owner;
-                    App::defer(cx, move |cx| {
-                        let _ = owner.update(cx, |_, w, _| w.activate_window());
-                    });
+                    self.close_window(window, cx);
                 }
             }
             (false, false, "tab") => window.focus_next(),

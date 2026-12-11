@@ -146,6 +146,10 @@ pub(crate) fn default_feed() -> &'static str {
         .feed
 }
 
+pub(crate) const fn supports_incremental_updates() -> bool {
+    cfg!(windows)
+}
+
 pub(crate) fn is_official_feed(feed: &str) -> bool {
     LAYOUTS.iter().any(|layout| layout.feed == feed)
         || matches!(

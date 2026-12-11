@@ -91,14 +91,25 @@ pub(super) fn drag_region() -> Div {
                 .absolute()
                 .left_0()
                 .right_0()
-                .top(px(TOP_RESIZE_INSET))
+                .top(px(if cfg!(windows) { TOP_RESIZE_INSET } else { 0. }))
                 .bottom_0()
-                .window_control_area(WindowControlArea::Drag),
+                .window_control_area(WindowControlArea::Drag)
+                .when(cfg!(target_os = "linux"), |d| {
+                    d.on_mouse_down(MouseButton::Left, |event, window, _| {
+                        if event.click_count >= 2 {
+                            window.zoom_window();
+                        } else {
+                            window.start_window_move();
+                        }
+                    })
+                }),
         )
 }
 
 pub(super) fn caption_controls(c: Colors, window: &Window, _: &Context<Reader>) -> Div {
-    if cfg!(target_os = "macos") {
+    if cfg!(target_os = "macos")
+        || (cfg!(target_os = "linux") && matches!(window.window_decorations(), Decorations::Server))
+    {
         return div().flex_none();
     }
     let maximized = window.is_maximized();
@@ -107,7 +118,11 @@ pub(super) fn caption_controls(c: Colors, window: &Window, _: &Context<Reader>) 
     } else {
         c.muted
     };
-    let inset = if maximized { 0. } else { TOP_RESIZE_INSET };
+    let inset = if cfg!(windows) && !maximized {
+        TOP_RESIZE_INSET
+    } else {
+        0.
+    };
     let mut controls = div().h_full().flex_none().flex();
     for (id, glyph, area) in [
         ("caption-minimize", "\u{e921}", WindowControlArea::Min),
@@ -119,7 +134,7 @@ pub(super) fn caption_controls(c: Colors, window: &Window, _: &Context<Reader>) 
         ("caption-close", "\u{e8bb}", WindowControlArea::Close),
     ] {
         let is_close = area == WindowControlArea::Close;
-        let native_hover = area == WindowControlArea::Max;
+        let native_hover = cfg!(windows) && area == WindowControlArea::Max;
         controls = controls.child(
             div()
                 .id(id)
@@ -142,7 +157,7 @@ pub(super) fn caption_controls(c: Colors, window: &Window, _: &Context<Reader>) 
                 .when(!native_hover, |d| {
                     d.on_mouse_move(|_, _, cx| cx.stop_propagation())
                 })
-                .child(crate::icons::icon_px(glyph, 11.))
+                .child(crate::icons::icon_px(glyph, 10.))
                 // Only the native hit area has a top inset so the entire button
                 // can be painted while Windows keeps its resize edge.
                 .child(
@@ -154,12 +169,55 @@ pub(super) fn caption_controls(c: Colors, window: &Window, _: &Context<Reader>) 
                         .top(px(inset))
                         .bottom_0()
                         .window_control_area(area)
+                        .when(cfg!(target_os = "linux"), |d| {
+                            d.cursor_pointer()
+                                .on_click(move |_, window, cx| match area {
+                                    WindowControlArea::Min => window.minimize_window(),
+                                    WindowControlArea::Max => window.zoom_window(),
+                                    WindowControlArea::Close => {
+                                        let handle = window.window_handle();
+                                        cx.defer(move |cx| {
+                                            if let Some(ws) = handle.downcast::<crate::ui::Workspace>()
+                                        {
+                                            let _ = ws.update(cx, |ws, window, cx| {
+                                                if ws.request_close(None, window, cx) {
+                                                    window.remove_window();
+                                                }
+                                            });
+                                        } else if let Some(settings) = handle
+                                            .downcast::<crate::settings_ui::window::SettingsWindow>(
+                                        ) {
+                                            let _ = settings.update(cx, |s, window, cx| {
+                                                s.close_window(window, cx);
+                                            });
+                                        } else if let Some(md) =
+                                            handle.downcast::<crate::ui::md2typst::MarkdownWindow>()
+                                        {
+                                            let _ = md.update(cx, |m, window, cx| {
+                                                m.close_window(window, cx);
+                                            });
+                                        } else {
+                                            let _ = handle.update(cx, |_, window, _| {
+                                                window.remove_window();
+                                            });
+                                        }
+                                        });
+                                    }
+                                    WindowControlArea::Drag => {}
+                                })
+                        })
                         .when(!native_hover, |d| {
                             d.tooltip(move |_, cx| {
-                                let label = if is_close {
-                                    tr("关闭")
-                                } else {
-                                    tr("最小化")
+                                let label = match area {
+                                    WindowControlArea::Close => tr("关闭"),
+                                    WindowControlArea::Max => {
+                                        if maximized {
+                                            tr("还原")
+                                        } else {
+                                            tr("最大化")
+                                        }
+                                    }
+                                    _ => tr("最小化"),
                                 };
                                 cx.new(|_| HeaderTip(label.into(), c)).into()
                             })

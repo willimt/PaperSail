@@ -48,7 +48,7 @@ const CATEGORIES: [SettingsCategory; 8] = [
     SettingsCategory {
         label: "阅读",
         icon: "\u{e736}",
-        keywords: "新文档 页面显示 默认页面布局 连续滚动 单页 双页含封面 默认缩放 75% 100% 125% 150% 增强文字对比度 正文 字体 小字 清晰度 细笔画 模糊 继续阅读 记住阅读位置 启动时恢复标签 恢复上次的文档标签 reading new documents page display default page layout continuous scroll single page two pages with cover default zoom enhance text contrast sharpness legibility small fonts resume reading remember reading position restore tabs on startup",
+        keywords: "新文档 页面显示 默认页面布局 连续滚动 单页 双页含封面 默认缩放 75% 100% 125% 150% 增强文字对比度 LCD 次像素 ClearType 正文 字体 小字 清晰度 细笔画 模糊 继续阅读 记住阅读位置 启动时恢复标签 恢复上次的文档标签 reading new documents page display default page layout continuous scroll single page two pages with cover default zoom enhance text contrast lcd subpixel cleartype sharpness legibility small fonts resume reading remember reading position restore tabs on startup",
     },
     SettingsCategory {
         label: "批注与手写签名",

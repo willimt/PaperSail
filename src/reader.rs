@@ -110,6 +110,7 @@ impl Viewport {
 pub struct Page {
     pub bitmap: RenderedPage,
     pub enhanced_text: bool,
+    pub lcd_text: bool,
 }
 
 pub struct OpenedDocument {
@@ -136,6 +137,7 @@ pub struct MarkupBatch {
 enum RenderTarget {
     Reader {
         enhance_text: bool,
+        lcd_text: bool,
         hidden: Vec<usize>,
         prefetch: bool,
     },
@@ -267,6 +269,7 @@ enum Command {
         u64,
         usize,
         crate::pdf::RasterRegion,
+        bool,
         bool,
         Vec<usize>,
         Reply<Vec<u8>>,
@@ -469,13 +472,18 @@ impl PdfService {
                         let _ = reply
                             .send(current(id).and_then(|doc| render(doc, index, viewport, target)));
                     }
-                    Command::RenderTile(id, index, region, enhance_text, hidden, reply)
-                        if !reply.is_canceled() =>
-                    {
-                        let _ =
-                            reply.send(current(id).and_then(|doc| {
-                                doc.render_tile(index, region, enhance_text, &hidden)
-                            }));
+                    Command::RenderTile(
+                        id,
+                        index,
+                        region,
+                        enhance_text,
+                        lcd_text,
+                        hidden,
+                        reply,
+                    ) if !reply.is_canceled() => {
+                        let _ = reply.send(current(id).and_then(|doc| {
+                            doc.render_tile(index, region, enhance_text, lcd_text, &hidden)
+                        }));
                     }
                     #[cfg(windows)]
                     Command::RenderPrintPage(id, snapshot, page, annotations, reply) => {
@@ -697,12 +705,14 @@ impl PdfWorker {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn render(
         &self,
         id: u64,
         index: usize,
         view: Viewport,
         enhance_text: bool,
+        lcd_text: bool,
         hidden: Vec<usize>,
         prefetch: bool,
     ) -> Receiver<Result<Page, String>> {
@@ -713,6 +723,7 @@ impl PdfWorker {
                 view,
                 RenderTarget::Reader {
                     enhance_text,
+                    lcd_text,
                     hidden,
                     prefetch,
                 },
@@ -736,9 +747,12 @@ impl PdfWorker {
         index: usize,
         region: crate::pdf::RasterRegion,
         enhance_text: bool,
+        lcd_text: bool,
         hidden: Vec<usize>,
     ) -> Receiver<Result<Vec<u8>, String>> {
-        self.request(|reply| Command::RenderTile(id, index, region, enhance_text, hidden, reply))
+        self.request(|reply| {
+            Command::RenderTile(id, index, region, enhance_text, lcd_text, hidden, reply)
+        })
     }
 
     pub fn snapshot(
@@ -879,20 +893,23 @@ fn render(
     target: RenderTarget,
 ) -> Result<Page, String> {
     let size = viewport.raster_size(doc.page_size(index)?);
-    let (bitmap, enhanced_text) = match target {
+    let (bitmap, enhanced_text, lcd_text) = match target {
         RenderTarget::Reader {
             enhance_text,
+            lcd_text,
             hidden,
             ..
         } => (
-            doc.render_for_screen(index, size, enhance_text, &hidden)?,
+            doc.render_for_screen(index, size, enhance_text, lcd_text, &hidden)?,
             enhance_text,
+            lcd_text,
         ),
-        RenderTarget::Thumbnail => (doc.render_thumbnail(index, size)?, false),
+        RenderTarget::Thumbnail => (doc.render_thumbnail(index, size)?, false, false),
     };
     Ok(Page {
         bitmap,
         enhanced_text,
+        lcd_text,
     })
 }
 

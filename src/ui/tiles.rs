@@ -348,6 +348,7 @@ impl Reader {
             tile.page,
             tile.area,
             self.prefs.enhance_text,
+            self.prefs.lcd_text,
             hidden.clone(),
         );
         let task = cx.spawn(async move |this, cx| {

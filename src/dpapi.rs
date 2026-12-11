@@ -93,13 +93,17 @@ mod platform {
     use std::fs::{self, OpenOptions};
     use std::io::Write;
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    use std::path::PathBuf;
-    use std::sync::Mutex;
+    use std::path::{Path, PathBuf};
+    use std::sync::{
+        Mutex,
+        atomic::{AtomicU64, Ordering},
+    };
 
     const MAGIC: &[u8; 8] = b"PSAEAD01";
     const NONCE_LEN: usize = 12;
 
     static CACHED_MASTER_KEY: Mutex<Option<[u8; 32]>> = Mutex::new(None);
+    static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
     #[cfg(target_os = "macos")]
     fn os_keychain_master_key() -> Option<[u8; 32]> {
@@ -207,47 +211,99 @@ mod platform {
         Ok(dir.join(".master.key"))
     }
 
-    fn load_or_create_file_key() -> Result<[u8; 32], String> {
-        let path = key_file_path()?;
-        if let Ok(existing) = fs::read(&path)
-            && existing.len() == 32
-        {
-            let mut key = [0u8; 32];
-            key.copy_from_slice(&existing);
-            return Ok(key);
+    fn read_existing_file_key(path: &Path) -> Option<[u8; 32]> {
+        let existing = fs::read(path).ok()?;
+        if existing.len() != 32 {
+            return None;
+        }
+        let mut key = [0u8; 32];
+        key.copy_from_slice(&existing);
+        Some(key)
+    }
+
+    pub(super) fn load_or_create_file_key_at(path: &Path) -> Result<[u8; 32], String> {
+        if let Some(existing) = read_existing_file_key(path) {
+            return Ok(existing);
         }
         let mut key = [0u8; 32];
         SystemRandom::new()
             .fill(&mut key)
             .map_err(|_| tr("无法生成本地加密密钥").to_owned())?;
-        let tmp = path.with_extension(format!("key.part.{}", std::process::id()));
+        let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let tmp = path.with_extension(format!("key.part.{}.{seq}", std::process::id()));
         let mut file = OpenOptions::new()
-            .create(true)
+            .create_new(true)
             .write(true)
-            .truncate(true)
             .mode(0o600)
             .open(&tmp)
             .map_err(|e| e.to_string())?;
-        file.write_all(&key).map_err(|e| e.to_string())?;
-        file.sync_all().map_err(|e| e.to_string())?;
+        let write_res = (|| -> std::io::Result<()> {
+            file.write_all(&key)?;
+            file.sync_all()
+        })();
         drop(file);
-        if path.exists()
-            && let Ok(existing) = fs::read(&path)
-            && existing.len() == 32
-        {
+        if let Err(err) = write_res {
             let _ = fs::remove_file(&tmp);
-            let mut out = [0u8; 32];
-            out.copy_from_slice(&existing);
-            return Ok(out);
+            return Err(err.to_string());
         }
-        fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
-        Ok(key)
+        match fs::hard_link(&tmp, path) {
+            Ok(()) => {
+                let _ = fs::remove_file(&tmp);
+                Ok(key)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                if let Some(existing) = read_existing_file_key(path) {
+                    let _ = fs::remove_file(&tmp);
+                    return Ok(existing);
+                }
+                let res = fs::rename(&tmp, path);
+                let _ = fs::remove_file(&tmp);
+                res.map(|()| key).map_err(|err| err.to_string())
+            }
+            Err(_) => match OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(path)
+            {
+                Ok(mut direct) => {
+                    let _ = fs::remove_file(&tmp);
+                    direct.write_all(&key).map_err(|e| e.to_string())?;
+                    direct.sync_all().map_err(|e| e.to_string())?;
+                    Ok(key)
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    if let Some(existing) = read_existing_file_key(path) {
+                        let _ = fs::remove_file(&tmp);
+                        return Ok(existing);
+                    }
+                    let res = fs::rename(&tmp, path);
+                    let _ = fs::remove_file(&tmp);
+                    res.map(|()| key).map_err(|err| err.to_string())
+                }
+                Err(e) => {
+                    let _ = fs::remove_file(&tmp);
+                    Err(e.to_string())
+                }
+            },
+        }
+    }
+
+    fn load_or_create_file_key() -> Result<[u8; 32], String> {
+        let path = key_file_path()?;
+        load_or_create_file_key_at(&path)
     }
 
     fn master_key() -> Result<[u8; 32], String> {
         let mut guard = CACHED_MASTER_KEY.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(key) = *guard {
             return Ok(key);
+        }
+        if let Ok(path) = key_file_path()
+            && let Some(existing) = read_existing_file_key(&path)
+        {
+            *guard = Some(existing);
+            return Ok(existing);
         }
         let key = if let Some(k) = os_keychain_master_key() {
             k
@@ -326,5 +382,15 @@ mod tests {
 
         let empty_encrypted = encrypt(b"", b"entropy-a").unwrap();
         assert_eq!(decrypt(&empty_encrypted, b"entropy-a").unwrap(), b"");
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn file_key_creation_is_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".master.key");
+        let first = super::platform::load_or_create_file_key_at(&path).unwrap();
+        let second = super::platform::load_or_create_file_key_at(&path).unwrap();
+        assert_eq!(first, second);
     }
 }

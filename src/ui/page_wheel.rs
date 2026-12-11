@@ -26,7 +26,8 @@ pub(super) fn notches(lines: f32) -> f32 {
     }
     #[cfg(not(windows))]
     {
-        lines / 3.
+        // GPUI reports 1.0 line per discrete mouse-wheel notch on macOS and Linux.
+        lines
     }
 }
 

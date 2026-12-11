@@ -464,6 +464,11 @@ impl Render for Picker {
                             .gap_2()
                             .font_weight(FontWeight::MEDIUM)
                             .window_control_area(WindowControlArea::Drag)
+                            .when(cfg!(target_os = "linux"), |d| {
+                                d.on_mouse_down(MouseButton::Left, |_, window, _| {
+                                    window.start_window_move();
+                                })
+                            })
                             .child(
                                 div()
                                     .px_1()

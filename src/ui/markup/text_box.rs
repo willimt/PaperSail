@@ -292,7 +292,10 @@ impl Reader {
         let primary = crate::shortcuts::is_primary_modifier(&key.modifiers);
         match (primary, key.key.as_str()) {
             (false, "escape")
-                if !key.modifiers.alt && !key.modifiers.shift && !key.modifiers.platform =>
+                if !key.modifiers.alt
+                    && !key.modifiers.shift
+                    && !key.modifiers.control
+                    && !key.modifiers.platform =>
             {
                 self.markup.text_editor = None;
                 self.notify_annotation_change(cx);

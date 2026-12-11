@@ -8,7 +8,7 @@
     <img src="https://img.shields.io/badge/Built%20with-Rust%20%2B%20GPUI%20%2B%20PDFium-1D4ED8?style=flat-square" alt="Built with Rust + GPUI + PDFium" />
     <img src="https://img.shields.io/badge/Portable%20ZIP-~25.6%20MB-059669?style=flat-square" alt="Portable ZIP ~25.6 MB" />
     <img src="https://img.shields.io/badge/Privacy-Offline%20First%20%2B%20Native%20Encryption-6D28D9?style=flat-square" alt="Privacy: Offline First + Native Encryption" />
-    <img src="https://img.shields.io/badge/Version-v1.8.2-334155?style=flat-square" alt="Version v1.8.2" />
+    <img src="https://img.shields.io/badge/Version-v1.8.3-334155?style=flat-square" alt="Version v1.8.3" />
   </p>
   <p>
     <a href="README.md">简体中文</a> ·
@@ -198,7 +198,7 @@ PaperSail includes a complete native **Markdown → Typst / PDF** publishing pip
 ### System Requirements
 - **Windows:** **64-bit Windows 10 or 11** (`x64`), zero external runtime prerequisites.
 - **macOS:** **macOS 12 Monterey or later** (Apple Silicon `arm64` and Intel `x64`), bundling `libpdfium.dylib` and Apple Vision Local OCR.
-- **Linux:** **64-bit Linux (`x64`, X11 or Wayland)**; self-contained core runtime. For offline local OCR on Linux, install `tesseract-ocr` and language data (e.g. `tesseract-ocr-eng`, `tesseract-ocr-chi-sim`).
+- **Linux:** **64-bit Linux (`x64` / `arm64`, X11 or Wayland)**; self-contained core runtime. For offline local OCR on Linux, install `tesseract-ocr` and language data (e.g. `tesseract-ocr-eng`, `tesseract-ocr-chi-sim`).
 - **Optional Tools:** `typst` (downloadable inside the app) and Chrome / Edge / Brave / Chromium are only needed when using Markdown → PDF conversion or Mermaid diagram rendering.
 
 ### Download Options
@@ -209,7 +209,7 @@ PaperSail includes a complete native **Markdown → Typst / PDF** publishing pip
 | **Windows x64** | **Portable ZIP (~25.6 MB)** | [**Download `PaperSail-windows-x64.zip`**](https://github.com/willimt/PaperSail/releases/latest/download/PaperSail-windows-x64.zip)<br />Extract and run `PaperSail.exe` (keep `pdfium.dll`, `vcruntime140.dll`, `dictionaries\`, `tools\`, and `licenses\` alongside it). |
 | **macOS Apple Silicon** | **DMG / `.tar.gz`** | [**Download `PaperSail-macos-arm64.dmg`**](https://github.com/willimt/PaperSail/releases/latest/download/PaperSail-macos-arm64.dmg) · [**`.tar.gz`**](https://github.com/willimt/PaperSail/releases/latest/download/PaperSail-macos-arm64.tar.gz)<br />Drag `PaperSail.app` to Applications. Ad-hoc signed (right-click → Open or allow in Privacy & Security if prompted by Gatekeeper). |
 | **macOS Intel** | **DMG / `.tar.gz`** | [**Download `PaperSail-macos-x64.dmg`**](https://github.com/willimt/PaperSail/releases/latest/download/PaperSail-macos-x64.dmg) · [**`.tar.gz`**](https://github.com/willimt/PaperSail/releases/latest/download/PaperSail-macos-x64.tar.gz)<br />Intel Mac `PaperSail.app` disk image and archive. |
-| **Linux x64** | **Portable `.tar.gz`** | [**Download `PaperSail-linux-x64.tar.gz`**](https://github.com/willimt/PaperSail/releases/latest/download/PaperSail-linux-x64.tar.gz)<br />Extract and run `./papersail` (keep `libpdfium.so`, `dictionaries/`, `tools/`, and `licenses/` beside it; includes `papersail.desktop`). |
+| **Linux x64 / arm64** | **Portable `.tar.gz`** | [**Download `PaperSail-linux-x64.tar.gz`**](https://github.com/willimt/PaperSail/releases/latest/download/PaperSail-linux-x64.tar.gz) · [**`PaperSail-linux-arm64.tar.gz`**](https://github.com/willimt/PaperSail/releases/latest/download/PaperSail-linux-arm64.tar.gz)<br />Extract and run `./papersail` (keep `libpdfium.so`, `dictionaries/`, `tools/`, and `licenses/` beside it; includes `papersail.desktop` and app icon). |
 
 > Browse full release notes and checksums on [GitHub Releases](https://github.com/willimt/PaperSail/releases). Configure default PDF association anytime under **Settings → Files & privacy** (opens Windows Default Apps, shows Finder steps on macOS, or installs `.desktop` + runs `xdg-mime` on Linux).
 
@@ -239,7 +239,7 @@ Press `Ctrl+,` to open the native Settings window. Its top search bar filters ca
 | Category | Key Options |
 | --- | --- |
 | **Appearance** | 4 palettes (**Zed**, **Mist Blue**, **Warm Ink**, **Custom** with editable surface & accent colors), System/Light/Dark mode (PDF pages keep original paper colors), **Simplified Chinese / English** UI, and any system UI font at 8–16 pt |
-| **Reading** | Default layout (Continuous / Single / Facing / Cover), default zoom (75% / 100% / 125% / 150%), Enhance text contrast, remember reading position, restore tabs on startup |
+| **Reading** | Default layout (Continuous / Single / Facing / Cover), default zoom (75% / 100% / 125% / 150%), Enhance text contrast, LCD subpixel text rendering, remember reading position, restore tabs on startup |
 | **Annotations & Signatures** | Default highlight color (Yellow / Green / Pink), pen ink color (Black / Vermilion / Indigo / Pine) & width (Thin / Thick), **3 handwritten signature slots** with built-in capture pad |
 | **Dictionary & Lookup** | Double-click English word lookup toggle, bundled dictionary pack management, match base forms (lemmas), show phonetics, import/remove priority UTF-8 TSV glossaries |
 | **AI & Translation** | One-click presets (OpenAI / DeepSeek / OpenRouter / local Ollama), Base URL, encrypted API key controls, model & optional vision model, latency connection test, default target language, floating selection toolbar toggle, sidebar dock toggle, **OCR engine (Local OCR / AI Vision)** & local language selector, custom system prompt & timeout |

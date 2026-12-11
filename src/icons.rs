@@ -1,7 +1,8 @@
-use gpui::{
-    AssetSource, Bounds, Div, Hsla, Pixels, SharedString, TransformationMatrix, Window, canvas,
-    div, prelude::*, px, rems,
-};
+use gpui::{AssetSource, Div, Hsla, SharedString, div, prelude::*, px, rems};
+#[cfg(not(windows))]
+use gpui::{Bounds, Pixels, TransformationMatrix, Window, canvas};
+#[cfg(windows)]
+use gpui::{FontWeight, canvas, font, point};
 use std::borrow::Cow;
 
 pub(crate) struct IconAssets;
@@ -34,6 +35,7 @@ fn svg_for_asset_path(path: &str) -> Option<&'static str> {
     svg_for_codepoint(code)
 }
 
+#[cfg(not(windows))]
 fn paint_icon(glyph: &'static str, bounds: Bounds<Pixels>, window: &mut Window, cx: &gpui::App) {
     if let Some(path) = asset_path(glyph) {
         let color = window.text_style().color;
@@ -42,8 +44,21 @@ fn paint_icon(glyph: &'static str, bounds: Bounds<Pixels>, window: &mut Window, 
 }
 
 /// Render an icon scaled with `ui_font_size` (`rems(size_px / 16.)`), inheriting current text color.
+#[cfg(windows)]
 pub(crate) fn icon(glyph: &'static str, size_px: f32) -> Div {
-    let s = rems(size_px / 16.);
+    div()
+        .flex_none()
+        .font_family("Segoe MDL2 Assets")
+        .font_weight(FontWeight::NORMAL)
+        .text_size(rems(size_px / 16.))
+        .child(glyph)
+}
+
+/// Render an icon scaled with `ui_font_size` (`rems(size_px / 16.)`), inheriting current text color.
+#[cfg(not(windows))]
+pub(crate) fn icon(glyph: &'static str, size_px: f32) -> Div {
+    const SVG_SCALE: f32 = 1.25;
+    let s = rems(size_px * SVG_SCALE / 16.);
     div()
         .flex_none()
         .size(s)
@@ -60,8 +75,33 @@ pub(crate) fn icon(glyph: &'static str, size_px: f32) -> Div {
 }
 
 /// Render an icon at a fixed logical pixel size, inheriting current text color.
+#[cfg(windows)]
 pub(crate) fn icon_px(glyph: &'static str, size_px: f32) -> Div {
-    let s = px(size_px);
+    div().size_full().child(
+        canvas(
+            |_, _, _| (),
+            move |bounds, (), window, cx| {
+                // Text elements shape before hover styles are resolved.
+                // Paint the symbol in the same hover color as its surface.
+                let glyph: SharedString = glyph.into();
+                let mut run = window.text_style().to_run(glyph.len());
+                run.font = font("Segoe MDL2 Assets");
+                let line = window
+                    .text_system()
+                    .shape_line(glyph, px(size_px), &[run], None);
+                let origin = point(bounds.center().x - line.width * 0.5, bounds.top());
+                let _ = line.paint(origin, bounds.size.height, window, cx);
+            },
+        )
+        .size_full(),
+    )
+}
+
+/// Render an icon at a fixed logical pixel size, inheriting current text color.
+#[cfg(not(windows))]
+pub(crate) fn icon_px(glyph: &'static str, size_px: f32) -> Div {
+    const SVG_PX_SCALE: f32 = 1.3;
+    let s = px(size_px * SVG_PX_SCALE);
     div()
         .flex_none()
         .size(s)
@@ -85,7 +125,7 @@ pub(crate) fn icon_colored(glyph: &'static str, size_px: f32, color: Hsla) -> Di
 macro_rules! icon_svg {
     ($body:literal) => {
         concat!(
-            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">"##,
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">"##,
             $body,
             r##"</svg>"##
         )
@@ -124,7 +164,7 @@ fn svg_for_codepoint(code: u32) -> Option<&'static str> {
         ),
         // Cancel (close X)
         0xe711 => icon_svg!(
-            r#"<line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/>"#
+            r#"<line x1="5" y1="5" x2="19" y2="19"/><line x1="19" y1="5" x2="5" y2="19"/>"#
         ),
         // Setting (gear)
         0xe713 => icon_svg!(
@@ -248,7 +288,7 @@ fn svg_for_codepoint(code: u32) -> Option<&'static str> {
         ),
         // ChromeClose
         0xe8bb => icon_svg!(
-            r#"<line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/>"#
+            r#"<line x1="5" y1="5" x2="19" y2="19"/><line x1="19" y1="5" x2="5" y2="19"/>"#
         ),
         // Translate / AI chat bubble
         0xe8c1 => icon_svg!(
@@ -291,12 +331,12 @@ fn svg_for_codepoint(code: u32) -> Option<&'static str> {
             r#"<path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L4 17a2 2 0 1 0 2.8 2.8l5.3-5.3a4 4 0 0 0 5.4-5.4l-2.2 2.2-2.8-2.8z"/>"#
         ),
         // ChromeMinimize
-        0xe921 => icon_svg!(r#"<line x1="5" y1="12" x2="19" y2="12"/>"#),
+        0xe921 => icon_svg!(r#"<line x1="4" y1="12" x2="20" y2="12"/>"#),
         // ChromeMaximize
-        0xe922 => icon_svg!(r#"<rect x="5" y="5" width="14" height="14" rx="1"/>"#),
+        0xe922 => icon_svg!(r#"<rect x="4" y="4" width="16" height="16" rx="1"/>"#),
         // ChromeRestore
         0xe923 => icon_svg!(
-            r#"<rect x="4" y="8" width="11" height="11" rx="1"/><path d="M8 8V5h11v11h-3"/>"#
+            r#"<rect x="4" y="8" width="12" height="12" rx="1"/><path d="M8 8V4h12v12h-4"/>"#
         ),
         // Info
         0xe946 => icon_svg!(

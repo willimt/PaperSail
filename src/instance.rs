@@ -263,23 +263,32 @@ mod platform {
     use std::fs;
     use std::io::{self, Read, Write};
     use std::os::unix::ffi::OsStrExt;
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::{Path, PathBuf};
     use std::thread;
     use std::time::{Duration, Instant};
 
-    fn socket_path() -> io::Result<PathBuf> {
+    pub(super) fn socket_path() -> io::Result<PathBuf> {
         let uid = unsafe { libc::geteuid() };
-        let base = std::env::var_os("XDG_RUNTIME_DIR")
+        let suffix = profile_pipe_suffix(crate::preferences::data_dir_override().as_deref());
+        let file_name = format!("t-{suffix}.sock");
+        let dir = std::env::var_os("XDG_RUNTIME_DIR")
             .map(PathBuf::from)
             .filter(|p| p.is_absolute())
-            .unwrap_or_else(|| std::env::temp_dir().join(format!("papersail-runtime-{uid}")));
-        let dir = base.join("papersail");
+            .map(|p| p.join("ps"))
+            .filter(|p| p.join(&file_name).as_os_str().as_bytes().len() <= 96)
+            .unwrap_or_else(|| PathBuf::from(format!("/tmp/ps-{uid}")));
         fs::create_dir_all(&dir)?;
+        let meta = fs::symlink_metadata(&dir)?;
+        if !meta.is_dir() || meta.uid() != uid {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "runtime socket directory is not owned by current user",
+            ));
+        }
         let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
-        let suffix = profile_pipe_suffix(crate::preferences::data_dir_override().as_deref());
-        Ok(dir.join(format!("tabs-v1-{uid}-{suffix}.sock")))
+        Ok(dir.join(file_name))
     }
 
     pub fn connect(
@@ -447,6 +456,8 @@ mod platform {
         for incoming in listener.incoming() {
             match incoming {
                 Ok(mut stream) => {
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
                     let ok = read_paths(&mut stream).is_ok_and(|paths| tx.try_send(paths).is_ok());
                     let _ = stream.write_all(&[u8::from(ok)]);
                     let _ = stream.flush();
@@ -523,6 +534,17 @@ mod tests {
         assert_ne!(
             profile_pipe_suffix(Some(OsStr::new("D:\\Profiles\\Work"))),
             profile_pipe_suffix(Some(OsStr::new("D:\\Profiles\\Home")))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_socket_path_fits_sun_path_limit() {
+        let path = platform::socket_path().unwrap();
+        assert!(
+            std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str()).len() < 100,
+            "socket path too long: {}",
+            path.display()
         );
     }
 }

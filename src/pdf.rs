@@ -633,6 +633,9 @@ fn page_point(api: &Api, page: Raw, x: f64, y: f64) -> Result<(f64, f64), String
     Ok((px, py))
 }
 
+const FPDF_ANNOT: i32 = 0x01;
+const FPDF_LCD_TEXT: i32 = 0x02;
+
 impl PdfDocument {
     #[cfg(windows)]
     pub(crate) fn password_str(&self) -> Option<&str> {
@@ -685,7 +688,7 @@ impl PdfDocument {
     pub fn render(&self, index: usize, width: u32) -> Result<RenderedPage, String> {
         let (pw, ph) = self.page_size(index)?;
         let height = (width as f64 * ph / pw).round().max(1.) as u32;
-        self.render_for_screen(index, (width, height), false, &[])
+        self.render_for_screen(index, (width, height), false, false, &[])
     }
 
     pub(crate) fn render_for_screen(
@@ -693,6 +696,7 @@ impl PdfDocument {
         index: usize,
         size: (u32, u32),
         enhanced_text: bool,
+        lcd_text: bool,
         hidden: &[usize],
     ) -> Result<RenderedPage, String> {
         let page = self.page(index)?;
@@ -700,7 +704,13 @@ impl PdfDocument {
         let marks = self.page_marks(page.raw);
         let _hidden =
             self.hide_requested_annotations(page.raw, index, hidden, Some((&boxes, &marks)))?;
-        let mut rendered = self.render_page(index, page.raw, size, 1, enhanced_text)?;
+        let flags = if lcd_text {
+            FPDF_ANNOT | FPDF_LCD_TEXT
+        } else {
+            FPDF_ANNOT
+        };
+        let mut rendered =
+            self.render_page(index, page.raw, size, flags, enhanced_text && !lcd_text)?;
         rendered.label = self.page_label(index);
         rendered.links = self.page_links(page.raw);
         rendered.notes = self.page_notes(page.raw);
@@ -778,11 +788,17 @@ impl PdfDocument {
         index: usize,
         area: RasterRegion,
         enhanced_text: bool,
+        lcd_text: bool,
         hidden: &[usize],
     ) -> Result<Vec<u8>, String> {
         let page = self.page(index)?;
         let _hidden = self.hide_requested_annotations(page.raw, index, hidden, None)?;
-        self.paint_region(page.raw, index, area, 1, enhanced_text)
+        let flags = if lcd_text {
+            FPDF_ANNOT | FPDF_LCD_TEXT
+        } else {
+            FPDF_ANNOT
+        };
+        self.paint_region(page.raw, index, area, flags, enhanced_text && !lcd_text)
     }
 
     fn paint_region(
@@ -1067,7 +1083,7 @@ mod tests {
                 (401, 801)
             };
             let full = document
-                .render_for_screen(page_index, size, false, &[])
+                .render_for_screen(page_index, size, false, false, &[])
                 .unwrap();
             assert_eq!((full.width, full.height), size);
             let area = super::RasterRegion {
@@ -1078,7 +1094,9 @@ mod tests {
                 width: full.width * 3 / 4,
                 height: full.height * 3 / 4,
             };
-            let tile = document.render_tile(page_index, area, false, &[]).unwrap();
+            let tile = document
+                .render_tile(page_index, area, false, false, &[])
+                .unwrap();
             let mut differing = 0;
             let mut ink = 0;
             for (row, actual) in tile.chunks_exact(area.width as usize * 4).enumerate() {
@@ -1098,6 +1116,10 @@ mod tests {
             );
         }
         super::snapshot::check_fixture(&document);
+        let lcd = document
+            .render_for_screen(0, (400, 200), false, true, &[])
+            .unwrap();
+        assert_eq!(lcd.bgra.len(), 400 * 200 * 4);
         super::links::check_fixture_links(&document);
         super::screen_text::check_rendering(&engine, &document);
         super::selection::check_fixture_selection(&document);

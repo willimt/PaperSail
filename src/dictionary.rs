@@ -217,7 +217,7 @@ impl Dictionary {
             }
         }
         Err(
-            tr("找不到内置词典文件，请确认 dictionaries\\sumatra-text-v1.pack.gz 位于程序目录中。")
+            tr("找不到内置词典文件，请确认 dictionaries/sumatra-text-v1.pack.gz 位于程序目录中。")
                 .into(),
         )
     }

@@ -276,11 +276,60 @@ impl FindInput {
         }
         let key = &event.keystroke;
         let modifiers = key.modifiers;
-        if modifiers.alt || crate::shortcuts::has_foreign_platform_modifier(&modifiers) {
+        if crate::shortcuts::has_foreign_platform_modifier(&modifiers) {
+            return;
+        }
+        let range = self.selection();
+        if is_word_modifier(&modifiers) {
+            let handled = match key.key.as_str() {
+                "left" => {
+                    self.caret = word_boundary(&self.text, self.caret, self.secret, false);
+                    if !modifiers.shift {
+                        self.anchor = self.caret;
+                    }
+                    true
+                }
+                "right" => {
+                    self.caret = word_boundary(&self.text, self.caret, self.secret, true);
+                    if !modifiers.shift {
+                        self.anchor = self.caret;
+                    }
+                    true
+                }
+                "backspace" if !modifiers.shift => {
+                    let deleted = if !range.is_empty() {
+                        range.clone()
+                    } else {
+                        word_boundary(&self.text, self.caret, self.secret, false)..self.caret
+                    };
+                    self.replace(Some(deleted), "", false, None, cx);
+                    true
+                }
+                "delete" if !modifiers.shift => {
+                    let deleted = if !range.is_empty() {
+                        range.clone()
+                    } else {
+                        self.caret..word_boundary(&self.text, self.caret, self.secret, true)
+                    };
+                    self.replace(Some(deleted), "", false, None, cx);
+                    true
+                }
+                _ => false,
+            };
+            if handled {
+                window.prevent_default();
+                cx.stop_propagation();
+                if let Some(layout) = &mut self.multiline {
+                    layout.follow_caret = true;
+                }
+                cx.notify();
+                return;
+            }
+        }
+        if modifiers.alt {
             return;
         }
         let primary = crate::shortcuts::is_primary_modifier(&modifiers);
-        let range = self.selection();
         let previous = || {
             self.text[..self.caret]
                 .char_indices()
@@ -343,6 +392,49 @@ impl FindInput {
                 if !modifiers.shift {
                     self.anchor = self.caret;
                 }
+            }
+            (true, "left" | "right") if cfg!(target_os = "macos") && !modifiers.control => {
+                self.caret = if let Some(layout) = &self.multiline {
+                    let mut pos = layout.position(self.caret);
+                    pos.x = if key.key == "left" {
+                        layout.origin.x
+                    } else {
+                        layout.origin.x + layout.width
+                    };
+                    self.index_at(pos)
+                } else if key.key == "left" {
+                    0
+                } else {
+                    self.text.len()
+                };
+                if !modifiers.shift {
+                    self.anchor = self.caret;
+                }
+            }
+            (true, "up" | "down")
+                if cfg!(target_os = "macos") && !modifiers.control && self.multiline.is_some() =>
+            {
+                self.caret = if key.key == "up" { 0 } else { self.text.len() };
+                if !modifiers.shift {
+                    self.anchor = self.caret;
+                }
+            }
+            (true, "backspace")
+                if cfg!(target_os = "macos") && !modifiers.control && !modifiers.shift =>
+            {
+                let deleted = if !range.is_empty() {
+                    range
+                } else {
+                    let start = if let Some(layout) = &self.multiline {
+                        let mut pos = layout.position(self.caret);
+                        pos.x = layout.origin.x;
+                        self.index_at(pos)
+                    } else {
+                        0
+                    };
+                    start..self.caret
+                };
+                self.replace(Some(deleted), "", false, None, cx);
             }
             (false, "left" | "right" | "home" | "end") => {
                 self.caret = match key.key.as_str() {
@@ -625,9 +717,93 @@ impl Render for FindInput {
     }
 }
 
+fn is_word_modifier(modifiers: &Modifiers) -> bool {
+    if cfg!(target_os = "macos") {
+        modifiers.alt && !modifiers.control && !modifiers.platform
+    } else {
+        modifiers.control && !modifiers.alt && !modifiers.platform
+    }
+}
+
+fn word_boundary(text: &str, caret: usize, secret: bool, forward: bool) -> usize {
+    if secret {
+        if forward { text.len() } else { 0 }
+    } else if forward {
+        next_word_boundary(text, caret)
+    } else {
+        prev_word_boundary(text, caret)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CharKind {
+    Space,
+    Word,
+    Punct,
+}
+
+fn char_kind(c: char) -> CharKind {
+    if c.is_whitespace() {
+        CharKind::Space
+    } else if c.is_alphanumeric() || c == '_' {
+        CharKind::Word
+    } else {
+        CharKind::Punct
+    }
+}
+
+fn prev_word_boundary(text: &str, caret: usize) -> usize {
+    let before = &text[..caret.min(text.len())];
+    let mut iter = before.char_indices().rev().peekable();
+    while let Some(&(_, c)) = iter.peek() {
+        if char_kind(c) == CharKind::Space {
+            iter.next();
+        } else {
+            break;
+        }
+    }
+    let Some((mut start, first)) = iter.next() else {
+        return 0;
+    };
+    let target = char_kind(first);
+    for (idx, c) in iter {
+        if char_kind(c) != target {
+            break;
+        }
+        start = idx;
+    }
+    start
+}
+
+fn next_word_boundary(text: &str, caret: usize) -> usize {
+    let base = caret.min(text.len());
+    let after = &text[base..];
+    let mut iter = after.char_indices().peekable();
+    while let Some(&(_, c)) = iter.peek() {
+        if char_kind(c) == CharKind::Space {
+            iter.next();
+        } else {
+            break;
+        }
+    }
+    let Some((_, first)) = iter.next() else {
+        return text.len();
+    };
+    let target = char_kind(first);
+    for (idx, c) in iter {
+        if char_kind(c) != target {
+            return base + idx;
+        }
+    }
+    text.len()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::byte_range;
+    use super::{
+        byte_range, is_word_modifier, next_word_boundary, prev_word_boundary, word_boundary,
+    };
+    use gpui::Modifiers;
     #[test]
     fn windows_composition_offsets_are_relative_to_the_replacement() {
         assert_eq!(byte_range("河🌊川", 1..3), 3..7);
@@ -635,5 +811,43 @@ mod tests {
         assert_eq!(byte_range("河🌊川", 4..20), 10..10);
         assert_eq!(byte_range("河🌊川", 2..3), 3..7);
         assert_eq!(byte_range("河🌊川", 2..2), 3..3);
+    }
+
+    #[test]
+    fn word_boundaries_handle_ascii_punctuation_and_cjk() {
+        let s = "hello, 世界 foo_bar  ";
+        assert_eq!(prev_word_boundary(s, s.len()), "hello, 世界 ".len());
+        assert_eq!(prev_word_boundary(s, "hello, 世界 ".len()), "hello, ".len());
+        assert_eq!(prev_word_boundary(s, "hello, ".len()), "hello".len());
+        assert_eq!(prev_word_boundary(s, "hello".len()), 0);
+        assert_eq!(prev_word_boundary(s, 0), 0);
+
+        assert_eq!(next_word_boundary(s, 0), "hello".len());
+        assert_eq!(next_word_boundary(s, "hello".len()), "hello,".len());
+        assert_eq!(next_word_boundary(s, "hello,".len()), "hello, 世界".len());
+        assert_eq!(
+            next_word_boundary(s, "hello, 世界".len()),
+            "hello, 世界 foo_bar".len()
+        );
+        assert_eq!(next_word_boundary(s, "hello, 世界 foo_bar".len()), s.len());
+        assert_eq!(word_boundary(s, 3, true, false), 0);
+        assert_eq!(word_boundary(s, 3, true, true), s.len());
+        let expected_word_mod = if cfg!(target_os = "macos") {
+            Modifiers {
+                alt: true,
+                ..Default::default()
+            }
+        } else {
+            Modifiers {
+                control: true,
+                ..Default::default()
+            }
+        };
+        assert!(is_word_modifier(&expected_word_mod));
+        assert!(!is_word_modifier(&Modifiers {
+            control: true,
+            alt: true,
+            ..Default::default()
+        }));
     }
 }

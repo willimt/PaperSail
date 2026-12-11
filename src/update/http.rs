@@ -238,6 +238,7 @@ mod platform {
             let mut cfg = ureq::Agent::config_builder()
                 .http_status_as_error(false)
                 .max_redirects(0)
+                .max_redirects_will_error(false)
                 .timeout_resolve(Some(Duration::from_millis(8000)))
                 .timeout_connect(Some(Duration::from_millis(12000)))
                 .timeout_send_body(Some(Duration::from_millis(12000)))

@@ -162,54 +162,57 @@ int papersail_macos_print_pdf(
         if (out_err) *out_err = dup_nsstring(@"Empty PDF path.");
         return -1;
     }
-    NSString *pathStr = [NSString stringWithUTF8String:pdf_path];
-    if (!pathStr || pathStr.length == 0) {
-        if (out_err) *out_err = dup_nsstring(@"Invalid UTF-8 in PDF path.");
-        return -1;
-    }
-    NSString *titleStr = job_title ? [NSString stringWithUTF8String:job_title] : @"PaperSail";
-    if (!titleStr) {
-        titleStr = @"PaperSail";
-    }
 
-    __block int status = -1;
-    __block char *errStr = NULL;
-
-    run_on_main_sync(^{
-        @autoreleasepool {
-            NSURL *url = [NSURL fileURLWithPath:pathStr];
-            PDFDocument *doc = [[PDFDocument alloc] initWithURL:url];
-            if (!doc) {
-                errStr = dup_nsstring(@"Could not load PDF document for printing.");
-                status = -1;
-                return;
-            }
-            NSPrintInfo *printInfo = [[NSPrintInfo sharedPrintInfo] copy];
-            PDFPrintScalingMode scaling = actual_size ? kPDFPrintPageScaleNone : kPDFPrintPageScaleToFit;
-            NSPrintOperation *op = [doc printOperationForPrintInfo:printInfo
-                                                       scalingMode:scaling
-                                                        autoRotate:YES];
-            if (!op) {
-                errStr = dup_nsstring(@"Could not create print operation.");
-                status = -1;
-                return;
-            }
-            op.showsPrintPanel = YES;
-            op.showsProgressPanel = YES;
-            if (titleStr && titleStr.length > 0) {
-                op.jobTitle = titleStr;
-            }
-            BOOL ran = [op runOperation];
-            status = ran ? 1 : 0;
+    @autoreleasepool {
+        NSString *pathStr = [NSString stringWithUTF8String:pdf_path];
+        if (!pathStr || pathStr.length == 0) {
+            if (out_err) *out_err = dup_nsstring(@"Invalid UTF-8 in PDF path.");
+            return -1;
         }
-    });
+        NSString *titleStr = job_title ? [NSString stringWithUTF8String:job_title] : @"PaperSail";
+        if (!titleStr) {
+            titleStr = @"PaperSail";
+        }
 
-    if (out_err && errStr) {
-        *out_err = errStr;
-    } else if (errStr) {
-        free(errStr);
+        __block int status = -1;
+        __block char *errStr = NULL;
+
+        run_on_main_sync(^{
+            @autoreleasepool {
+                NSURL *url = [NSURL fileURLWithPath:pathStr];
+                PDFDocument *doc = [[PDFDocument alloc] initWithURL:url];
+                if (!doc) {
+                    errStr = dup_nsstring(@"Could not load PDF document for printing.");
+                    status = -1;
+                    return;
+                }
+                NSPrintInfo *printInfo = [[NSPrintInfo sharedPrintInfo] copy];
+                PDFPrintScalingMode scaling = actual_size ? kPDFPrintPageScaleNone : kPDFPrintPageScaleToFit;
+                NSPrintOperation *op = [doc printOperationForPrintInfo:printInfo
+                                                           scalingMode:scaling
+                                                            autoRotate:YES];
+                if (!op) {
+                    errStr = dup_nsstring(@"Could not create print operation.");
+                    status = -1;
+                    return;
+                }
+                op.showsPrintPanel = YES;
+                op.showsProgressPanel = YES;
+                if (titleStr && titleStr.length > 0) {
+                    op.jobTitle = titleStr;
+                }
+                BOOL ran = [op runOperation];
+                status = ran ? 1 : 0;
+            }
+        });
+
+        if (out_err && errStr) {
+            *out_err = errStr;
+        } else if (errStr) {
+            free(errStr);
+        }
+        return status;
     }
-    return status;
 }
 
 int papersail_macos_keychain_get_or_create(
@@ -301,22 +304,24 @@ int papersail_macos_keychain_get_or_create(
 }
 
 void papersail_macos_alert(const char *title, const char *message) {
-    NSString *t = title ? [NSString stringWithUTF8String:title] : @"PaperSail";
-    if (!t) {
-        t = @"PaperSail";
-    }
-    NSString *m = message ? [NSString stringWithUTF8String:message] : @"";
-    if (!m) {
-        m = @"";
-    }
-    run_on_main_sync(^{
-        @autoreleasepool {
-            NSAlert *alert = [[NSAlert alloc] init];
-            alert.alertStyle = NSAlertStyleCritical;
-            alert.messageText = t;
-            alert.informativeText = m;
-            [alert addButtonWithTitle:@"OK"];
-            [alert runModal];
+    @autoreleasepool {
+        NSString *t = title ? [NSString stringWithUTF8String:title] : @"PaperSail";
+        if (!t) {
+            t = @"PaperSail";
         }
-    });
+        NSString *m = message ? [NSString stringWithUTF8String:message] : @"";
+        if (!m) {
+            m = @"";
+        }
+        run_on_main_sync(^{
+            @autoreleasepool {
+                NSAlert *alert = [[NSAlert alloc] init];
+                alert.alertStyle = NSAlertStyleCritical;
+                alert.messageText = t;
+                alert.informativeText = m;
+                [alert addButtonWithTitle:@"OK"];
+                [alert runModal];
+            }
+        });
+    }
 }
