@@ -65,9 +65,12 @@ pub(super) fn restore_index<'a>(
     groups: impl Iterator<Item = Option<&'a TabGroup>>,
     requested: usize,
     incoming: Option<&TabGroup>,
+    next_slot: usize,
 ) -> usize {
     let groups: Vec<_> = groups.collect();
-    let index = requested.min(groups.len());
+    // An adjacent group may have grown while this batch was closed. If its
+    // first member moved right, keep the remaining members in original order.
+    let index = requested.max(next_slot).min(groups.len());
     if let Some(g) = incoming
         && let Some(first) = groups.iter().position(|x| *x == Some(g))
     {
@@ -506,11 +509,42 @@ mod tests {
             ..Default::default()
         };
         let groups = [Some(&a), Some(&a), None, Some(&b)];
-        assert_eq!(super::restore_index(groups.into_iter(), 1, None), 2);
-        assert_eq!(super::restore_index(groups.into_iter(), 1, Some(&a)), 1);
-        assert_eq!(super::restore_index(groups.into_iter(), 1, Some(&b)), 3);
-        assert_eq!(super::restore_index(groups.into_iter(), 999, Some(&a)), 2);
+        assert_eq!(super::restore_index(groups.into_iter(), 1, None, 0), 2);
+        assert_eq!(super::restore_index(groups.into_iter(), 1, Some(&a), 0), 1);
+        assert_eq!(super::restore_index(groups.into_iter(), 1, Some(&b), 0), 3);
+        assert_eq!(
+            super::restore_index(groups.into_iter(), 999, Some(&a), 0),
+            2
+        );
     }
+    #[test]
+    fn reopened_batch_keeps_its_order_when_another_group_grew_into_its_old_slots() {
+        let a = TabGroup {
+            name: "A".into(),
+            ..Default::default()
+        };
+        let b = TabGroup {
+            name: "B".into(),
+            ..Default::default()
+        };
+        let mut remaining = vec![(&b, "B1"), (&b, "B2"), (&b, "B3")];
+        let mut next_slot = 0;
+        for (original, tab) in [(1, "A1"), (2, "A2"), (3, "A3")] {
+            let index = super::restore_index(
+                remaining.iter().map(|(g, _)| Some(*g)),
+                original,
+                Some(&a),
+                next_slot,
+            );
+            remaining.insert(index, (&a, tab));
+            next_slot = index + 1;
+        }
+        assert_eq!(
+            remaining.iter().map(|(_, t)| *t).collect::<Vec<_>>(),
+            ["B1", "B2", "B3", "A1", "A2", "A3"]
+        );
+    }
+
     #[test]
     fn rejects_blank_overlong_and_multiline_names() {
         assert!(valid_name("开发手册 A"));

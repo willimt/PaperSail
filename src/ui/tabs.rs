@@ -611,6 +611,7 @@ impl Workspace {
     ) {
         let previous = self.current().clone();
         let mut selected = None;
+        let mut next_reopen_slot = 0;
         let from_session = matches!(origin, OpenOrigin::Session(..));
         for (ordinal, path) in paths.into_iter().enumerate() {
             let path = std::path::absolute(&path).unwrap_or(path);
@@ -654,14 +655,14 @@ impl Workspace {
                             .group
                             .as_ref()
                             .map(|g| self.find_group(&g.name).unwrap_or(g).clone());
-                        (
-                            groups::restore_index(
-                                self.tabs.iter().map(|t| t.group.as_ref()),
-                                t.index,
-                                group.as_ref(),
-                            ),
-                            group,
-                        )
+                        let position = groups::restore_index(
+                            self.tabs.iter().map(|t| t.group.as_ref()),
+                            t.index,
+                            group.as_ref(),
+                            next_reopen_slot,
+                        );
+                        next_reopen_slot = position + 1;
+                        (position, group)
                     }
                     OpenOrigin::Session(_, snapshot) => {
                         let group = snapshot
@@ -694,10 +695,12 @@ impl Workspace {
             if selected.is_none()
                 || matches!(origin, OpenOrigin::Session(Some(p),_) if same_path(p, &path))
             {
-                selected = Some(index);
+                selected = Some(self.tabs[index].reader.entity_id());
             }
         }
-        if let Some(index) = selected {
+        if let Some(index) =
+            selected.and_then(|id| self.tabs.iter().position(|t| t.reader.entity_id() == id))
+        {
             self.active = index;
             if self.current() != &previous {
                 self.park(&previous, window, cx);

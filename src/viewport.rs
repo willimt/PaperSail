@@ -43,6 +43,15 @@ pub(super) fn step_zoom(base: u16, step: i16) -> Option<Zoom> {
     (percent != base).then_some(Zoom::Percent(percent))
 }
 
+/// (first page, nominal number of columns), even on the last incomplete row.
+pub(super) fn spread(mode: ViewMode, page: usize) -> (usize, usize) {
+    match mode {
+        ViewMode::Facing => (page - page % 2, 2),
+        ViewMode::Cover if page > 0 => (page - (page - 1) % 2, 2),
+        _ => (page, 1),
+    }
+}
+
 /// Page Up/Down moves to the first page of the neighboring spread.
 pub(super) fn adjacent_spread(
     mode: ViewMode,
@@ -53,11 +62,7 @@ pub(super) fn adjacent_spread(
     if page >= count {
         return None;
     }
-    let (first, pages) = match mode {
-        ViewMode::Facing => (page - page % 2, 2),
-        ViewMode::Cover if page > 0 => (page - (page - 1) % 2, 2),
-        _ => (page, 1),
-    };
+    let (first, pages) = spread(mode, page);
     if forward {
         first.checked_add(pages).filter(|&next| next < count)
     } else {

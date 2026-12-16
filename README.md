@@ -6,7 +6,7 @@
   <p>
     <img src="https://img.shields.io/badge/Platform-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-0078D4?style=flat-square" alt="Platform: Windows · macOS · Linux" />
     <img src="https://img.shields.io/badge/Built%20with-Rust%20%2B%20GPUI%20%2B%20PDFium-1D4ED8?style=flat-square" alt="Built with Rust + GPUI + PDFium" />
-    <img src="https://img.shields.io/badge/Portable%20ZIP-~25.6%20MB-059669?style=flat-square" alt="Portable ZIP ~25.6 MB" />
+    <img src="https://img.shields.io/badge/Portable%20ZIP-~28%20MB-059669?style=flat-square" alt="Portable ZIP ~28 MB" />
     <img src="https://img.shields.io/badge/Privacy-Offline%20First%20%2B%20Native%20Encryption-6D28D9?style=flat-square" alt="Privacy: Offline First + Native Encryption" />
     <img src="https://img.shields.io/badge/Version-v1.9.0-334155?style=flat-square" alt="Version v1.9.0" />
   </p>
@@ -30,10 +30,12 @@ PaperSail 专为长篇技术手册、学术论文、工程规范与个人知识�
 
 1. **纯原生 Rust + GPUI GPU 渲染，彻底告别 Electron 臃肿**
    - 直接调用三端原生 GPU 渲染与 PDFium C++ 内核，无浏览器内核、无广告、无常驻后台进程；内置 SVG 矢量图标，不依赖平台特定图标字体。
-   - Windows 便携包约 **25.6 MB**，macOS / Linux 同样开箱即用；PDF 工作线程采用 **P0（可见页与实时交互）> P1（缩略图与目录锚点）> P2（全文搜索与批注扫描）** 三级优先级调度，高倍率缩放自动切换有界分块缓存。
+   - Windows 便携包约 **28 MB**，macOS / Linux 同样开箱即用；PDF 工作线程采用 **P0（可见页与实时交互）> P1（缩略图与目录锚点）> P2（全文搜索与批注扫描）** 三级优先级调度，高倍率缩放自动切换有界分块缓存。
    - **Release 实测性能目标**：10 MB 百页文本 PDF 首屏清晰渲染 `P95 ≤ 1.5 s`、预取滚动帧间隔 `P95 ≤ 20 ms`、300 页文本样本进程专用内存 `≤ 350 MiB`。
 
 2. **专为论文与技术手册设计的对照研读工作区**
+   - **多文档阅读**　将两版手册并排打开，对齐同一段后开启同步滚动。按 `Ctrl+Shift+F` 查找所有打开的 PDF，用可折叠的彩色标签组收纳同一项目的资料。
+   - **长文阅读**　按纸面页码定位章节，悬停预览文内链接，自动裁剪白边。选中文本后按 `Ctrl+Shift+C`，复制时修复换行和常见英文断词。
    - **固定参考页独立分栏**：可将任意目录项、文内链接或查找命中固定到分栏一侧，两侧独立缩放与滚动；核对图 1、公式附录或引脚定义时无需反复来回翻页。
    - **四合一导航侧栏与会话全恢复**：集目录（支持同页多章节精确锚点高亮）、个人书签、页面缩略图与全文档批注列表于一栏；支持鼠标前进/后退侧键跳转历史，重启或 `Ctrl+Shift+T`（macOS 为 `Cmd+Shift+T`）恢复标签时连同页内位置、缩放与参考页一并还原。
 
@@ -60,7 +62,7 @@ PaperSail 专为长篇技术手册、学术论文、工程规范与个人知识�
 | 维度 | PaperSail 设计方案 | 关键指标 / 特性细节 |
 | --- | --- | --- |
 | **渲染与界面架构** | Rust + GPUI 0.2.2 + PDFium + `lopdf` + `lyon` | 三端原生 GPU 加速，无 WebView；内嵌 SVG 矢量图标；4 种布局 + 禅模式 + 主题/拾色器 |
-| **响应与资源目标** | 三级优先级异步队列 + 有界分块缓存 | Windows 便携包 `~25.6 MB` · 首屏 `P95 ≤ 1.5 s` · 滚动帧间隔 `P95 ≤ 20 ms` · 300 页内存 `≤ 350 MiB` |
+| **响应与资源目标** | 三级优先级异步队列 + 有界分块缓存 | Windows 便携包 `~28 MB` · 首屏 `P95 ≤ 1.5 s` · 滚动帧间隔 `P95 ≤ 20 ms` · 300 页内存 `≤ 350 MiB` |
 | **对照与高效导航** | 固定参考页分栏 + 四合一侧栏 + 历史栈 | 两侧独立缩放滚动；支持同页多章节锚点、鼠标 X1/X2 侧键往返、标签/位置会话全恢复 |
 | **查词、AI 与 OCR** | `SumatraDict` + OpenAI 兼容 + 本地 OCR / 视觉 | 查词 `P95 ≤ 100 ms`；WinRT / Apple Vision / Tesseract 三端离线 OCR；双引擎一键重试 |
 | **批注与文档工具** | 矢量墨迹/图形 + 自重排文本框 + 签名 + `lopdf` | 6 色标记、3 槽位手写/图片签名、表单兼容、重排/旋转/合并/逐页拆分、三端原生打印 |
@@ -79,7 +81,7 @@ PaperSail 专为长篇技术手册、学术论文、工程规范与个人知识�
 
 #### 对照阅读两份 PDF
 
-打开两份文件，把另一份文档的标签拖到阅读区，或右键选择 **「在右侧分栏阅读」**。两侧可以独立滚动、翻页和缩放。拖动中间分隔线可调宽，双击可均分。需要选字或批注右侧文档时，点击「交换左右文档」把它移到主栏。关闭分栏后两个标签都会保留。
+打开两份文件，把另一份文档的标签拖到阅读区，或右键选择 **「在右侧分栏阅读」**。两侧可以独立滚动、翻页和缩放。拖动中间分隔线可调宽，双击可均分。需要选字或批注右侧文档时，点击「交换左右文档」把它移到主栏。切换到其他标签会结束分栏。关闭分栏后两个标签都会保留，原来固定的参考页也会恢复。
 
 核对不同版本的手册时，先把两边滚到对应段落，再点右栏的 **「同步滚动」**。例如左边第 5 页对应右边第 8 页，向后翻一页就会看到第 6 页和第 9 页。同步会保留开启时的页差和页内相对位置。遇到增删章节，关掉同步，重新对齐再开启即可。
 
@@ -91,7 +93,7 @@ PaperSail 专为长篇技术手册、学术论文、工程规范与个人知识�
 
 #### 按印刷页码阅读
 
-- 按 `Ctrl+G`，直接输入数字跳到 PDF 中的实际页序。可输入 `iv`、`A-12` 等内嵌标签，或用 `@1` 跳到印刷第 1 页。没有内嵌标签时，先翻到一个已知页，选「校准页码」并填入纸面页码。校准值随本机阅读记录保存，重置后恢复 PDF 自带标签。
+- 按 `Ctrl+G`，直接输入数字跳到 PDF 中的实际页序。可输入 `iv`、`A-12` 等内嵌标签，或用 `@1` 跳到印刷第 1 页。没有内嵌标签时，先翻到一个已知页，选「校准页码」并填入纸面页码。校准值随本机阅读记录保存，重置后恢复 PDF 自带标签。按 `Tab` 可切换输入模式，也可以直接输入 `=1` 把当前页校准为印刷第 1 页，输入 `=` 重置。
 - 鼠标停在文内链接上可预览目标位置，移开后继续阅读。预览只处理文档内部跳转，不请求外部网址。
 - 在「阅读模式」菜单或命令面板中开启 **「自动裁剪白边」**。阅读器会按正文范围适宽并保留少量边距，绘图、放置便签等操作会暂时显示整张纸。裁边只影响阅读视图，原文件和打印范围保持不变。
 
@@ -231,7 +233,7 @@ PaperSail 不止是阅读器，还内置了一套完整的原生 **Markdown → 
 | 平台 | 发行包 | 下载地址与适用场景 |
 | --- | --- | --- |
 | **Windows x64** | **安装版 EXE（推荐）** | [**下载 `PaperSail-windows-x64-setup.exe`**](https://github.com/willimt/PaperSail/releases/latest/download/PaperSail-windows-x64-setup.exe)<br />提供图形化向导，支持自定义安装目录、开始菜单/桌面快捷方式、系统规范卸载及 `/VERYSILENT` 静默部署。 |
-| **Windows x64** | **便携版 ZIP（~25.6 MB）** | [**下载 `PaperSail-windows-x64.zip`**](https://github.com/willimt/PaperSail/releases/latest/download/PaperSail-windows-x64.zip)<br />免安装解压即用，运行 `PaperSail.exe`（请保持同目录下 `pdfium.dll`、`vcruntime140.dll`、`dictionaries\`、`tools\`、`licenses\` 完整）。 |
+| **Windows x64** | **便携版 ZIP（~28 MB）** | [**下载 `PaperSail-windows-x64.zip`**](https://github.com/willimt/PaperSail/releases/latest/download/PaperSail-windows-x64.zip)<br />免安装解压即用，运行 `PaperSail.exe`（请保持同目录下 `pdfium.dll`、`vcruntime140.dll`、`dictionaries\`、`tools\`、`licenses\` 完整）。 |
 | **macOS Apple Silicon** | **DMG 镜像 / `.tar.gz`** | [**下载 `PaperSail-macos-arm64.dmg`**](https://github.com/willimt/PaperSail/releases/latest/download/PaperSail-macos-arm64.dmg) · [**`.tar.gz`**](https://github.com/willimt/PaperSail/releases/latest/download/PaperSail-macos-arm64.tar.gz)<br />打开 DMG 将 `PaperSail.app` 拖入「应用程序」（若首次打开遇未公证提示，可在右键打开或系统隐私设置中放行）。 |
 | **macOS Intel** | **DMG 镜像 / `.tar.gz`** | [**下载 `PaperSail-macos-x64.dmg`**](https://github.com/willimt/PaperSail/releases/latest/download/PaperSail-macos-x64.dmg) · [**`.tar.gz`**](https://github.com/willimt/PaperSail/releases/latest/download/PaperSail-macos-x64.tar.gz)<br />适用于 Intel Mac 的 `PaperSail.app` 安装镜像与归档包。 |
 | **Linux x64 / arm64** | **便携归档 `.tar.gz`** | [**下载 `PaperSail-linux-x64.tar.gz`**](https://github.com/willimt/PaperSail/releases/latest/download/PaperSail-linux-x64.tar.gz) · [**`PaperSail-linux-arm64.tar.gz`**](https://github.com/willimt/PaperSail/releases/latest/download/PaperSail-linux-arm64.tar.gz)<br />解压后运行 `./papersail`（保持同目录 `libpdfium.so`、`dictionaries/`、`tools/`、`licenses/` 完整；内含 `papersail.desktop` 与图标）。 |

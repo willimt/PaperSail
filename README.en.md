@@ -6,7 +6,7 @@
   <p>
     <img src="https://img.shields.io/badge/Platform-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-0078D4?style=flat-square" alt="Platform: Windows · macOS · Linux" />
     <img src="https://img.shields.io/badge/Built%20with-Rust%20%2B%20GPUI%20%2B%20PDFium-1D4ED8?style=flat-square" alt="Built with Rust + GPUI + PDFium" />
-    <img src="https://img.shields.io/badge/Portable%20ZIP-~25.6%20MB-059669?style=flat-square" alt="Portable ZIP ~25.6 MB" />
+    <img src="https://img.shields.io/badge/Portable%20ZIP-~28%20MB-059669?style=flat-square" alt="Portable ZIP ~28 MB" />
     <img src="https://img.shields.io/badge/Privacy-Offline%20First%20%2B%20Native%20Encryption-6D28D9?style=flat-square" alt="Privacy: Offline First + Native Encryption" />
     <img src="https://img.shields.io/badge/Version-v1.9.0-334155?style=flat-square" alt="Version v1.9.0" />
   </p>
@@ -30,10 +30,12 @@ PaperSail is engineered for long technical manuals, academic papers, engineering
 
 1. **Pure Native Rust + GPUI GPU Rendering — Zero Electron Bloat**
    - Renders directly with GPU-accelerated GPUI and the C++ PDFium engine — no embedded browser runtime, no ads, and no background resident services; uses embedded vector SVG icons with no platform-specific icon font requirements.
-   - Ships as a **~25.6 MB** Windows portable archive alongside native macOS `.dmg`/`.app` and Linux `.tar.gz` packages; its PDF worker schedules tasks across **3 strict priority tiers** (**P0 visible pages & live interaction > P1 thumbnails & chapter anchors > P2 full-text search & annotation scan**) and switches automatically to bounded tile caching at high zoom.
+   - Ships as a **~28 MB** Windows portable archive alongside native macOS `.dmg`/`.app` and Linux `.tar.gz` packages; its PDF worker schedules tasks across **3 strict priority tiers** (**P0 visible pages & live interaction > P1 thumbnails & chapter anchors > P2 full-text search & annotation scan**) and switches automatically to bounded tile caching at high zoom.
    - **Release Performance Targets**: First sharp page on a 10 MB / 100-page text PDF in `P95 ≤ 1.5 s`, prefetched scrolling frame interval `P95 ≤ 20 ms`, and `≤ 350 MiB` private RAM across a 300-page text sample.
 
 2. **Purpose-Built Split Reference Workspace for Papers & Manuals**
+   - **Compare PDFs** side by side and sync scrolling from matching passages. Search open PDFs with `Ctrl+Shift+F` and organize each project's documents in collapsible, color-coded tab groups.
+   - **Read long documents** using printed page numbers, internal link previews and automatic margin cropping. Press `Ctrl+Shift+C` to copy a passage with wrapped lines and common word breaks repaired.
    - **Pinned Split Reference Pane:** Pin any outline entry, internal PDF link, or search hit to a side-by-side reference pane with independent zoom and scrolling — inspect figures, equations, or pinout tables without losing your main reading position.
    - **4-in-1 Resizable Sidebar & Full Session Restore:** Combines Outline (with same-page multi-anchor chapter tracking), Bookmarks, Page Thumbnails, and Document Annotations in one panel; step through jump history via `Alt+←` / `Alt+→` or **mouse side buttons (X1 / X2)**, and restore tabs, scroll offsets, zoom, and reference panes on relaunch or `Ctrl+Shift+T` (`Cmd+Shift+T` on macOS).
 
@@ -60,7 +62,7 @@ PaperSail is engineered for long technical manuals, academic papers, engineering
 | Pillar | Architecture / Approach | Key Targets & Highlights |
 | --- | --- | --- |
 | **UI & Rendering Core** | Rust + GPUI 0.2.2 + PDFium + `lopdf` + `lyon` | Cross-platform native GPU UI, embedded SVG icons; 4 layouts + Zen mode + themes/picker |
-| **Speed & Footprint** | 3-tier priority async worker + bounded tile cache | `~25.6 MB` Windows ZIP · `P95 ≤ 1.5 s` first page · `P95 ≤ 20 ms` scroll · `≤ 350 MiB` RAM (300p) |
+| **Speed & Footprint** | 3-tier priority async worker + bounded tile cache | `~28 MB` Windows ZIP · `P95 ≤ 1.5 s` first page · `P95 ≤ 20 ms` scroll · `≤ 350 MiB` RAM (300p) |
 | **Reference & Navigation** | Split reference pane + 4-in-1 sidebar + history | Independent zoom/scroll; same-page anchor tracking; mouse X1/X2 back/forward; session restore |
 | **Lookup, AI & OCR** | `SumatraDict` + OpenAI-compatible + Local OCR / Vision | `P95 ≤ 100 ms` lookup; WinRT / Apple Vision / Tesseract offline OCR; 1-click AI Vision retry |
 | **Markup & Page Tools** | Vector ink/shapes + reflow text boxes + `lopdf` | 6-color markups, 3 signature slots, form preservation, reorder/rotate/merge/split, native print |
@@ -79,7 +81,7 @@ PaperSail is engineered for long technical manuals, academic papers, engineering
 
 #### Compare two documents
 
-Open both PDFs and drag the second tab onto the reading area, or right-click it and choose **Read in right pane**. The right pane uses that tab's document. Scroll, turn pages and zoom independently. Drag the divider to resize the panes, or double-click it to split the space evenly. Use **Swap documents** to select text or annotate the other PDF in the main pane. Closing the split leaves both tabs open.
+Open both PDFs and drag the second tab onto the reading area, or right-click it and choose **Read in right pane**. The right pane uses that tab's document. Scroll, turn pages and zoom independently. Drag the divider to resize the panes, or double-click it to split the space evenly. Use **Swap documents** to select text or annotate the other PDF in the main pane. Switching tabs ends the comparison. Closing the split leaves both tabs open and restores any previously pinned reference page.
 
 To compare editions with different front matter, line up the two passages first and turn on **Sync scrolling** in the right toolbar. Moving either pane preserves the starting offset in pages and the position within each page. Turn sync off and realign when a chapter changes length.
 
@@ -91,7 +93,7 @@ To compare editions with different front matter, line up the two passages first 
 
 #### Read by printed page number
 
-- Press `Ctrl+G`. A number selects a physical PDF page. Type a label such as `iv` or `A-12`, or use `@1` for printed page 1. If the file has no labels, go to a known page, choose **Calibrate** and enter its printed number. Reset calibration to use the PDF labels again. The offset stays in local reading history.
+- Press `Ctrl+G`. A number selects a physical PDF page. Type a label such as `iv` or `A-12`, or use `@1` for printed page 1. If the file has no labels, go to a known page, choose **Calibrate** and enter its printed number. Reset calibration to use the PDF labels again. The offset stays in local reading history. Press `Tab` to cycle through the modes. Enter `=1` to assign printed page 1 to the current page, or `=` to clear the calibration.
 - Hover over an internal link to preview its destination without moving the current page. External links are never fetched for previews.
 - Turn on **Auto-crop margins** in the reading layout menu or command palette. It fits the content to the pane, leaves some padding and temporarily shows the entire sheet for drawing and note placement. The original PDF and print output are unchanged.
 
@@ -230,7 +232,7 @@ PaperSail includes a complete native **Markdown → Typst / PDF** publishing pip
 | Platform | Package | Download & Details |
 | --- | --- | --- |
 | **Windows x64** | **Installer EXE (Recommended)** | [**Download `PaperSail-windows-x64-setup.exe`**](https://github.com/willimt/PaperSail/releases/latest/download/PaperSail-windows-x64-setup.exe)<br />Guided setup with custom directory selection, Start Menu / Desktop shortcuts, Windows **Installed apps** uninstallation, and `/VERYSILENT` silent deployment. |
-| **Windows x64** | **Portable ZIP (~25.6 MB)** | [**Download `PaperSail-windows-x64.zip`**](https://github.com/willimt/PaperSail/releases/latest/download/PaperSail-windows-x64.zip)<br />Extract and run `PaperSail.exe` (keep `pdfium.dll`, `vcruntime140.dll`, `dictionaries\`, `tools\`, and `licenses\` alongside it). |
+| **Windows x64** | **Portable ZIP (~28 MB)** | [**Download `PaperSail-windows-x64.zip`**](https://github.com/willimt/PaperSail/releases/latest/download/PaperSail-windows-x64.zip)<br />Extract and run `PaperSail.exe` (keep `pdfium.dll`, `vcruntime140.dll`, `dictionaries\`, `tools\`, and `licenses\` alongside it). |
 | **macOS Apple Silicon** | **DMG / `.tar.gz`** | [**Download `PaperSail-macos-arm64.dmg`**](https://github.com/willimt/PaperSail/releases/latest/download/PaperSail-macos-arm64.dmg) · [**`.tar.gz`**](https://github.com/willimt/PaperSail/releases/latest/download/PaperSail-macos-arm64.tar.gz)<br />Drag `PaperSail.app` to Applications. Ad-hoc signed (right-click → Open or allow in Privacy & Security if prompted by Gatekeeper). |
 | **macOS Intel** | **DMG / `.tar.gz`** | [**Download `PaperSail-macos-x64.dmg`**](https://github.com/willimt/PaperSail/releases/latest/download/PaperSail-macos-x64.dmg) · [**`.tar.gz`**](https://github.com/willimt/PaperSail/releases/latest/download/PaperSail-macos-x64.tar.gz)<br />Intel Mac `PaperSail.app` disk image and archive. |
 | **Linux x64 / arm64** | **Portable `.tar.gz`** | [**Download `PaperSail-linux-x64.tar.gz`**](https://github.com/willimt/PaperSail/releases/latest/download/PaperSail-linux-x64.tar.gz) · [**`PaperSail-linux-arm64.tar.gz`**](https://github.com/willimt/PaperSail/releases/latest/download/PaperSail-linux-arm64.tar.gz)<br />Extract and run `./papersail` (keep `libpdfium.so`, `dictionaries/`, `tools/`, and `licenses/` beside it; includes `papersail.desktop` and app icon). |

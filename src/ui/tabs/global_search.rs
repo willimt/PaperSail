@@ -132,6 +132,46 @@ fn pending(groups: &[Group], start: usize) -> Option<usize> {
         .find(|&i| groups[i].ready())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Follow {
+    First,
+    Keyboard(usize),
+    Scrolled,
+}
+
+// Batches arrive out of order. Keep the default on the first listed hit,
+// but keep the exact keyboard target in view if a preceding group grows.
+fn refresh_selection(
+    groups: &[Group],
+    selected: &mut Option<Row>,
+    follow: &mut Follow,
+) -> Option<usize> {
+    if selected.is_none() || *follow == Follow::First {
+        *selected = groups
+            .iter()
+            .position(|g| !g.hits.is_empty())
+            .map(|i| Row::Hit(i, 0));
+        *follow = Follow::First;
+        return None;
+    }
+    if let Follow::Keyboard(previous) = follow
+        && let Some(Row::Hit(group, hit)) = *selected
+    {
+        let index = groups[..group]
+            .iter()
+            .filter(|g| !g.hits.is_empty())
+            .map(|g| 1 + g.hits.len())
+            .sum::<usize>()
+            + 1
+            + hit;
+        if *previous != index {
+            *previous = index;
+            return Some(index);
+        }
+    }
+    None
+}
+
 pub(super) struct GlobalSearch {
     input: Entity<FindInput>,
     query: String,
@@ -142,6 +182,7 @@ pub(super) struct GlobalSearch {
     unavailable: usize,
     // A row number would drift as earlier groups receive more results.
     selected: Option<Row>,
+    follow: Follow,
     scroll: UniformListScrollHandle,
 }
 
@@ -223,6 +264,7 @@ impl Workspace {
             groups: Vec::new(),
             unavailable: 0,
             selected: None,
+            follow: Follow::First,
             scroll: UniformListScrollHandle::new(),
         });
         self.restart_global_search(cx);
@@ -244,6 +286,7 @@ impl Workspace {
         state.revision += 1;
         state.groups.clear();
         state.selected = None;
+        state.follow = Follow::First;
         state.scroll = UniformListScrollHandle::new();
         state.unavailable = 0;
         state.query = state.input.read(cx).value().to_owned();
@@ -335,17 +378,15 @@ impl Workspace {
                     } else {
                         group.append(result);
                     }
-                    let first = state.selected.is_none();
-                    if first {
-                        state.selected = state
-                            .groups
-                            .iter()
-                            .position(|g| !g.hits.is_empty())
-                            .map(|i| Row::Hit(i, 0));
+                    let previous = state.selected;
+                    if let Some(index) =
+                        refresh_selection(&state.groups, &mut state.selected, &mut state.follow)
+                    {
+                        state.scroll.scroll_to_item(index, ScrollStrategy::Center);
                     }
                     let more = state.groups.iter().any(Group::ready);
                     if !more
-                        || (first && state.selected.is_some())
+                        || previous != state.selected
                         || refresh.elapsed() >= Duration::from_millis(70)
                     {
                         refresh = Instant::now();
@@ -426,6 +467,7 @@ impl Workspace {
             };
             if let Some((index, row)) = next {
                 state.selected = Some(row);
+                state.follow = Follow::Keyboard(index);
                 state.scroll.scroll_to_item(index, ScrollStrategy::Center);
                 cx.notify();
             }
@@ -633,7 +675,18 @@ impl Workspace {
                                 ),
                         ),
                 )
-                .when(count > 0, |d| d.child(div().p_1().child(list)))
+                .when(count > 0, |d| {
+                    d.child(
+                        div()
+                            .p_1()
+                            .child(list)
+                            .on_scroll_wheel(cx.listener(|ws, _, _, _| {
+                                if let Some(state) = &mut ws.global_search {
+                                    state.follow = Follow::Scrolled;
+                                }
+                            })),
+                    )
+                })
                 .child(
                     div()
                         .flex()
@@ -739,6 +792,31 @@ mod tests {
         assert_eq!(pending(&groups, 2), Some(0));
         groups[0].append(Some(Vec::new()));
         assert_eq!(pending(&groups, 0), None);
+    }
+
+    #[test]
+    fn later_batches_do_not_hide_the_selected_hit_or_override_manual_scrolling() {
+        use super::{Follow, refresh_selection};
+        let mut groups = [group(20), group(1)];
+        groups[1].append(Some(vec![(0, Ok(matches(1)))]));
+        let mut selected = None;
+        let mut follow = Follow::First;
+        assert_eq!(refresh_selection(&groups, &mut selected, &mut follow), None);
+        assert_eq!(selected, Some(Row::Hit(1, 0)));
+        groups[0].append(Some(vec![(8, Ok(matches(20)))]));
+        assert_eq!(refresh_selection(&groups, &mut selected, &mut follow), None);
+        assert_eq!(selected, Some(Row::Hit(0, 0)));
+        selected = Some(Row::Hit(1, 0));
+        follow = Follow::Keyboard(1);
+        assert_eq!(
+            refresh_selection(&groups, &mut selected, &mut follow),
+            Some(22)
+        );
+        assert_eq!(refresh_selection(&groups, &mut selected, &mut follow), None);
+        follow = Follow::Scrolled;
+        groups[0].append(Some(vec![(9, Ok(matches(6)))]));
+        assert_eq!(refresh_selection(&groups, &mut selected, &mut follow), None);
+        assert_eq!(selected, Some(Row::Hit(1, 0)));
     }
 
     #[test]

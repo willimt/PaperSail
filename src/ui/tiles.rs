@@ -3,17 +3,39 @@ use crate::i18n::tr;
 use crate::pdf::RasterRegion;
 
 const TILE: u32 = 1024;
-const TILE_CACHE_BUDGET: usize = 64 * 1024 * 1024;
+// A cropped 4K viewport can intersect 5 x 4 full tiles (80 MiB) even on
+// one page. Keep only the visible working set, up to 32 full tiles per pane.
+const MAX_VISIBLE_BYTES: usize = 128 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(super) struct Tile {
     page: usize,
     area: RasterRegion,
+    sample_step: u32,
 }
 
 impl Tile {
+    fn render_region(self) -> RasterRegion {
+        let area = self.area;
+        let step = self.sample_step;
+        if step == 1 {
+            return area;
+        }
+        // Grid origins are multiples of TILE, so every power-of-two step
+        // through TILE is exact. Only the last tile may have a partial edge.
+        RasterRegion {
+            page_width: area.page_width.div_ceil(step),
+            page_height: area.page_height.div_ceil(step),
+            x: area.x / step,
+            y: area.y / step,
+            width: area.width.div_ceil(step),
+            height: area.height.div_ceil(step),
+        }
+    }
+
     fn bytes(self) -> usize {
-        self.area.width as usize * self.area.height as usize * 4
+        let region = self.render_region();
+        region.width as usize * region.height as usize * 4
     }
 }
 
@@ -45,6 +67,7 @@ pub(super) fn visible_tiles(
             let (x, y) = (col * TILE, row * TILE);
             out.push(Tile {
                 page,
+                sample_step: 1,
                 area: RasterRegion {
                     page_width: w,
                     page_height: h,
@@ -64,18 +87,54 @@ pub(super) enum Pane {
     Reference,
 }
 
+// Choose a stable set *before* both eviction and scheduling. Evicting a
+// visible tile to load another would trigger endless work at a fixed scroll
+// offset. A document has a preview behind the tiles, so excess detail can
+// be skipped in reading order. The reference pane has no preview and must
+// instead reduce its sampling rate uniformly to preserve full coverage.
+fn planned_tiles(pane: Pane, mut visible: Vec<Tile>) -> Vec<Tile> {
+    if matches!(pane, Pane::Reference) {
+        while visible.first().is_some_and(|t| t.sample_step < TILE)
+            && visible
+                .iter()
+                .try_fold(MAX_VISIBLE_BYTES, |left, t| left.checked_sub(t.bytes()))
+                .is_none()
+        {
+            for tile in &mut visible {
+                tile.sample_step *= 2;
+            }
+        }
+    }
+    let mut left = MAX_VISIBLE_BYTES;
+    visible.retain(|tile| {
+        if let Some(remaining) = left.checked_sub(tile.bytes()) {
+            left = remaining;
+            true
+        } else {
+            false
+        }
+    });
+    visible
+}
+
 type FallbackTiles = (usize, Vec<(Tile, Arc<RenderImage>)>);
 
 #[derive(Default)]
 pub(super) struct TileCache {
     images: HashMap<Tile, Arc<RenderImage>>,
-    total_bytes: usize,
     fallback: Option<FallbackTiles>,
     failed: HashSet<Tile>,
     pending: Option<(Tile, Task<()>)>,
 }
 
 impl TileCache {
+    fn next_tile(&self, planned: &[Tile]) -> Option<Tile> {
+        planned
+            .iter()
+            .copied()
+            .find(|t| !self.images.contains_key(t) && !self.failed.contains(t))
+    }
+
     pub(super) fn empty_label(&self) -> Option<&'static str> {
         (self.images.is_empty() && self.fallback.is_none()).then(|| {
             if self.failed.is_empty() {
@@ -116,7 +175,6 @@ impl TileCache {
         self.failed.retain(|tile| tile.page != page);
         self.images.retain(|tile, image| {
             if tile.page == page {
-                self.total_bytes = self.total_bytes.saturating_sub(tile.bytes());
                 cx.drop_image(image.clone(), None);
                 false
             } else {
@@ -128,7 +186,6 @@ impl TileCache {
     pub fn clear(&mut self, window: Option<&mut Window>, cx: &mut Context<Reader>) {
         self.pending = None;
         self.failed.clear();
-        self.total_bytes = 0;
         if let Some(window) = window {
             self.drop_fallback(Some(window), cx);
             for (_, img) in self.images.drain() {
@@ -280,6 +337,7 @@ impl Reader {
         let Some(cache) = self.pane_tiles(pane) else {
             return;
         };
+        let visible = planned_tiles(pane, visible);
         let keep_fallback_page = matches!(pane, Pane::Reference)
             .then(|| visible.first().map(|t| t.page))
             .flatten();
@@ -293,11 +351,11 @@ impl Reader {
             if visible.contains(tile) {
                 return true;
             }
-            cache.total_bytes = cache.total_bytes.saturating_sub(tile.bytes());
             if keep_fallback_page == Some(tile.page)
                 && visible.iter().any(|v| {
-                    (v.area.page_width, v.area.page_height)
-                        != (tile.area.page_width, tile.area.page_height)
+                    v.sample_step != tile.sample_step
+                        || (v.area.page_width, v.area.page_height)
+                            != (tile.area.page_width, tile.area.page_height)
                 })
             {
                 evicted_for_zoom.push((*tile, image.clone()));
@@ -319,38 +377,20 @@ impl Reader {
             return;
         }
         cache.pending = None;
-        let next = visible
-            .iter()
-            .copied()
-            .find(|t| !cache.images.contains_key(t) && !cache.failed.contains(t));
-        let Some(tile) = next else {
+        let Some(tile) = cache.next_tile(&visible) else {
             cache.drop_fallback(Some(window), cx);
             return;
         };
-        while cache.total_bytes.saturating_add(tile.bytes()) > TILE_CACHE_BUDGET {
-            let victim = cache
-                .images
-                .keys()
-                .find(|k| !visible.contains(k))
-                .or_else(|| cache.images.keys().find(|k| **k != tile))
-                .copied();
-            let Some(victim) = victim else {
-                break;
-            };
-            if let Some(old) = cache.images.remove(&victim) {
-                cache.total_bytes = cache.total_bytes.saturating_sub(victim.bytes());
-                cx.drop_image(old, Some(window));
-            }
-        }
         let hidden = match pane {
             Pane::Document => self.hidden_text_boxes(tile.page),
             Pane::Reference => Vec::new(),
         };
         let document = self.document_id;
+        let region = tile.render_region();
         let reply = self.worker.render_tile(
             document,
             tile.page,
-            tile.area,
+            region,
             self.prefs.enhance_text,
             self.prefs.lcd_text,
             hidden.clone(),
@@ -359,7 +399,7 @@ impl Reader {
             let result = reply
                 .await
                 .unwrap_or_else(|_| Err(tr("PDF 工作线程已停止。").into()))
-                .and_then(|bytes| Raster::make_image(tile.area.width, tile.area.height, bytes));
+                .and_then(|bytes| Raster::make_image(region.width, region.height, bytes));
             let _ = this.update(cx, |r, cx| {
                 if document != r.document_id
                     || !r.pane_tiles(pane).is_some_and(|cache| {
@@ -384,9 +424,7 @@ impl Reader {
                 }
                 match result {
                     Ok(img) => {
-                        let replaced_bytes =
-                            cache.images.insert(tile, img).map_or(0, |_| tile.bytes());
-                        cache.total_bytes = cache.total_bytes + tile.bytes() - replaced_bytes;
+                        cache.images.insert(tile, img);
                     }
                     Err(e) => {
                         cache.failed.insert(tile);
@@ -405,7 +443,132 @@ impl Reader {
 
 #[cfg(test)]
 mod tests {
-    use super::{Layout, TILE, Viewport, Zoom, point, px, raster_bounds, size, visible_tiles};
+    use super::{
+        Layout, MAX_VISIBLE_BYTES, Pane, Raster, TILE, Tile, TileCache, Viewport, Zoom,
+        planned_tiles, point, px, raster_bounds, size, viewport::Margins, visible_tiles,
+    };
+
+    fn check_stationary(pane: Pane, visible: &[Tile], expected: &[Tile]) {
+        let mut cache = TileCache::default();
+        // Only image identity matters for scheduling. Avoid allocating a
+        // monitor's worth of pixels in this test.
+        let image = Raster::make_image(1, 1, vec![0; 4]).unwrap();
+        for tile in expected {
+            let planned = planned_tiles(pane, visible.to_vec());
+            cache.images.retain(|t, _| planned.contains(t));
+            assert_eq!(cache.next_tile(&planned), Some(*tile));
+            cache.images.insert(*tile, image.clone());
+        }
+        let idle = planned_tiles(pane, visible.to_vec());
+        assert_eq!(idle, expected);
+        assert_eq!(cache.next_tile(&idle), None);
+        assert!(idle.iter().map(|t| t.bytes()).sum::<usize>() <= MAX_VISIBLE_BYTES);
+    }
+
+    #[test]
+    fn cropped_4k_view_finishes_all_twenty_native_tiles_and_goes_idle() {
+        let view = Viewport {
+            zoom: Zoom::FitWidth {
+                previous_percent: 100,
+            },
+            available_width: 3840. - 44.,
+            scale: 1.,
+        };
+        let margins = Margins {
+            left: 0.15,
+            right: 0.15,
+            top: 0.13,
+            bottom: 0.13,
+        };
+        let a4 = (595., 842.);
+        let page = margins.page_view(a4, view, None);
+        let (w, h) = page.display_size(a4);
+        let mut visible = Vec::new();
+        visible_tiles(
+            0,
+            page.device_size(a4),
+            size(w, h),
+            point(-margins.left * w, -margins.top * h),
+            size(view.available_width, 2160. - 22.),
+            &mut visible,
+        );
+        assert_eq!(visible.len(), 20);
+        assert_eq!(visible.iter().map(|t| t.bytes()).sum::<usize>(), 80 << 20);
+        assert!(visible.iter().all(|t| t.render_region() == t.area));
+        check_stationary(Pane::Document, &visible, &visible);
+        check_stationary(Pane::Reference, &visible, &visible);
+    }
+
+    #[test]
+    fn partial_edge_tiles_are_charged_at_their_actual_size() {
+        let mut visible = Vec::new();
+        visible_tiles(
+            0,
+            (6177, 4460),
+            size(6177., 4460.),
+            point(0., 0.),
+            size(6177., 4460.),
+            &mut visible,
+        );
+        assert_eq!(visible.len(), 35);
+        assert_eq!(
+            visible.iter().map(|t| t.bytes()).sum::<usize>(),
+            6177 * 4460 * 4
+        );
+        check_stationary(Pane::Document, &visible, &visible);
+        check_stationary(Pane::Reference, &visible, &visible);
+    }
+
+    #[test]
+    fn oversized_document_uses_a_stable_subset_and_replans_after_a_pan() {
+        let tiles = |pan: f32| {
+            let mut visible = Vec::new();
+            visible_tiles(
+                3,
+                (16384, 8192),
+                size(16384., 8192.),
+                point(-pan, 0.),
+                size(7680., 4320.),
+                &mut visible,
+            );
+            visible
+        };
+        let visible = tiles(0.);
+        let native_count = MAX_VISIBLE_BYTES / (TILE * TILE * 4) as usize;
+        assert!(visible.len() > native_count);
+        check_stationary(Pane::Document, &visible, &visible[..native_count]);
+        let shifted = tiles(8192.);
+        assert!(shifted.iter().all(|t| !visible.contains(t)));
+        check_stationary(Pane::Document, &shifted, &shifted[..native_count]);
+    }
+
+    #[test]
+    fn oversized_reference_keeps_the_entire_sheet_including_odd_edges() {
+        let mut visible = Vec::new();
+        visible_tiles(
+            1,
+            (16385, 9001),
+            size(16385., 9001.),
+            point(0., 0.),
+            size(16385., 9001.),
+            &mut visible,
+        );
+        let planned = planned_tiles(Pane::Reference, visible.clone());
+        assert_eq!(planned.len(), visible.len());
+        for (tile, original) in planned.iter().zip(&visible) {
+            assert_eq!(tile.area, original.area);
+            assert_eq!(tile.sample_step, 4);
+            let r = tile.render_region();
+            assert_eq!(r.x * 4, tile.area.x);
+            assert_eq!(r.y * 4, tile.area.y);
+            assert_eq!(r.x + r.width, (tile.area.x + tile.area.width).div_ceil(4));
+            assert_eq!(r.y + r.height, (tile.area.y + tile.area.height).div_ceil(4));
+        }
+        let edge = planned.last().unwrap().render_region();
+        assert_eq!(edge.x + edge.width, edge.page_width);
+        assert_eq!(edge.y + edge.height, edge.page_height);
+        check_stationary(Pane::Reference, &visible, &planned);
+    }
 
     #[test]
     fn pages_and_tiles_fill_the_same_device_grid_at_fractional_dpi() {

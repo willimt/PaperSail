@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::viewport::{ViewMode, spread};
 use crate::ui::{header, reference::ReferenceSnapshot};
 
 const TOOL_HEIGHT: f32 = 32.;
@@ -41,7 +42,15 @@ pub(in crate::ui) struct Split {
     pub(in crate::ui) reference: Option<ReferenceSnapshot>,
     last: Option<f64>,
     receiving: bool,
+    // A remote jump may land on the second sheet of a spread. Keep using
+    // that column when the user resumes scrolling from this pane.
+    column: usize,
     pub(in crate::ui) temporary_fit: bool,
+}
+
+fn linked_page(mode: ViewMode, page: usize, count: usize, column: usize) -> usize {
+    let (first, width) = spread(mode, page);
+    (first + column.min(width - 1)).min(count.saturating_sub(1))
 }
 
 fn map_position(value: f64, delta: f64, count: usize) -> (usize, f32) {
@@ -107,6 +116,7 @@ impl Workspace {
                     reference,
                     last: None,
                     receiving: false,
+                    column: 0,
                     temporary_fit: !r.zoom.is_fit_width() && !r.fit_page,
                 });
                 cx.notify();
@@ -189,8 +199,7 @@ impl Reader {
         self.restore_reference(p.reference);
         if p.right {
             self.flush_position();
-            self.cancel_renders(Some(w), cx);
-            self.reset_images(Some(w), cx);
+            self.clear_page_images(Some(w), cx);
             self.page_sizes.task = None;
         }
         cx.notify();
@@ -210,7 +219,23 @@ impl Reader {
 
     fn split_anchor(&self) -> Option<f64> {
         let pos = self.current_position()?;
-        Some(pos.viewport_page.unwrap_or(pos.page) as f64 + f64::from(pos.y))
+        let selected = pos.viewport_page.unwrap_or(pos.page);
+        let page = linked_page(
+            self.view_mode,
+            selected,
+            self.count,
+            self.split.as_ref()?.column,
+        );
+        // Selection changes to the row's first page on the first wheel tick.
+        // Never interpret a change of focus on the same row as a page turn.
+        let fraction = if page != selected && self.pending_position.is_none() {
+            let y = (-f32::from(self.scroll.offset().y))
+                .clamp(0., (self.layout.height - self.viewport_height).max(0.));
+            self.layout.sheets.get(page)?.anchor_y(y)
+        } else {
+            pos.y
+        };
+        Some(page as f64 + f64::from(fraction))
     }
     fn toggle_sync(&mut self, cx: &mut Context<Self>) {
         let Some(p) = &self.split else { return };
@@ -267,7 +292,9 @@ impl Reader {
                 r.wheel_anchor = None;
                 r.pending_position = Some(position);
                 r.outline.clicked = None;
-                r.split.as_mut().unwrap().receiving = true;
+                let pair = r.split.as_mut().unwrap();
+                pair.receiving = true;
+                pair.column = page - spread(r.view_mode, page).0;
                 cx.notify();
             });
         });
@@ -483,7 +510,27 @@ impl Reader {
 
 #[cfg(test)]
 mod tests {
-    use super::map_position;
+    use super::{ViewMode, linked_page, map_position};
+
+    #[test]
+    fn scrolling_after_selecting_the_second_page_does_not_reverse_the_other_pane() {
+        use ViewMode::*;
+        for (mode, first) in [(Facing, 4), (Cover, 5)] {
+            for column in 0..2 {
+                let before = linked_page(mode, first + 1, 12, column);
+                let after = linked_page(mode, first, 12, column);
+                assert_eq!(before, first + column);
+                assert_eq!(after, before);
+                let offset = 7.0 - before as f64;
+                assert_eq!(map_position(after as f64 + 0.125, offset, 12), (7, 0.125));
+            }
+        }
+        assert_eq!(linked_page(Cover, 0, 12, 1), 0);
+        assert_eq!(linked_page(Facing, 6, 7, 1), 6);
+        assert_eq!(linked_page(Continuous, 3, 12, 1), 3);
+        assert_eq!(linked_page(Single, 3, 12, 1), 3);
+    }
+
     #[test]
     fn linked_documents_preserve_page_offset_and_reverse_direction() {
         assert_eq!(map_position(5.25, 2.5, 20), (7, 0.75));

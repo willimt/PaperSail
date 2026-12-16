@@ -262,12 +262,14 @@ impl Reader {
     pub(super) fn notify_annotation_change(&mut self, cx: &mut Context<Self>) {
         self.selection.error = None;
         self.message.clear();
-        self.markup.prune_images(
-            self.annotations
-                .graphics()
-                .filter_map(|g| g.image.as_ref().map(|p| p.id)),
-            cx,
-        );
+        let dropped = self.markup.sync_images(&self.annotations);
+        if !dropped.is_empty() {
+            cx.defer(move |cx| {
+                for img in dropped {
+                    cx.drop_image(img, None);
+                }
+            });
+        }
         cx.emit(TabRequest::AnnotationsChanged(self.annotations_dirty()));
         self.queue_draft(cx);
         cx.notify();
@@ -642,4 +644,69 @@ fn pdf_destination(mut path: PathBuf) -> Result<PathBuf, String> {
         Some(_) => return Err(tr("请使用 .pdf 文件扩展名保存副本。").into()),
     }
     Ok(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AnnotationEditor;
+    use crate::{
+        pdf::graphics::{Graphic, Kind, Picture},
+        ui::markup::MarkupTool,
+    };
+    use std::sync::Arc;
+
+    fn stamp(rgba: [u8; 4]) -> Graphic {
+        let image = image::RgbaImage::from_pixel(1, 1, image::Rgba(rgba));
+        Graphic {
+            page: 0,
+            kind: Kind::Stamp,
+            color: [0; 3],
+            weight: 1.,
+            paths: vec![vec![[0.1, 0.1], [0.3, 0.3]]],
+            image: Some(Arc::new(Picture::from_image(image.into(), Vec::new()))),
+            caption: None,
+            source_index: None,
+            text_layout: None,
+        }
+    }
+
+    #[test]
+    fn redo_restores_evicted_signature_pixels_from_history() {
+        let mut editor = AnnotationEditor::default();
+        let mut markup = MarkupTool::default();
+        editor.add_graphic(stamp([1, 2, 3, 128]));
+        editor.add_graphic(stamp([4, 5, 6, 255]));
+        assert!(markup.sync_images(&editor).is_empty());
+
+        for expected in [[6, 5, 4, 255], [3, 2, 1, 128]] {
+            assert!(editor.step(false));
+            let evicted = markup.sync_images(&editor);
+            assert_eq!(evicted.len(), 1);
+            assert_eq!(evicted[0].as_bytes(0).unwrap(), expected);
+        }
+        assert!(editor.step(true));
+        assert!(markup.sync_images(&editor).is_empty());
+        // A second undo releases the actual GPUI texture recreated by redo.
+        assert!(editor.step(false));
+        let evicted = markup.sync_images(&editor);
+        assert_eq!(evicted.len(), 1);
+        assert_eq!(evicted[0].as_bytes(0).unwrap(), [3, 2, 1, 128]);
+    }
+
+    #[test]
+    fn repeated_signatures_share_a_texture_until_the_last_use_is_removed() {
+        let mut editor = AnnotationEditor::default();
+        let mut markup = MarkupTool::default();
+        let signature = stamp([10, 20, 30, 255]);
+        editor.add_graphic(signature.clone());
+        editor.add_graphic(Graphic {
+            page: 1,
+            ..signature
+        });
+        assert!(markup.sync_images(&editor).is_empty());
+        assert!(editor.step(false));
+        assert!(markup.sync_images(&editor).is_empty());
+        assert!(editor.step(false));
+        assert_eq!(markup.sync_images(&editor).len(), 1);
+    }
 }

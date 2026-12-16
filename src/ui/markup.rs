@@ -9,7 +9,7 @@ mod font;
 mod lettering;
 mod panel;
 mod text_box;
-use super::highlights::TextBoxId;
+use super::highlights::{AnnotationEditor, TextBoxId};
 use text_box::PageTextEditor;
 mod tools;
 
@@ -115,12 +115,13 @@ impl MarkupTool {
         self.pad = false;
         self.drawing_pad = false;
     }
-    pub(in crate::ui) fn cache_image(&mut self, pic: &Arc<Picture>) {
-        if self.images.contains_key(&pic.id) {
-            return;
-        }
-        if let Some(rendered) = decode_picture(pic) {
-            self.images.insert(pic.id, rendered);
+    pub(in crate::ui) fn cache_image(&mut self, pic: &Picture) {
+        // The PDF export already owns the decoded BGRA pixels. Reuse them
+        // instead of decoding a large PNG again on the UI thread during redo.
+        if let std::collections::hash_map::Entry::Vacant(slot) = self.images.entry(pic.id)
+            && let Ok(image) = Raster::make_image(pic.width, pic.height, pic.bgra.clone())
+        {
+            slot.insert(image);
         }
     }
 
@@ -147,15 +148,18 @@ impl MarkupTool {
         }
     }
 
-    pub(in crate::ui) fn prune_images(
+    /// Undo may evict the last use of a picture. Redo must recreate that
+    /// texture even if there are no other active stamps left in the cache.
+    pub(in crate::ui) fn sync_images(
         &mut self,
-        active_ids: impl Iterator<Item = u64>,
-        cx: &mut Context<Reader>,
-    ) {
-        if self.images.is_empty() {
-            return;
+        editor: &AnnotationEditor,
+    ) -> Vec<Arc<RenderImage>> {
+        let mut keep = HashSet::new();
+        for pic in editor.graphics().filter_map(|g| g.image.as_deref()) {
+            if keep.insert(pic.id) {
+                self.cache_image(pic);
+            }
         }
-        let mut keep: HashSet<u64> = active_ids.collect();
         if let Some(pic) = self.template.as_ref().and_then(|t| t.picture.as_ref()) {
             keep.insert(pic.id);
         }
@@ -168,13 +172,7 @@ impl MarkupTool {
                 false
             }
         });
-        if !dropped.is_empty() {
-            cx.defer(move |cx| {
-                for img in dropped {
-                    cx.drop_image(img, None);
-                }
-            });
-        }
+        dropped
     }
 }
 
@@ -680,17 +678,6 @@ impl Reader {
         .inset_0()
         .size_full()
     }
-}
-
-fn decode_picture(pic: &Picture) -> Option<Arc<RenderImage>> {
-    let mut img = image::load_from_memory_with_format(&pic.png, image::ImageFormat::Png)
-        .ok()?
-        .into_rgba8();
-    for px in img.as_chunks_mut::<4>().0 {
-        px.swap(0, 2);
-    }
-    let (w, h) = img.dimensions();
-    super::render_cache::Raster::make_image(w, h, img.into_raw()).ok()
 }
 
 fn tessellate_local(

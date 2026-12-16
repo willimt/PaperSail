@@ -1,5 +1,9 @@
-use super::{Colors, Reader};
+use super::{
+    Colors, Reader,
+    viewport::{Layout, ViewMode},
+};
 use crate::i18n::tr;
+use crate::session::ReadingPosition;
 use crate::{
     find_input::{FindInput, QueryChanged},
     pdf::{MAX_SEARCH_HITS, SearchHit, SearchOptions, SearchRect, selection::TextSelection},
@@ -77,6 +81,7 @@ pub(super) struct SearchState {
     order: SearchOrder,
     pub(super) selected: usize,
     pending_step: Option<PendingStep>,
+    pub(super) pending_reveal: Option<(usize, SearchRect)>,
     selection_hint: Option<(usize, SearchRect)>,
     last_jump: Option<u64>,
     pub(super) generation: u64,
@@ -107,6 +112,7 @@ impl SearchState {
             order: SearchOrder::default(),
             selected: 0,
             pending_step: None,
+            pending_reveal: None,
             selection_hint: None,
             last_jump: None,
             generation: 0,
@@ -122,6 +128,7 @@ impl SearchState {
     fn reset(&mut self) {
         self.task = None;
         self.generation += 1;
+        self.pending_reveal = None;
         self.hits.clear();
         self.selected = 0;
         self.pending_step = None;
@@ -196,7 +203,48 @@ impl SearchState {
     }
 }
 
+// Use the actual sheet once auto-crop has expanded it for an OCR hit.
+// A hit in a previously hidden margin could otherwise anchor to the next page.
+fn align_hit(
+    layout: &Layout,
+    viewport: Size<f32>,
+    position: &mut ReadingPosition,
+    page: usize,
+    rect: SearchRect,
+) {
+    let Some(sheet) = layout.sheets.get(page) else {
+        return;
+    };
+    let y = (sheet.top + rect.top * sheet.height - viewport.height * 0.32)
+        .clamp(0., (layout.height - viewport.height).max(0.));
+    let anchor = if layout.mode == ViewMode::Single {
+        (page, sheet.anchor_y(y))
+    } else {
+        layout.anchor(y)
+    };
+    position.set_anchor(page, anchor);
+    let pan =
+        sheet.screen_left(viewport.width, 0.) + rect.left * sheet.width - viewport.width * 0.25;
+    position.x = layout.destination_x(*sheet, viewport.width, pan);
+}
+
 impl Reader {
+    pub(super) fn align_pending_hit(&mut self) {
+        if let Some((page, rect)) = self.search.pending_reveal.take()
+            && self.navigation_target == Some(page)
+            && let Some(position) = &mut self.pending_position
+            && position.page == page
+        {
+            align_hit(
+                &self.layout,
+                size(self.viewport_width, self.viewport_height),
+                position,
+                page,
+                rect,
+            );
+        }
+    }
+
     pub(super) fn find_in_tabs(&mut self, cx: &mut Context<Self>) {
         if self.count == 0 || self.opening || !self.prepare_tool_panel(cx) {
             return;
@@ -471,7 +519,11 @@ impl Reader {
         if self.page == page
             && self.pending_position.is_none()
             && hit.rects.iter().all(|r| {
-                left + r.left * sheet.width >= 0.
+                r.left >= sheet.margins.left
+                    && r.right <= 1. - sheet.margins.right
+                    && r.top >= sheet.margins.top
+                    && r.bottom <= 1. - sheet.margins.bottom
+                    && left + r.left * sheet.width >= 0.
                     && left + r.right * sheet.width <= self.viewport_width
                     && top + r.top * sheet.height >= 0.
                     && top + r.bottom * sheet.height <= self.viewport_height
@@ -481,22 +533,13 @@ impl Reader {
             return;
         }
         let mut position = origin;
-        let y = (sheet.top + rect.top * sheet.height - self.viewport_height * 0.32)
-            .clamp(0., (self.layout.height - self.viewport_height).max(0.));
-        let anchor = if self.view_mode == super::viewport::ViewMode::Single {
-            (
-                page,
-                ((rect.top * sheet.height - self.viewport_height * 0.32 + 22.)
-                    / (sheet.height + 16.))
-                    .clamp(0., 1.),
-            )
-        } else {
-            self.layout.anchor(y)
-        };
-        position.set_anchor(page, anchor);
-        let pan = sheet.screen_left(self.viewport_width, 0.) + rect.left * sheet.width
-            - self.viewport_width * 0.25;
-        position.x = self.layout.destination_x(*sheet, self.viewport_width, pan);
+        align_hit(
+            &self.layout,
+            size(self.viewport_width, self.viewport_height),
+            &mut position,
+            page,
+            rect,
+        );
         // Treat repeated searches and stepping through hits as one jump until
         // the reader performs a separate navigation or scrolls manually.
         if position != origin
@@ -507,6 +550,7 @@ impl Reader {
         }
         self.cancel_page_interaction();
         self.search.last_jump = Some(self.interaction_generation);
+        self.search.pending_reveal = Some((page, rect));
         self.pending_position = Some(position);
         self.outline.clicked = None;
         self.navigation_target = Some(page);
@@ -751,6 +795,51 @@ mod tests {
             selection.text = text;
             assert!(selected_query(&selection).is_none());
         }
+    }
+
+    #[test]
+    fn ocr_hit_in_trimmed_margin_uses_the_expanded_layout_before_scrolling() {
+        use super::{Layout, ReadingPosition, SearchRect, ViewMode, align_hit, size};
+        use crate::{
+            reader::{Viewport, Zoom},
+            ui::viewport::Margins,
+        };
+        let build = |bottom| {
+            Layout::build(
+                &[(595., 842.); 2],
+                Viewport {
+                    zoom: Zoom::Percent(400),
+                    scale: 1.,
+                    available_width: 936.,
+                },
+                980.,
+                ViewMode::Continuous,
+                0,
+                None,
+                |_| Margins {
+                    top: 0.2,
+                    bottom,
+                    ..Default::default()
+                },
+            )
+        };
+        let before = build(0.2);
+        let after = build(0.);
+        let mut position = ReadingPosition::default();
+        let rect = SearchRect {
+            left: 0.4,
+            right: 0.6,
+            top: 0.98,
+            bottom: 0.99,
+        };
+        let viewport = size(980., 700.);
+        align_hit(&before, viewport, &mut position, 0, rect);
+        assert_eq!(position.viewport_page, Some(1));
+        align_hit(&after, viewport, &mut position, 0, rect);
+        assert_eq!(position.viewport_page, None);
+        let sheet = after.sheets[0];
+        let y = sheet.top + rect.top * sheet.height - after.offset(0, position.y);
+        assert!((y - viewport.height * 0.32).abs() < 0.01);
     }
 
     #[test]

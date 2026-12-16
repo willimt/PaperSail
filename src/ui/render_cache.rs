@@ -112,12 +112,22 @@ impl Reader {
         self.failed.clear();
     }
 
-    pub(super) fn reset_images(&mut self, mut window: Option<&mut Window>, cx: &mut Context<Self>) {
+    /// A parked reader can discard PDF previews and tiles. Its active stamps
+    /// are independent overlays and must remain visible when the tab returns.
+    pub(super) fn clear_page_images(
+        &mut self,
+        mut window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
         self.cancel_renders(window.as_deref_mut(), cx);
-        self.markup.clear_images(window.as_deref_mut(), cx);
         for (_, old) in self.cache.drain() {
             cx.drop_image(old.image, window.as_deref_mut());
         }
+    }
+
+    pub(super) fn reset_images(&mut self, mut window: Option<&mut Window>, cx: &mut Context<Self>) {
+        self.clear_page_images(window.as_deref_mut(), cx);
+        self.markup.clear_images(window, cx);
     }
 
     pub(super) fn prepare_rasters(

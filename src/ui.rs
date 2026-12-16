@@ -404,6 +404,9 @@ impl Reader {
             cx.notify();
             return;
         }
+        // A reload restores the reference from ClosedView. Detach the live
+        // comparison first so the restored reference owns the only right pane.
+        self.end_split(window, cx);
         self.reopen_view = Some(tabs::ClosedView::capture(self));
         self.reset_images(Some(window), cx);
         self.release_thumbnails(window, cx);
@@ -886,6 +889,7 @@ impl Reader {
         self.view = Some(view);
         self.viewport_width = width;
         self.viewport_height = height;
+        self.align_pending_hit();
         if let Some((_, anchor)) = wheel_anchor {
             let pan = self.layout.pan_for_anchor(&anchor, size(width, height));
             self.scroll.set_offset(point(px(-pan.x), px(-pan.y)));
@@ -1063,6 +1067,7 @@ impl Reader {
     }
 
     fn cancel_page_interaction(&mut self) {
+        self.search.pending_reveal = None;
         self.view_menu = None;
         self.close_bookmark_menu();
         self.clear_selected_mark();

@@ -14,6 +14,7 @@ pub(super) struct AutoCrop {
     active: bool,
     document: u64,
     measured: HashMap<usize, Measurement>,
+    last_hit_page: Option<usize>,
     pending: Option<Task<()>>,
     ready: Option<(usize, Margins)>,
     restore_zoom: Option<Zoom>,
@@ -173,7 +174,20 @@ impl Reader {
             }
         }
         let revision = self.annotations.revision();
-        for &index in self.cache.keys() {
+        // A measured page can outlive its preview. Search needs both the
+        // previous and new page adjusted before computing the scroll position.
+        let hit_page = self
+            .search
+            .hits
+            .get(self.search.selected)
+            .filter(|_| self.search.visible)
+            .map(|(page, _)| *page);
+        let previous = std::mem::replace(&mut self.auto_crop.last_hit_page, hit_page);
+        let missing = [previous.filter(|p| Some(*p) != hit_page), hit_page]
+            .into_iter()
+            .flatten()
+            .filter(|i| !self.cache.contains_key(i));
+        for index in self.cache.keys().copied().chain(missing) {
             let Some(measured) = self.auto_crop.measured.get_mut(&index) else {
                 continue;
             };
