@@ -46,7 +46,7 @@ impl Reader {
             && auto_sidebar_fits(
                 f32::from(window.viewport_size().width),
                 self.sidebar_width(window),
-                self.reference.is_some(),
+                self.reference.is_some() || self.split.is_some(),
             )
     }
 
@@ -76,7 +76,7 @@ impl Reader {
         bounded_width(
             desired,
             f32::from(window.viewport_size().width),
-            self.reference.is_some(),
+            self.reference.is_some() || self.split.is_some(),
         )
     }
 
@@ -136,7 +136,7 @@ impl Reader {
         let width = bounded_width(
             f32::from(pointer_x) - drag.pointer_offset,
             f32::from(window.viewport_size().width),
-            self.reference.is_some(),
+            self.reference.is_some() || self.split.is_some(),
         )
         .round();
         if finished {

@@ -9,6 +9,7 @@ use order::SearchOrder;
 use std::time::{Duration, Instant};
 mod order;
 mod results;
+pub(super) use results::preview::line as preview_line;
 
 pub(super) const BAR_HEIGHT: f32 = 42.;
 pub(super) const RESULTS_WIDTH: f32 = 264.;
@@ -74,7 +75,7 @@ pub(super) struct SearchState {
     options: SearchOptions,
     results_scroll: UniformListScrollHandle,
     order: SearchOrder,
-    selected: usize,
+    pub(super) selected: usize,
     pending_step: Option<PendingStep>,
     selection_hint: Option<(usize, SearchRect)>,
     last_jump: Option<u64>,
@@ -196,6 +197,62 @@ impl SearchState {
 }
 
 impl Reader {
+    pub(super) fn find_in_tabs(&mut self, cx: &mut Context<Self>) {
+        if self.count == 0 || self.opening || !self.prepare_tool_panel(cx) {
+            return;
+        }
+        self.dismiss_doc_tools();
+        cx.emit(super::TabRequest::FindInTabs);
+        cx.notify();
+    }
+
+    pub(super) fn tab_search_seed(&self, cx: &App) -> (String, SearchOptions) {
+        let selection = self.selection.result.as_ref().filter(|s| {
+            s.pages
+                .first()
+                .is_some_and(|(page, _)| self.visible.contains(page))
+        });
+        let query = selection
+            .and_then(selected_query)
+            .unwrap_or_else(|| self.search.input.read(cx).value().to_owned());
+        (query, self.search.options)
+    }
+
+    pub(super) fn open_tab_hit(
+        &mut self,
+        query: &str,
+        options: SearchOptions,
+        target: (usize, usize, f32),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (page, occurrence, top) = target;
+        if page >= self.count || self.opening || !self.prepare_reader_overlay(cx) {
+            return;
+        }
+        self.dismiss_doc_tools();
+        self.cancel_interrupted_stroke(cx);
+        self.selection = Default::default();
+        if window.viewport_size().width < px(820.) {
+            self.search.results_open = false;
+            self.pages_open = false;
+        }
+        self.search.input.update(cx, |input, cx| {
+            input.set_value_at_top(query, cx);
+            input.select_all(cx);
+        });
+        self.search.visible = true;
+        self.search.options = options;
+        self.search.selection_hint = None;
+        self.remember_jump();
+        self.go_to_at(page, Some(top), cx);
+        self.search.last_jump = Some(self.interaction_generation);
+        // The global results can be partial. Resume with the regular per-document
+        // search, starting on the exact occurrence, even on a never-rendered tab.
+        self.start_search_at(Some((page, occurrence)), cx);
+        window.focus(&self.search.input.focus_handle(cx));
+    }
+
     pub(super) fn show_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.opening || self.count == 0 || !self.prepare_reader_overlay(cx) {
             return;
@@ -250,6 +307,10 @@ impl Reader {
     }
 
     fn start_search(&mut self, cx: &mut Context<Self>) {
+        self.start_search_at(None, cx);
+    }
+
+    fn start_search_at(&mut self, target: Option<(usize, usize)>, cx: &mut Context<Self>) {
         self.search.reset();
         if let Some(reference) = &mut self.reference {
             reference.hit_rects.clear();
@@ -272,7 +333,11 @@ impl Reader {
         let options = self.search.options;
         let pages = self.count;
         let hint = self.search.selection_hint.take();
-        let first_page = hint.map_or(self.page, |(page, _)| page).min(pages - 1);
+        let first_page = target
+            .map(|(page, _)| page)
+            .or_else(|| hint.map(|(page, _)| page))
+            .unwrap_or(self.page)
+            .min(pages - 1);
         self.search.order = SearchOrder::starting_at(first_page);
         let pause = cx.background_executor().timer(Duration::from_millis(180));
         self.search.task = Some(cx.spawn(async move |reader, cx| {
@@ -324,9 +389,13 @@ impl Reader {
                     let first_match = first_new == 0 && !r.search.hits.is_empty();
                     if first_match
                         && r.interaction_generation == interaction
-                        && r.scroll.offset() == scroll_at_start
+                        && (target.is_some() || r.scroll.offset() == scroll_at_start)
                     {
-                        if let Some(sheet) = r.layout.sheets.get(first_page) {
+                        if let Some((page, index)) = target
+                            && r.search.hits.get(index).is_some_and(|(p, _)| *p == page)
+                        {
+                            r.search.selected = index;
+                        } else if let Some(sheet) = r.layout.sheets.get(first_page) {
                             let top = (-f32::from(scroll_at_start.y) - sheet.top) / sheet.height;
                             r.search.selected = order::initial_hit(
                                 &r.search.hits,
@@ -523,11 +592,20 @@ impl Reader {
                     .rounded_md()
                     .text_sm()
                     .child(
-                        div()
-                            .font_family("Segoe MDL2 Assets")
-                            .text_size(gpui::rems(12. / 16.))
-                            .text_color(c.muted)
-                            .child("\u{e721}"),
+                        self.header_control(
+                            "find-in-tabs",
+                            self.prefs.shortcuts.format_tip(
+                                "在所有已打开的 PDF 中查找",
+                                "Find in all open PDFs",
+                                crate::shortcuts::ShortcutAction::FindInTabs,
+                            ),
+                            false,
+                            c,
+                            |r, _, cx| r.find_in_tabs(cx),
+                            cx,
+                        )
+                        .size(px(20.))
+                        .child(crate::icons::icon("\u{e721}", 12.)),
                     )
                     .child(div().flex_1().min_w_0().child(self.search.input.clone()))
                     .when(!self.search.input.read(cx).value().is_empty(), |field| {
@@ -544,9 +622,7 @@ impl Reader {
                                 cx,
                             )
                             .size(px(20.))
-                            .font_family("Segoe MDL2 Assets")
-                            .text_size(rems(10. / 16.))
-                            .child("\u{e711}"),
+                            .child(crate::icons::icon("\u{e711}", 10.)),
                         )
                     }),
             )

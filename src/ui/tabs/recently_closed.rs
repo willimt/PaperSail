@@ -31,11 +31,14 @@ pub(super) struct ClosedTab {
     pub(super) path: PathBuf,
     pub(super) identity: PathBuf,
     pub(super) view: ClosedView,
+    pub(super) group: Option<crate::session::TabGroup>,
+    pub(super) batch: Option<usize>,
 }
 
 #[derive(Default)]
 pub(super) struct RecentlyClosed {
     pub(super) entries: VecDeque<ClosedTab>,
+    next_batch: usize,
 }
 
 impl RecentlyClosed {
@@ -46,12 +49,50 @@ impl RecentlyClosed {
 
     pub(super) fn remember(&mut self, tabs: impl DoubleEndedIterator<Item = ClosedTab>) {
         // Restore groups from left to right, so each tab can go back into its original slot.
-        for tab in tabs.rev() {
-            if self.entries.len() == LIMIT {
-                self.entries.pop_front();
+        let mut tabs: Vec<_> = tabs.collect();
+        if tabs.len() > 1
+            && tabs[0].group.is_some()
+            && tabs.iter().all(|tab| tab.group == tabs[0].group)
+        {
+            self.next_batch = self.next_batch.wrapping_add(1);
+            for tab in &mut tabs {
+                tab.batch = Some(self.next_batch);
             }
-            self.entries.push_back(tab);
         }
+        self.entries.extend(tabs.into_iter().rev());
+        while self.entries.len() > LIMIT {
+            let Some(oldest) = self.entries.front() else {
+                break;
+            };
+            if oldest.batch.is_some() && oldest.batch == self.entries.back().unwrap().batch {
+                break;
+            }
+            let batch = oldest.batch;
+            self.entries.pop_front();
+            if batch.is_some() {
+                while self
+                    .entries
+                    .front()
+                    .is_some_and(|entry| entry.batch == batch)
+                {
+                    self.entries.pop_front();
+                }
+            }
+        }
+    }
+
+    pub(super) fn pop_batch(&mut self) -> Vec<ClosedTab> {
+        let Some(first) = self.entries.pop_back() else {
+            return Vec::new();
+        };
+        let batch = first.batch;
+        let mut tabs = vec![first];
+        if batch.is_some() {
+            while self.entries.back().is_some_and(|t| t.batch == batch) {
+                tabs.push(self.entries.pop_back().unwrap());
+            }
+        }
+        tabs
     }
 }
 
@@ -67,6 +108,8 @@ mod tests {
         ClosedTab {
             path: path.clone(),
             identity: path,
+            group: None,
+            batch: None,
             index,
             view: ClosedView {
                 position: Some(ReadingPosition {
@@ -78,6 +121,7 @@ mod tests {
                     zoom: None,
                     previous_zoom: Some(175),
                     fit_page: true,
+                    auto_crop: true,
                     view_mode: Some(ViewMode::Facing),
                 }),
                 zen: true,
@@ -111,6 +155,28 @@ mod tests {
         assert!(closed.entries.is_empty());
     }
 
+    #[test]
+    fn a_named_group_is_restored_and_evicted_as_one_unit() {
+        let mut closed = RecentlyClosed::default();
+        let group = (0..3).map(|index| ClosedTab {
+            group: Some(crate::session::TabGroup {
+                name: "Docs".into(),
+                ..Default::default()
+            }),
+            ..tab(index)
+        });
+        closed.remember(group.clone());
+        let reopened = closed.pop_batch();
+        assert_eq!(
+            reopened.iter().map(|t| t.index).collect::<Vec<_>>(),
+            vec![0, 1, 2]
+        );
+        closed.remember(group);
+        for i in 3..=LIMIT {
+            closed.remember(std::iter::once(tab(i)));
+        }
+        assert!(closed.entries.iter().all(|entry| entry.group.is_none()));
+    }
     #[test]
     fn reopening_a_group_reconstructs_the_tab_strip() {
         let mut closed = RecentlyClosed::default();

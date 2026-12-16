@@ -272,7 +272,7 @@ impl PdfDocument {
                 y: None,
             });
         }
-        // The target page is opened only on click, not once for each link in a long table of contents.
+        // Open the target only for navigation or a settled hover, never for an entire link list.
         let page = self.page(target.page)?;
         Ok(self.project_target(target, page.raw))
     }

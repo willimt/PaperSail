@@ -136,7 +136,7 @@ fn welcome_action(
     id: &'static str,
     glyph: &'static str,
     label: &'static str,
-    key: &'static str,
+    key: String,
     primary: bool,
     c: Colors,
 ) -> Stateful<Div> {
@@ -271,7 +271,9 @@ impl Reader {
                     "welcome-open",
                     "\u{e8e5}",
                     tr("打开 PDF 文档"),
-                    "Ctrl+O",
+                    self.prefs
+                        .shortcuts
+                        .display_primary(crate::shortcuts::ShortcutAction::OpenPdf),
                     true,
                     c,
                 )
@@ -283,7 +285,7 @@ impl Reader {
                     "welcome-markdown",
                     "\u{e8a5}",
                     tr("从 Markdown 生成 PDF"),
-                    "Typst",
+                    "Typst".into(),
                     false,
                     c,
                 )
@@ -334,10 +336,11 @@ impl Reader {
                             "Search all ({count})"
                         ))
                         .child(
-                            div()
-                                .text_color(c.muted)
-                                .text_size(rems(11. / 16.))
-                                .child("Ctrl+K"),
+                            div().text_color(c.muted).text_size(rems(11. / 16.)).child(
+                                self.prefs
+                                    .shortcuts
+                                    .display_primary(crate::shortcuts::ShortcutAction::QuickOpen),
+                            ),
                         ),
                 );
             content = content.child(
@@ -350,7 +353,7 @@ impl Reader {
                 ),
             );
         }
-        let shortcut = |id: &'static str, icon, label, key: &'static str| {
+        let shortcut = |id: &'static str, icon, label, key: String| {
             div()
                 .id(id)
                 .tab_index(0)
@@ -368,11 +371,7 @@ impl Reader {
                 .child(header::symbol(icon, 13., c.muted))
                 .child(SharedString::new_static(label))
                 .when(!compact && !key.is_empty(), |d| {
-                    d.child(
-                        div()
-                            .text_size(rems(11. / 16.))
-                            .child(SharedString::new_static(key)),
-                    )
+                    d.child(div().text_size(rems(11. / 16.)).child(key))
                 })
         };
         let tools = div()
@@ -390,7 +389,9 @@ impl Reader {
                         "welcome-reopen",
                         "\u{e7a7}",
                         tr("恢复刚关闭的标签"),
-                        "Ctrl+Shift+T",
+                        self.prefs
+                            .shortcuts
+                            .display_primary(crate::shortcuts::ShortcutAction::ReopenClosedTab),
                     )
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(TabRequest::ReopenClosed))),
                 )
@@ -401,19 +402,30 @@ impl Reader {
                         "welcome-commands",
                         "\u{e756}",
                         tr("命令面板"),
-                        "Ctrl+Shift+P",
+                        self.prefs.shortcuts.display_primary(
+                            crate::shortcuts::ShortcutAction::ToggleCommandPalette,
+                        ),
                     )
                     .on_click(cx.listener(|r, _, w, cx| r.open_palette(w, cx))),
                 )
             })
             .child(
-                shortcut("welcome-shortcuts", "\u{e765}", tr("快捷键"), "").on_click(cx.listener(
-                    |r, _, _, cx| r.open_settings(Some(crate::settings_ui::SHORTCUTS_SECTION), cx),
-                )),
+                shortcut("welcome-shortcuts", "\u{e765}", tr("快捷键"), String::new()).on_click(
+                    cx.listener(|r, _, _, cx| {
+                        r.open_settings(Some(crate::settings_ui::SHORTCUTS_SECTION), cx)
+                    }),
+                ),
             )
             .child(
-                shortcut("welcome-settings", "\u{e713}", tr("设置"), "Ctrl+,")
-                    .on_click(cx.listener(|r, _, _, cx| r.open_settings(None, cx))),
+                shortcut(
+                    "welcome-settings",
+                    "\u{e713}",
+                    tr("设置"),
+                    self.prefs
+                        .shortcuts
+                        .display_primary(crate::shortcuts::ShortcutAction::OpenSettings),
+                )
+                .on_click(cx.listener(|r, _, _, cx| r.open_settings(None, cx))),
             );
         div()
             .id("welcome-page")
@@ -529,7 +541,13 @@ mod tests {
     #[test]
     fn recent_directory_keeps_the_last_folder_and_handles_roots() {
         for (file, prefix, folder) in [
+            #[cfg(unix)]
+            ("/资料/项目一/手册.pdf", "/资料", "/项目一"),
+            #[cfg(unix)]
+            ("/manual.pdf", "", "/"),
+            #[cfg(windows)]
             (r"C:\资料\项目一\手册.pdf", r"C:\资料", r"\项目一"),
+            #[cfg(windows)]
             (r"C:\手册.pdf", "", "C:\\"),
             ("manual.pdf", "", ""),
             ("design/manual.pdf", "", "design"),

@@ -285,6 +285,14 @@ pub fn is_markdown_path(path: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown"))
 }
 
+/// Unlike open-document identity, output reservations include paths that may not
+/// exist yet. Treat case variants conservatively on default macOS volumes too.
+pub(crate) fn same_output_path(a: &Path, b: &Path) -> bool {
+    crate::session::same_path(a, b)
+        || (cfg!(target_os = "macos")
+            && a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase())
+}
+
 pub fn format_today_cn() -> String {
     #[cfg(windows)]
     {
@@ -308,6 +316,21 @@ pub fn format_today_cn() -> String {
         unsafe { GetLocalTime(&mut st) };
         if st.year > 0 {
             return format!("{} 年 {} 月 {} 日", st.year, st.month, st.day);
+        }
+    }
+    #[cfg(unix)]
+    {
+        let mut now: libc::time_t = 0;
+        unsafe { libc::time(&mut now) };
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        let ptr = unsafe { libc::localtime_r(&now, &mut tm) };
+        if !ptr.is_null() {
+            return format!(
+                "{} 年 {} 月 {} 日",
+                tm.tm_year + 1900,
+                tm.tm_mon + 1,
+                tm.tm_mday
+            );
         }
     }
     "2026 年 1 月 1 日".to_string()

@@ -54,12 +54,27 @@ fn is_blocked_ipv4(v4: Ipv4Addr) -> bool {
 }
 
 fn is_blocked_ipv6(v6: Ipv6Addr) -> bool {
-    if let Some(v4) = v6.to_ipv4_mapped() {
+    if let Some(v4) = v6.to_ipv4_mapped().or_else(|| v6.to_ipv4()) {
         return is_blocked_ipv4(v4);
     }
     let seg = v6.segments();
-    // Reject NAT64 mapped private IPv4 (`64:ff9b::/96`), ULA (`fc00::/7`), link-local (`fe80::/10`)
+    // Reject SIIT IPv4-translated (`::ffff:0:0:0/96`), NAT64 (`64:ff9b::/96` & `64:ff9b:1::/48`),
+    // ULA (`fc00::/7`), deprecated site-local (`fec0::/10`), and link-local (`fe80::/10`).
+    if seg[0] == 0 && seg[1] == 0 && seg[2] == 0 && seg[3] == 0 && seg[4] == 0xffff && seg[5] == 0 {
+        let v4 = Ipv4Addr::new(
+            (seg[6] >> 8) as u8,
+            (seg[6] & 0xff) as u8,
+            (seg[7] >> 8) as u8,
+            (seg[7] & 0xff) as u8,
+        );
+        if is_blocked_ipv4(v4) {
+            return true;
+        }
+    }
     if seg[0] == 0x0064 && seg[1] == 0xff9b {
+        if seg[2] == 0x0001 {
+            return true;
+        }
         let v4 = Ipv4Addr::new(
             (seg[6] >> 8) as u8,
             (seg[6] & 0xff) as u8,
@@ -75,6 +90,7 @@ fn is_blocked_ipv6(v6: Ipv6Addr) -> bool {
         || v6.is_multicast()
         || (seg[0] & 0xfe00) == 0xfc00
         || (seg[0] & 0xffc0) == 0xfe80
+        || (seg[0] & 0xffc0) == 0xfec0
         || (seg[0] == 0x2001 && seg[1] == 0x0db8)
 }
 
@@ -98,7 +114,7 @@ pub fn validate_public_url(parsed: &url::Url) -> Result<(), String> {
             "Download URL is missing a host."
         ));
     }
-    let lower = host.to_ascii_lowercase();
+    let lower = host.trim_end_matches('.').to_ascii_lowercase();
     if lower == "localhost"
         || lower.ends_with(".localhost")
         || lower.ends_with(".local")
@@ -233,16 +249,194 @@ pub fn download_to_writer(
 
 #[cfg(not(windows))]
 pub fn download_to_writer(
-    _raw_url: &str,
-    _opts: &HttpRequestOptions<'_>,
-    _cancel: &AtomicBool,
-    _on_progress: &(dyn Fn(u64, Option<u64>) + Send + Sync),
-    _writer: &mut dyn Write,
+    raw_url: &str,
+    opts: &HttpRequestOptions<'_>,
+    cancel: &AtomicBool,
+    on_progress: &(dyn Fn(u64, Option<u64>) + Send + Sync),
+    writer: &mut dyn Write,
 ) -> Result<(), String> {
-    Err(crate::tr_format!(
-        "当前仅支持在 Windows 上使用 WinHTTP 下载。",
-        "WinHTTP downloads are only supported on Windows."
-    ))
+    let parsed = url::Url::parse(raw_url).map_err(|e| e.to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(crate::tr_format!(
+            "不支持的协议: {}",
+            "Unsupported protocol: {}",
+            parsed.scheme()
+        ));
+    }
+    if opts.disallow_private_targets {
+        validate_public_url(&parsed)?;
+    }
+
+    let is_loopback = opts.bypass_proxy_for_loopback
+        && parsed
+            .host_str()
+            .map(|h| {
+                let clean = h.trim_matches(['[', ']']);
+                clean.eq_ignore_ascii_case("localhost") || clean == "127.0.0.1" || clean == "::1"
+            })
+            .unwrap_or(false);
+
+    let mut cw = CountingWriter {
+        inner: writer,
+        written: 0,
+    };
+
+    if is_loopback {
+        return download_ureq_once(&parsed, opts, false, cancel, on_progress, &mut cw)
+            .map_err(|(e, _)| e);
+    }
+
+    match download_ureq_once(&parsed, opts, true, cancel, on_progress, &mut cw) {
+        Ok(()) => Ok(()),
+        Err((_, retryable))
+            if should_retry_direct(retryable, cw.written, cancel.load(Ordering::Relaxed)) =>
+        {
+            download_ureq_once(&parsed, opts, false, cancel, on_progress, &mut cw)
+                .map_err(|(e, _)| e)
+        }
+        Err((e, _)) => Err(e),
+    }
+}
+
+#[cfg(not(windows))]
+fn download_ureq_once(
+    initial_url: &url::Url,
+    opts: &HttpRequestOptions<'_>,
+    use_proxy: bool,
+    cancel: &AtomicBool,
+    on_progress: &(dyn Fn(u64, Option<u64>) + Send + Sync),
+    writer: &mut CountingWriter<'_>,
+) -> Result<(), (String, bool)> {
+    use std::io::Read;
+    use std::sync::Once;
+    use std::time::Duration;
+    use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+
+    static TLS_INIT: Once = Once::new();
+    TLS_INIT.call_once(|| {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    });
+
+    let ms = |v: i32, fallback: u64| {
+        if v > 0 {
+            Duration::from_millis(v as u64)
+        } else {
+            Duration::from_millis(fallback)
+        }
+    };
+    let mut cfg = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .max_redirects_will_error(false)
+        .timeout_resolve(Some(ms(opts.timeouts_ms.0, 10_000)))
+        .timeout_connect(Some(ms(opts.timeouts_ms.1, 15_000)))
+        .timeout_send_body(Some(ms(opts.timeouts_ms.2, 15_000)))
+        .timeout_recv_response(Some(ms(opts.timeouts_ms.3, 30_000)))
+        .timeout_recv_body(Some(ms(opts.timeouts_ms.3, 30_000)))
+        .tls_config(
+            TlsConfig::builder()
+                .provider(TlsProvider::Rustls)
+                .root_certs(RootCerts::PlatformVerifier)
+                .build(),
+        );
+    cfg = if use_proxy {
+        cfg.proxy(ureq::Proxy::try_from_env())
+    } else {
+        cfg.proxy(None)
+    };
+    let agent = ureq::Agent::new_with_config(cfg.build());
+
+    let mut current = initial_url.clone();
+    let mut resp = None;
+    for _ in 0..=5 {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(("已取消下载。".into(), false));
+        }
+        if opts.disallow_private_targets {
+            validate_public_url(&current).map_err(|e| (e, false))?;
+        }
+        let mut req = agent
+            .get(current.as_str())
+            .header("User-Agent", opts.user_agent);
+        if let Some(accept) = opts.accept {
+            let val = accept.trim();
+            let val = val
+                .strip_prefix("Accept:")
+                .or_else(|| val.strip_prefix("accept:"))
+                .unwrap_or(val)
+                .trim();
+            if !val.is_empty() {
+                req = req.header("Accept", val);
+            }
+        }
+        let r = req.call().map_err(|err| {
+            let retryable = matches!(
+                err,
+                ureq::Error::HostNotFound
+                    | ureq::Error::ConnectionFailed
+                    | ureq::Error::Timeout(_)
+                    | ureq::Error::Io(_)
+                    | ureq::Error::InvalidProxyUrl
+            );
+            (err.to_string(), retryable)
+        })?;
+        let code = r.status().as_u16();
+        if matches!(code, 301 | 302 | 303 | 307 | 308) {
+            let Some(loc) = r.headers().get("location").and_then(|v| v.to_str().ok()) else {
+                return Err(("Redirect response missing Location header".into(), false));
+            };
+            let next = current.join(loc).map_err(|e| (e.to_string(), false))?;
+            if !matches!(next.scheme(), "http" | "https") {
+                return Err((
+                    crate::tr_format!(
+                        "不支持的协议: {}",
+                        "Unsupported protocol: {}",
+                        next.scheme()
+                    ),
+                    false,
+                ));
+            }
+            current = next;
+            continue;
+        }
+        resp = Some(r);
+        break;
+    }
+
+    let mut resp = resp.ok_or_else(|| ("Too many HTTP redirects".to_owned(), false))?;
+    let status = resp.status().as_u16();
+    if !(200..300).contains(&status) {
+        return Err((format!("HTTP {status}"), false));
+    }
+
+    let total = resp.body().content_length();
+    if let Some(len) = total {
+        check_content_length(len, opts.max_bytes).map_err(|e| (e, false))?;
+    }
+    on_progress(0, total);
+
+    let mut reader = resp.body_mut().as_reader();
+    let mut buf = [0u8; 32768];
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(("已取消下载。".into(), false));
+        }
+        let read = reader.read(&mut buf).map_err(|e| (e.to_string(), false))?;
+        if read == 0 {
+            break;
+        }
+        let next_written = writer
+            .written
+            .checked_add(read as u64)
+            .ok_or_else(|| ("Size overflow".to_owned(), false))?;
+        check_content_length(next_written, opts.max_bytes).map_err(|e| (e, false))?;
+        writer
+            .write_all(&buf[..read])
+            .map_err(|e| (e.to_string(), false))?;
+        on_progress(writer.written, total);
+    }
+    writer.flush().map_err(|e| (e.to_string(), false))?;
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -535,7 +729,9 @@ mod tests {
         for bad in [
             "ftp://example.com/a.png",
             "http://localhost/a.png",
-            "http://sub.localhost/a.png",
+            "http://localhost./a.png",
+            "http://sub.localhost./a.png",
+            "http://printer.local./a.png",
             "http://127.0.0.1/a.png",
             "http://10.0.0.1/a.png",
             "http://172.16.5.4/a.png",
@@ -544,7 +740,11 @@ mod tests {
             "http://100.64.0.1/a.png",
             "http://0.0.0.0/a.png",
             "http://[::1]/a.png",
+            "http://[::127.0.0.1]/a.png",
             "http://[::ffff:127.0.0.1]/a.png",
+            "http://[::ffff:0:127.0.0.1]/a.png",
+            "http://[64:ff9b:1::1]/a.png",
+            "http://[fec0::1]/a.png",
             "http://[fe80::1]/a.png",
             "http://[fc00::1]/a.png",
         ] {

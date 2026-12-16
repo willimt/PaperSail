@@ -193,6 +193,9 @@ fn fit_on_split(page_width: f32, before: f32, after: f32) -> bool {
 impl Reader {
     pub(super) fn effective_zoom(&self) -> Zoom {
         match self.zoom {
+            Zoom::Percent(_) if self.split.as_ref().is_some_and(|p| p.temporary_fit) => {
+                self.zoom.toggle_fit_width()
+            }
             Zoom::Percent(_) if self.reference.as_ref().is_some_and(|p| p.fit_main) => {
                 self.zoom.toggle_fit_width()
             }
@@ -207,7 +210,10 @@ impl Reader {
         if let Some(reference) = &mut self.reference
             && !self.zoom.is_fit_width()
         {
-            let width = before.display_size(self.sizes[self.page]).0;
+            let width = self.layout.sheets.get(self.page).map_or_else(
+                || before.display_size(self.sizes[self.page]).0,
+                |sheet| sheet.visible_width(),
+            );
             reference.fit_main = fit_on_split(width, before.available_width, after.available_width);
         }
     }
@@ -216,6 +222,7 @@ impl Reader {
         self.reference
             .as_ref()
             .map(|r| ReferenceSnapshot::capture(r, self.reference_ratio))
+            .or_else(|| self.split.as_ref().and_then(|p| p.reference))
     }
 
     pub(super) fn restore_reference(&mut self, snapshot: Option<ReferenceSnapshot>) {
@@ -265,7 +272,7 @@ impl Reader {
         &mut self,
         location: LinkLocation,
         hit_rects: Vec<SearchRect>,
-        w: &Window,
+        w: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if location.page >= self.count {
@@ -274,6 +281,9 @@ impl Reader {
         if w.viewport_size().width < px(820.) {
             self.pages_open = false;
             self.search.results_open = false;
+        }
+        if self.split.is_some() {
+            self.end_split(w, cx);
         }
         if self.reference.is_none() {
             self.wheel_anchor = None;
@@ -327,6 +337,10 @@ impl Reader {
         self.wheel_anchor = None;
         self.pending_position = self.current_position();
         self.navigation_target = Some(self.page);
+        if self.split.is_some() {
+            self.end_split(w, cx);
+            return;
+        }
         if let Some(mut reference) = self.reference.take() {
             reference.tiles.clear(Some(w), cx);
         } else {
@@ -337,8 +351,11 @@ impl Reader {
     }
 
     pub(super) fn reference_width(&self, window: &Window) -> f32 {
-        if self.reference.is_some() {
-            split_width(self.document_area_width(window), self.reference_ratio)
+        if self.reference.is_some() || self.split.is_some() {
+            split_width(
+                (self.document_area_width(window) - self.translation_sidebar_width(window)).max(1.),
+                self.reference_ratio,
+            )
         } else {
             0.
         }
@@ -356,7 +373,7 @@ impl Reader {
             .absolute()
             .top_0()
             .bottom_0()
-            .right(px(width - 4.))
+            .right(px(width + self.translation_sidebar_width(window) - 4.))
             .w(px(8.))
             .occlude()
             .cursor(CursorStyle::ResizeLeftRight)
@@ -389,7 +406,8 @@ impl Reader {
 
     pub(super) fn resize_reference(&mut self, x: Pixels, window: &Window, cx: &mut Context<Self>) {
         if let Some(offset) = self.reference_drag {
-            let available = self.document_area_width(window);
+            let available =
+                (self.document_area_width(window) - self.translation_sidebar_width(window)).max(1.);
             let width = f32::from(window.viewport_size().width - x) - offset;
             self.reference_ratio = split_width(available, width / available) / available;
             cx.notify();

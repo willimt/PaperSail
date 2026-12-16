@@ -1,5 +1,25 @@
 pub(super) fn english(source: &str) -> Option<&'static str> {
     Some(match source {
+        "在右侧分栏阅读" => "Read in right pane",
+        "管理标签组…" => "Manage tab group…",
+        "组名（最多 40 字）" => "Group name (up to 40 characters)",
+        "标签组" => "Tab group",
+        "更新标签组" => "Update group",
+        "新建标签组" => "Create group",
+        "另建新组" => "Move to new group",
+        "移出组" => "Remove from group",
+        "解散组" => "Ungroup all",
+        "关闭整组" => "Close group",
+        "移至已有标签组" => "Move to an existing group",
+        "请输入 1 至 40 个字符的组名。" => "Use a name between 1 and 40 characters.",
+        "组名已存在，点选下方的组即可加入。" => {
+            "Name in use. Select an existing group below."
+        }
+        "同步滚动" => "Sync scrolling",
+        "停止同步滚动" => "Stop syncing scroll",
+        "交换左右文档" => "Swap documents",
+        "关闭文档分栏" => "Close split view",
+        "拖到右侧对照阅读" => "Drop on the right to compare",
         "已清除阅读记录。" => "Reading history cleared.",
         "缩小（Ctrl+−）" => "Zoom out (Ctrl+−)",
         "恢复 100%（Ctrl+0）" => "Reset to 100% (Ctrl+0)",
@@ -107,6 +127,7 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "关闭参考页" => "Close reference page",
         "恢复刚关闭的标签" => "Reopen closed tab",
         "显示个人书签" => "Show bookmarks",
+        "显示批注列表" => "Show annotations",
         "添加或移除本页书签" => "Toggle bookmark on this page",
         "视图" => "View",
         "连续滚动" => "Continuous scrolling",
@@ -115,6 +136,7 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "双页并排 · 单独显示封面" => "Two-page view with separate cover",
         "适合整页" => "Fit page",
         "适合宽度" => "Fit width",
+        "自动裁剪白边" => "Auto-crop margins",
         "实际大小 100%" => "Actual size (100%)",
         "添加便签" => "Add note",
         "撤销修改" => "Undo edit",
@@ -144,6 +166,13 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "受限" => "Restricted",
         "关闭" => "Close",
         "最小化" => "Minimize",
+        "最大化" => "Maximize",
+        "还原" => "Restore",
+        "服务" => "Services",
+        "隐藏 PaperSail" => "Hide PaperSail",
+        "隐藏其他" => "Hide Others",
+        "全部显示" => "Show All",
+        "退出 PaperSail" => "Quit PaperSail",
         "文档密码" => "Document password",
         "解锁 PDF" => "Unlock PDF",
         "密码错误，请重新输入。" => "Incorrect password. Try again.",
@@ -166,6 +195,9 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "已移除本页书签" => "Bookmark removed",
         "已收藏当前阅读位置" => "Reading position bookmarked",
         "按 Ctrl+D 收藏当前阅读位置" => "Press Ctrl+D to bookmark your reading position.",
+        "点击命令面板可收藏当前阅读位置" => {
+            "Use the command palette to bookmark your reading position."
+        }
         "目录" => "Outline",
         "书签" => "Bookmarks",
         "页面" => "Pages",
@@ -199,6 +231,9 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         }
         "放弃修改" => "Discard changes",
         "写下便签内容…" => "Write a note…",
+        "目标 PDF 已在 PaperSail 中打开且包含未保存的批注修改或正在执行后台任务，磁盘文件已更新，请先保存、放弃修改或等待完成后再重新打开。" => {
+            "This PDF is already open in PaperSail with unsaved annotation edits or an active background task. The file on disk was updated; save, discard edits, or wait for the task to finish before reopening."
+        }
         _ => return None,
     })
 }

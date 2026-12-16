@@ -266,6 +266,17 @@ impl Reader {
         true
     }
 
+    pub(in crate::ui) fn text_box_focused(&self, w: &Window, cx: &App) -> bool {
+        self.markup
+            .text_editor
+            .as_ref()
+            .is_some_and(|e| e.input.focus_handle(cx).is_focused(w))
+    }
+    pub(in crate::ui) fn text_box_composing(&self, w: &Window, cx: &App) -> bool {
+        self.markup.text_editor.as_ref().is_some_and(|e| {
+            e.input.focus_handle(cx).is_focused(w) && e.input.read(cx).is_composing()
+        })
+    }
     pub(super) fn text_box_key(
         &mut self,
         e: &KeyDownEvent,
@@ -278,24 +289,49 @@ impl Reader {
             return true;
         }
         let key = &e.keystroke;
-        match (key.modifiers.control, key.key.as_str()) {
-            (false, "escape") => {
+        let primary = crate::shortcuts::is_primary_modifier(&key.modifiers);
+        match (primary, key.key.as_str()) {
+            (false, "escape")
+                if !key.modifiers.alt
+                    && !key.modifiers.shift
+                    && !key.modifiers.control
+                    && !key.modifiers.platform =>
+            {
                 self.markup.text_editor = None;
                 self.notify_annotation_change(cx);
+                w.focus(&self.focus);
+                w.prevent_default();
+                cx.stop_propagation();
+                cx.notify();
+                true
             }
-            (true, "enter") => {
+            (true, "enter") if !key.modifiers.alt && !key.modifiers.shift => {
                 if !self.commit_text_box(cx) {
                     return true;
                 }
+                w.focus(&self.focus);
+                w.prevent_default();
+                cx.stop_propagation();
+                cx.notify();
+                true
             }
-            (true, "s" | "w" | "tab" | "o" | "," | "p") => return false,
-            _ => return focused && key.key != "tab",
+            _ if self.prefs.shortcuts.matches_any_non_typing(
+                key,
+                &[
+                    crate::shortcuts::ShortcutAction::SaveAnnotatedCopy,
+                    crate::shortcuts::ShortcutAction::CloseTab,
+                    crate::shortcuts::ShortcutAction::NextTab,
+                    crate::shortcuts::ShortcutAction::PrevTab,
+                    crate::shortcuts::ShortcutAction::OpenPdf,
+                    crate::shortcuts::ShortcutAction::OpenSettings,
+                    crate::shortcuts::ShortcutAction::PrintDocument,
+                ],
+            ) =>
+            {
+                false
+            }
+            _ => focused && key.key != "tab",
         }
-        w.focus(&self.focus);
-        w.prevent_default();
-        cx.stop_propagation();
-        cx.notify();
-        true
     }
 
     fn hit_text_box(&self, page: usize, point: Vertex) -> Option<(TextBoxId, Graphic)> {
@@ -824,37 +860,11 @@ impl Reader {
             return;
         }
         let identity = e.input.entity_id();
-        let current = e.color;
+        let current = crate::color_picker::rgb_to_u32(e.color);
         e.picking_modal = true;
-        let task = cx.background_executor().spawn(async move {
-            use windows::Win32::{
-                Foundation::{COLORREF, HWND},
-                UI::Controls::Dialogs::{
-                    CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW, ChooseColorW, CommDlgExtendedError,
-                },
-            };
-            let mut cust = [COLORREF(0x00ff_ffff); 16];
-            let initial = u32::from(current[0])
-                | (u32::from(current[1]) << 8)
-                | (u32::from(current[2]) << 16);
-            let mut dialog = CHOOSECOLORW {
-                lStructSize: std::mem::size_of::<CHOOSECOLORW>() as u32,
-                hwndOwner: HWND::default(),
-                rgbResult: COLORREF(initial),
-                lpCustColors: cust.as_mut_ptr(),
-                Flags: CC_RGBINIT | CC_FULLOPEN,
-                ..Default::default()
-            };
-            if unsafe { ChooseColorW(&mut dialog) }.as_bool() {
-                let raw = dialog.rgbResult.0;
-                Ok(Some([raw as u8, (raw >> 8) as u8, (raw >> 16) as u8]))
-            } else {
-                let code = unsafe { CommDlgExtendedError() }.0;
-                if code == 0 { Ok(None) } else { Err(code) }
-            }
-        });
+        let dialog = crate::color_picker::pick(w, cx, &self.prefs, current);
         cx.spawn_in(w, async move |this, cx| {
-            let result = task.await;
+            let result = dialog.await;
             let _ = this.update_in(cx, |r, w, cx| {
                 let Some(e) = r
                     .markup
@@ -868,7 +878,7 @@ impl Reader {
                 w.focus(&e.input.focus_handle(cx));
                 match result {
                     Ok(Some(color)) => {
-                        e.color = color;
+                        e.color = crate::color_picker::u32_to_rgb(color);
                         e.dirty = e.is_dirty(cx);
                         r.notify_annotation_change(cx);
                     }

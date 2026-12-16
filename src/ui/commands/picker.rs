@@ -10,19 +10,6 @@ pub(in crate::ui) enum Mode {
 }
 
 impl Mode {
-    pub(in crate::ui) fn shortcut(key: &Keystroke, document: bool) -> Option<Self> {
-        let m = key.modifiers;
-        if !m.control || m.alt || m.platform {
-            return None;
-        }
-        match (m.shift, key.key.as_str()) {
-            (true, "p") => Some(Self::Commands),
-            (false, "k") => Some(Self::Files),
-            (true, "o") if document => Some(Self::Chapters),
-            _ => None,
-        }
-    }
-
     fn hint(self) -> &'static str {
         match self {
             Self::Commands => "搜索命令，或输入页码、缩放比例（如 125%）",
@@ -65,7 +52,7 @@ fn file_rank(path: &Path, query: &str) -> Option<u8> {
         .then_some(3)
 }
 
-fn next_index(key: &str, current: usize, count: usize) -> Option<usize> {
+pub(in crate::ui) fn next_index(key: &str, current: usize, count: usize) -> Option<usize> {
     let last = count.checked_sub(1)?;
     let current = current.min(last);
     Some(match key {
@@ -80,6 +67,19 @@ fn next_index(key: &str, current: usize, count: usize) -> Option<usize> {
 }
 
 impl Reader {
+    pub(super) fn picker_shortcut(&self, key: &Keystroke, typing: bool) -> Option<Mode> {
+        let bound = |action| self.prefs.shortcuts.matches_in_context(action, key, typing);
+        if bound(ShortcutAction::ToggleCommandPalette) {
+            Some(Mode::Commands)
+        } else if bound(ShortcutAction::QuickOpen) {
+            Some(Mode::Files)
+        } else if self.count > 0 && !self.opening && bound(ShortcutAction::SearchOutline) {
+            Some(Mode::Chapters)
+        } else {
+            None
+        }
+    }
+
     pub(in crate::ui) fn open_palette(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.toggle_picker(Mode::Commands, w, cx);
     }
@@ -241,18 +241,23 @@ impl Reader {
         if self.palette.input.read(cx).is_composing() {
             return true;
         }
-        if let Some(next) = Mode::shortcut(key, self.count > 0) {
+        let bound = |action| self.prefs.shortcuts.matches_in_context(action, key, true);
+        let command = if bound(ShortcutAction::OpenPdf) {
+            Some(Open)
+        } else if self.count > 0 && bound(ShortcutAction::Find) {
+            Some(Find)
+        } else if self.count > 0 && bound(ShortcutAction::FindInTabs) {
+            Some(FindInTabs)
+        } else {
+            None
+        };
+        if let Some(next) = self.picker_shortcut(key, true) {
             if !e.is_held {
                 self.toggle_picker(next, w, cx);
             }
-        } else if key.modifiers.control
-            && !key.modifiers.shift
-            && !key.modifiers.alt
-            && !key.modifiers.platform
-            && (key.key == "o" || (key.key == "f" && self.count > 0))
-        {
+        } else if let Some(command) = command {
             if !e.is_held {
-                self.run_command(if key.key == "o" { Open } else { Find }, w, cx);
+                self.run_command(command, w, cx);
             }
         } else {
             match key.key.as_str() {
@@ -335,7 +340,7 @@ impl Reader {
                 .child(title(label.clone()))
                 .when(!key.is_empty(), |d| {
                     d.child(
-                        detail((*key).into())
+                        detail(key.clone())
                             .px(px(5.))
                             .rounded_sm()
                             .border_1()
@@ -530,7 +535,7 @@ mod tests {
 
     #[test]
     fn file_ranking_prioritizes_names_and_can_disambiguate_by_folder() {
-        let file = Path::new(r"D:\Design\图纸\Manual 02.pdf");
+        let file = Path::new("Design/图纸/Manual 02.pdf");
         assert_eq!(file_rank(file, "manual 02"), Some(0));
         assert_eq!(file_rank(file, "man"), Some(1));
         assert_eq!(file_rank(file, "02 manu"), Some(2));

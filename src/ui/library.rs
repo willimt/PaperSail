@@ -16,6 +16,12 @@ pub(super) struct Library {
     request: Option<(usize, Task<()>)>,
 }
 
+impl Library {
+    pub(super) fn menu_open(&self) -> bool {
+        self.menu.is_some()
+    }
+}
+
 impl Reader {
     pub(super) fn clear_marks(&mut self) {
         self.library.marks.clear();
@@ -59,9 +65,9 @@ struct Bookmark {
 
 impl Bookmark {
     fn new(position: ReadingPosition, title: Option<String>) -> Result<Self, String> {
-        let id = windows::core::GUID::new().map_err(|e| e.to_string())?;
+        let id = uuid::Uuid::new_v4().to_string();
         Ok(Self {
-            id: format!("{id:?}"),
+            id,
             position,
             page_bookmark: title.is_none(),
             title,
@@ -184,9 +190,7 @@ impl Reader {
         let Some(mut position) = self.current_position() else {
             return;
         };
-        let anchor = self
-            .layout
-            .anchor(self.layout.offset(*page, 0.) + sheet.height * run.band.top);
+        let anchor = self.layout.anchor(sheet.scroll_to_page_y(run.band.top));
         position.set_anchor(*page, anchor);
         let title = selection
             .can_copy

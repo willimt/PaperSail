@@ -231,10 +231,21 @@ impl Reader {
         let selected = self.annotations.selected_mark?;
         let label = tr(selected.style.label());
         Some(if self.selected_mark_editable() {
-            crate::tr_format!(
-                "已选中{label} · 右键改色，Delete 移除",
-                "{label} selected · Right-click for colors, Delete to remove"
-            )
+            let delete_key = self
+                .prefs
+                .shortcuts
+                .display_primary(crate::shortcuts::ShortcutAction::DeleteSelectedMarkup);
+            if delete_key.is_empty() {
+                crate::tr_format!(
+                    "已选中{label} · 右键改色或移除",
+                    "{label} selected · Right-click for colors or to remove"
+                )
+            } else {
+                crate::tr_format!(
+                    "已选中{label} · 右键改色，{delete_key} 移除",
+                    "{label} selected · Right-click for colors, {delete_key} to remove"
+                )
+            }
         } else {
             crate::tr_format!("已选中{label}（只读）", "{label} selected (read-only)")
         })

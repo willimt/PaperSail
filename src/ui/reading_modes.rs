@@ -1,6 +1,7 @@
 use super::commands::Command;
 use super::*;
 use crate::preferences::ViewMode;
+use crate::shortcuts::ShortcutAction;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ViewMenu {
@@ -10,7 +11,7 @@ pub(super) enum ViewMenu {
 
 struct Choice {
     label: SharedString,
-    shortcut: &'static str,
+    shortcut: String,
     checked: bool,
     action: Command,
 }
@@ -22,27 +23,35 @@ impl ViewMenu {
                 .into_iter()
                 .map(|mode| Choice {
                     label: mode.label().into(),
-                    shortcut: mode.shortcut(),
+                    shortcut: r.prefs.shortcuts.display_primary(mode.shortcut_action()),
                     checked: mode == r.view_mode,
                     action: Command::ReadingLayout(mode),
                 })
-                .chain([Choice {
-                    label: tr("禅模式").into(),
-                    shortcut: "Ctrl+Shift+J",
-                    checked: r.zen_mode,
-                    action: Command::Zen,
-                }])
+                .chain([
+                    Choice {
+                        label: tr("自动裁剪白边").into(),
+                        shortcut: String::new(),
+                        checked: r.auto_crop.enabled,
+                        action: Command::AutoCrop,
+                    },
+                    Choice {
+                        label: tr("禅模式").into(),
+                        shortcut: r.prefs.shortcuts.display_primary(ShortcutAction::ToggleZen),
+                        checked: r.zen_mode,
+                        action: Command::Zen,
+                    },
+                ])
                 .collect(),
             Self::Zoom => [
                 Choice {
                     label: tr("适合宽度").into(),
-                    shortcut: "",
+                    shortcut: String::new(),
                     checked: r.effective_zoom().is_fit_width() && !r.fit_page,
                     action: Command::FitWidth,
                 },
                 Choice {
                     label: tr("适合整页").into(),
-                    shortcut: "",
+                    shortcut: String::new(),
                     checked: r.fit_page,
                     action: Command::FitPage,
                 },
@@ -50,7 +59,11 @@ impl ViewMenu {
             .into_iter()
             .chain([50, 75, 100, 125, 150, 200].map(|percent| Choice {
                 label: format!("{percent}%").into(),
-                shortcut: if percent == 100 { "Ctrl+0" } else { "" },
+                shortcut: if percent == 100 {
+                    r.prefs.shortcuts.display_primary(ShortcutAction::ResetZoom)
+                } else {
+                    String::new()
+                },
                 checked: r.effective_zoom() == Zoom::Percent(percent) && !r.fit_page,
                 action: Command::ZoomPercent(percent),
             }))
@@ -105,6 +118,10 @@ impl Reader {
         let Some((menu, index)) = self.view_menu.take() else {
             return false;
         };
+        if event.keystroke.modifiers.modified() {
+            cx.notify();
+            return false;
+        }
         let choices = menu.choices(self);
         let count = choices.len();
         match event.keystroke.key.as_str() {

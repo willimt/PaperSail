@@ -1,0 +1,154 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 560" width="1200" height="560" role="img" aria-labelledby="arch-title">
+  <title id="arch-title">PaperSail 原生系统架构与三级优先级调度</title>
+  <defs>
+    <marker id="arrow-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#2563EB" />
+    </marker>
+    <marker id="arrow-emerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#059669" />
+    </marker>
+    <marker id="arrow-slate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#475569" />
+    </marker>
+    <style>
+      .font { font-family: 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', -apple-system, BlinkMacSystemFont, sans-serif; }
+      .title { font-size: 20px; font-weight: 700; fill: #0F172A; }
+      .subtitle { font-size: 13px; fill: #475569; }
+      .col-title { font-size: 15px; font-weight: 700; fill: #0F172A; }
+      .card-title { font-size: 13.5px; font-weight: 700; fill: #0F172A; }
+      .card-sub { font-size: 12px; fill: #334155; }
+      .badge { font-size: 11.5px; font-weight: 700; }
+      .metric-val { font-size: 14px; font-weight: 700; fill: #0F172A; }
+      .metric-lbl { font-size: 11.5px; fill: #475569; }
+    </style>
+  </defs>
+
+  <!-- Outer Card -->
+  <rect x="4" y="4" width="1192" height="552" rx="16" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.5" />
+
+  <!-- Header -->
+  <text x="36" y="40" class="font title">PaperSail 原生系统架构与三级优先级调度</text>
+  <text x="36" y="62" class="font subtitle">纯 Rust + GPUI 原生 GPU 界面 · 三级优先级 PDF 异步工作线程 · 四大本地与扩展能力引擎</text>
+  <rect x="978" y="24" width="186" height="28" rx="14" fill="#EFF6FF" stroke="#BFDBFE" stroke-width="1" />
+  <text x="1071" y="42" text-anchor="middle" class="font badge" fill="#1D4ED8">Windows x64 · 零 WebView</text>
+
+  <!-- Column 1: GPUI Native UI -->
+  <rect x="32" y="84" width="332" height="392" rx="12" fill="#FFFFFF" stroke="#BFDBFE" stroke-width="1.5" />
+  <rect x="32" y="84" width="332" height="40" rx="12" fill="#EFF6FF" />
+  <rect x="32" y="112" width="332" height="12" fill="#EFF6FF" />
+  <line x1="32" y1="124" x2="364" y2="124" stroke="#BFDBFE" stroke-width="1" />
+  <text x="50" y="110" class="font col-title" fill="#1E3A8A">原生 GPU 界面层（Rust + GPUI 0.2.2）</text>
+
+  <rect x="48" y="138" width="300" height="72" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1" />
+  <text x="62" y="160" class="font card-title">自绘标题栏与多标签工作区</text>
+  <text x="62" y="180" class="font card-sub">Zed / 雾蓝 / 暖墨 / 自定义配色与明暗模式</text>
+  <text x="62" y="198" class="font card-sub">会话恢复、标签右键管理、参考页分栏对照</text>
+
+  <rect x="48" y="222" width="300" height="72" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1" />
+  <text x="62" y="244" class="font card-title">分块视口缓存与 HiDPI 文本渲染</text>
+  <text x="62" y="264" class="font card-sub">25%–400% 缩放，超大图自动切换有界分块缓存</text>
+  <text x="62" y="282" class="font card-sub">柔圆角选区高亮、小字高对比度增强、禅模式</text>
+
+  <rect x="48" y="306" width="300" height="72" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1" />
+  <text x="62" y="328" class="font card-title">交互浮层与双侧可调宽面板</text>
+  <text x="62" y="348" class="font card-sub">左侧：目录 / 书签 / 缩略图 / 批注列表</text>
+  <text x="62" y="366" class="font card-sub">右侧：AI 译文对照栏、透明框选截图与命令面板</text>
+
+  <rect x="48" y="390" width="300" height="72" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1" />
+  <text x="62" y="412" class="font card-title">独立原生子窗口</text>
+  <text x="62" y="432" class="font card-sub">设置窗口（8 大分类与 40+ 快捷键实时录制）</text>
+  <text x="62" y="450" class="font card-sub">Markdown → Typst / PDF 独立批量转换工作台</text>
+
+  <!-- Arrows Col 1 -> Col 2 -->
+  <line x1="364" y1="220" x2="404" y2="220" stroke="#2563EB" stroke-width="2" marker-end="url(#arrow-blue)" />
+  <line x1="406" y1="260" x2="366" y2="260" stroke="#059669" stroke-width="2" marker-end="url(#arrow-emerald)" />
+
+  <!-- Column 2: 3-Tier Worker & PDF Engine -->
+  <rect x="408" y="84" width="368" height="392" rx="12" fill="#FFFFFF" stroke="#A7F3D0" stroke-width="1.5" />
+  <rect x="408" y="84" width="368" height="40" rx="12" fill="#ECFDF5" />
+  <rect x="408" y="112" width="368" height="12" fill="#ECFDF5" />
+  <line x1="408" y1="124" x2="776" y2="124" stroke="#A7F3D0" stroke-width="1" />
+  <text x="426" y="110" class="font col-title" fill="#065F46">三级优先级 PDF 工作线程（src/reader.rs）</text>
+
+  <!-- P0 -->
+  <rect x="424" y="138" width="336" height="68" rx="8" fill="#EFF6FF" stroke="#93C5FD" stroke-width="1.2" />
+  <rect x="434" y="148" width="54" height="22" rx="6" fill="#2563EB" />
+  <text x="461" y="163" text-anchor="middle" class="font badge" fill="#FFFFFF">P0 高</text>
+  <text x="498" y="164" class="font card-title">实时交互与可见区任务</text>
+  <text x="434" y="188" class="font card-sub">可见页位图渲染、高倍局部切块、文本选区、跳转、保存</text>
+
+  <!-- P1 -->
+  <rect x="424" y="216" width="336" height="62" rx="8" fill="#ECFDF5" stroke="#6EE7B7" stroke-width="1.2" />
+  <rect x="434" y="226" width="54" height="22" rx="6" fill="#059669" />
+  <text x="461" y="241" text-anchor="middle" class="font badge" fill="#FFFFFF">P1 中</text>
+  <text x="498" y="242" class="font card-title">预取与导航辅助任务</text>
+  <text x="434" y="264" class="font card-sub">侧栏页面缩略图生成、同页多章节目录锚点解析</text>
+
+  <!-- P2 -->
+  <rect x="424" y="288" width="336" height="62" rx="8" fill="#F1F5F9" stroke="#CBD5E1" stroke-width="1.2" />
+  <rect x="434" y="298" width="54" height="22" rx="6" fill="#475569" />
+  <text x="461" y="313" text-anchor="middle" class="font badge" fill="#FFFFFF">P2 低</text>
+  <text x="498" y="314" class="font card-title">后台全文档扫描任务</text>
+  <text x="434" y="336" class="font card-sub">全文精确检索（可中止）、全文档批注摘要后台扫描</text>
+
+  <!-- Engine Base -->
+  <rect x="424" y="362" width="336" height="100" rx="8" fill="#FFFBEB" stroke="#FCD34D" stroke-width="1.2" />
+  <text x="438" y="384" class="font card-title" fill="#92400E">原生文档内核与图形引擎底座</text>
+  <text x="438" y="406" class="font card-sub">• PDFium：页面渲染、文本提取、表单填充、密码解锁</text>
+  <text x="438" y="426" class="font card-sub">• lopdf：页面重排/旋转、多 PDF 合并、逐页拆分与写回</text>
+  <text x="438" y="446" class="font card-sub">• lyon_tessellation：平滑矢量墨迹、图形与文本框排版</text>
+
+  <!-- Arrows Col 2 -> Col 3 -->
+  <line x1="776" y1="184" x2="816" y2="184" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow-slate)" />
+  <line x1="776" y1="274" x2="816" y2="274" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow-slate)" />
+  <line x1="776" y1="364" x2="816" y2="364" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow-slate)" />
+  <line x1="776" y1="436" x2="816" y2="436" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow-slate)" />
+
+  <!-- Column 3: Four Specialized Engines -->
+  <rect x="820" y="84" width="348" height="392" rx="12" fill="#FFFFFF" stroke="#DDD6FE" stroke-width="1.5" />
+  <rect x="820" y="84" width="348" height="40" rx="12" fill="#F5F3FF" />
+  <rect x="820" y="112" width="348" height="12" fill="#F5F3FF" />
+  <line x1="820" y1="124" x2="1168" y2="124" stroke="#DDD6FE" stroke-width="1" />
+  <text x="838" y="110" class="font col-title" fill="#5B21B6">四大本地与扩展能力引擎</text>
+
+  <rect x="836" y="138" width="316" height="72" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1" />
+  <text x="850" y="160" class="font card-title">离线词典查词引擎</text>
+  <text x="850" y="180" class="font card-sub">随包 SumatraDict 有序索引二分查找</text>
+  <text x="850" y="198" class="font card-sub">词形还原、音标显示、优先命中 UTF-8 TSV 词表</text>
+
+  <rect x="836" y="222" width="316" height="72" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1" />
+  <text x="850" y="244" class="font card-title">AI 翻译与双引擎 OCR</text>
+  <text x="850" y="264" class="font card-sub">OpenAI 兼容流式翻译 + 32 条 LRU 缓存</text>
+  <text x="850" y="282" class="font card-sub">Windows 本地 WinRT OCR / AI 视觉多模态模型</text>
+
+  <rect x="836" y="306" width="316" height="72" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1" />
+  <text x="850" y="328" class="font card-title">Markdown 出版级排版引擎</text>
+  <text x="850" y="348" class="font card-sub">comrak AST + 无损 Frontmatter + 三套双语模板</text>
+  <text x="850" y="366" class="font card-sub">离线 Mermaid CDP 2x/3x 渲染 + Typst 编译刷新</text>
+
+  <rect x="836" y="390" width="316" height="72" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1" />
+  <text x="850" y="412" class="font card-title">安全存储与增量更新引擎</text>
+  <text x="850" y="432" class="font card-sub">Windows DPAPI 加密批注草稿与 AI 密钥</text>
+  <text x="850" y="450" class="font card-sub">并发分块 SHA-256 + 可选 CNG ECDSA P-256 验签</text>
+
+  <!-- Bottom Performance Bar -->
+  <rect x="32" y="490" width="1136" height="50" rx="10" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2" />
+  <text x="145" y="512" text-anchor="middle" class="font metric-val" fill="#2563EB">~25.6 MB</text>
+  <text x="145" y="530" text-anchor="middle" class="font metric-lbl">便携压缩包（全内置核心）</text>
+  <line x1="259" y1="500" x2="259" y2="530" stroke="#E2E8F0" stroke-width="1" />
+
+  <text x="372" y="512" text-anchor="middle" class="font metric-val" fill="#059669">P95 ≤ 1.5 s</text>
+  <text x="372" y="530" text-anchor="middle" class="font metric-lbl">百页 10 MB PDF 首屏目标</text>
+  <line x1="486" y1="500" x2="486" y2="530" stroke="#E2E8F0" stroke-width="1" />
+
+  <text x="600" y="512" text-anchor="middle" class="font metric-val" fill="#059669">P95 ≤ 20 ms</text>
+  <text x="600" y="530" text-anchor="middle" class="font metric-lbl">预取滚动帧间隔目标</text>
+  <line x1="714" y1="500" x2="714" y2="530" stroke="#E2E8F0" stroke-width="1" />
+
+  <text x="827" y="512" text-anchor="middle" class="font metric-val" fill="#7C3AED">P95 ≤ 100 ms</text>
+  <text x="827" y="530" text-anchor="middle" class="font metric-lbl">离线查词响应目标</text>
+  <line x1="941" y1="500" x2="941" y2="530" stroke="#E2E8F0" stroke-width="1" />
+
+  <text x="1054" y="512" text-anchor="middle" class="font metric-val" fill="#D97706">≤ 350 MiB</text>
+  <text x="1054" y="530" text-anchor="middle" class="font metric-lbl">300 页文本 PDF 内存目标</text>
+</svg>

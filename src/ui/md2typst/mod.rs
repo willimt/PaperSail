@@ -15,7 +15,7 @@ use crate::md2typst::{
 use crate::preferences::{MarkdownPreferences, Preferences};
 use crate::settings_ui::{
     corners::{RADIUS, apply as apply_corners},
-    window::{attach_to_owner, native_handle},
+    window::{attach_to_owner, macos_traffic_light_position, native_handle},
 };
 use gpui::{
     AnyWindowHandle, App, Context, Div, Entity, ExternalPaths, FocusHandle, Focusable, FontWeight,
@@ -34,6 +34,15 @@ mod logs;
 mod metadata;
 mod templates;
 use batch::{Batch, OutputPlan, Scope};
+
+fn conversion_shortcut(key: &str) -> String {
+    let primary = if cfg!(target_os = "macos") {
+        "Cmd"
+    } else {
+        "Ctrl"
+    };
+    format!("{primary}+{key}")
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ActiveTab {
@@ -178,8 +187,8 @@ impl MarkdownWindow {
         );
         let options = WindowOptions {
             kind: WindowKind::Floating,
-            show: false,
-            focus: false,
+            show: !cfg!(windows),
+            focus: !cfg!(windows),
             display_id: display.map(|d| d.id()),
             window_bounds: Some(WindowBounds::Windowed(gpui::Bounds::new(
                 origin,
@@ -189,7 +198,7 @@ impl MarkdownWindow {
             titlebar: Some(gpui::TitlebarOptions {
                 title: Some(tr("Markdown 转 Typst / PDF").into()),
                 appears_transparent: true,
-                ..Default::default()
+                traffic_light_position: macos_traffic_light_position(),
             }),
             ..Default::default()
         };
@@ -759,7 +768,11 @@ impl MarkdownWindow {
                 }
                 if resolve_typst_binary(&md_prefs.typst_path).0.is_none() {
                     let _ = tx.send_blocking(Msg::PreflightFailed(
-                        tr("未找到 Typst（typst.exe），请先点击「自动下载 Typst」或手动指定路径。").into()
+                        tr(if cfg!(windows) {
+                            "未找到 Typst（typst.exe），请先点击「自动下载 Typst」或手动指定路径。"
+                        } else {
+                            "未找到 Typst（typst），请先点击「自动下载 Typst」或手动指定路径。"
+                        }).into()
                     ));
                     return;
                 }
@@ -974,11 +987,21 @@ impl MarkdownWindow {
         }
     }
 
+    pub(crate) fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_flag.store(true, Ordering::Relaxed);
+        window.remove_window();
+        let owner = self.owner;
+        App::defer(cx, move |cx| {
+            let _ = owner.update(cx, |_, w, _| w.activate_window());
+        });
+    }
+
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &event.keystroke;
         let m = k.modifiers;
+        let primary = crate::shortcuts::is_primary_modifier(&m);
         if m.alt
-            || m.platform
+            || crate::shortcuts::has_foreign_platform_modifier(&m)
             || self.title_input.read(cx).is_composing()
             || self.subtitle_input.read(cx).is_composing()
             || self.author_input.read(cx).is_composing()
@@ -986,7 +1009,7 @@ impl MarkdownWindow {
         {
             return;
         }
-        match (m.control, m.shift, k.key.as_str()) {
+        match (primary, m.shift, k.key.as_str()) {
             (true, false, "o") => {
                 if !event.is_held {
                     self.pick_markdown_files(cx);
@@ -1011,12 +1034,7 @@ impl MarkdownWindow {
             }
             (false, false, "escape") | (true, false, "w") => {
                 if !event.is_held {
-                    self.cancel_flag.store(true, Ordering::Relaxed);
-                    window.remove_window();
-                    let owner = self.owner;
-                    App::defer(cx, move |cx| {
-                        let _ = owner.update(cx, |_, w, _| w.activate_window());
-                    });
+                    self.close_window(window, cx);
                 }
             }
             (false, false, "tab") => window.focus_next(),
@@ -1314,7 +1332,7 @@ impl MarkdownWindow {
                             .gap(px(5.))
                             .child(
                                 ui_button("md-add-files", tr("添加…"), false, c)
-                                    .tooltip(self.text_tip("Ctrl+O".into()))
+                                    .tooltip(self.text_tip(conversion_shortcut("O")))
                                     .on_click(cx.listener(|w, _, _, cx| w.pick_markdown_files(cx))),
                             )
                             .when(!self.queue.is_empty() && self.batch.is_none(), |d| {
@@ -1492,7 +1510,7 @@ impl MarkdownWindow {
                     .when(!busy, |d| {
                         d.child(
                             ui_button("md-convert-one", tr("转换当前"), false, c)
-                                .tooltip(self.text_tip("Ctrl+Enter".into()))
+                                .tooltip(self.text_tip(conversion_shortcut("Enter")))
                                 .when(!can_convert, |d| d.opacity(0.5))
                                 .when(can_convert, |d| {
                                     d.on_click(cx.listener(|w, _, _, cx| {
@@ -1502,7 +1520,7 @@ impl MarkdownWindow {
                         )
                         .child(
                             ui_button("md-convert-all", tr("全部转换"), true, c)
-                                .tooltip(self.text_tip("Ctrl+Shift+Enter".into()))
+                                .tooltip(self.text_tip(conversion_shortcut("Shift+Enter")))
                                 .when(!can_convert, |d| d.opacity(0.5))
                                 .when(can_convert, |d| {
                                     d.on_click(
@@ -1668,7 +1686,7 @@ mod tests {
         assert!(conflict.contains("spec.v1.pdf"));
         let versions = [queued("a/spec.v1.md"), queued("b/spec.v2.md")];
         assert!(check_output_paths(&versions, Scope::All, &prefs).is_ok());
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         assert!(
             check_output_paths(
                 &[queued("a/Spec.md"), queued("b/spec.md")],
@@ -1679,7 +1697,16 @@ mod tests {
         );
     }
 
-    #[cfg(windows)]
+    #[test]
+    fn missing_folders_with_parent_segments_do_not_hide_duplicate_outputs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let one = tmp.path().join("missing/../out/spec.md");
+        let two = tmp.path().join("out/spec.markdown");
+        let files = [queued(one.to_str().unwrap()), queued(two.to_str().unwrap())];
+        assert!(check_output_paths(&files, Scope::All, &Default::default()).is_err());
+        assert!(!tmp.path().join("out").exists());
+    }
+
     #[test]
     fn aliases_cannot_claim_the_same_new_pdf_or_another_rows_previous_output() {
         use std::fs;
@@ -1689,10 +1716,13 @@ mod tests {
         fs::create_dir(&real).unwrap();
         // A regular Windows user may lack symlink privileges. The verbatim
         // and DOS forms of the same directory still exercise alias resolution.
+        #[cfg(windows)]
         let alias = match std::os::windows::fs::symlink_dir(&real, &alias) {
             Ok(()) => alias,
             Err(_) => real.canonicalize().unwrap(),
         };
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
         assert!(!crate::session::same_path(&real, &alias));
         let mut queue = [
             queued(real.join("spec.v1.md").to_str().unwrap()),

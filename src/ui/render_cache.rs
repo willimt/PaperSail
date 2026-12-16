@@ -4,6 +4,7 @@ pub(super) struct Raster {
     pub(super) label: String,
     pub(super) image: Arc<RenderImage>,
     pub(super) enhanced_text: bool,
+    pub(super) lcd_text: bool,
     pub(super) links: Rc<[PageLink]>,
     pub(super) notes: Vec<crate::pdf::notes::EmbeddedNote>,
     pub(super) marks: Vec<crate::pdf::highlights::EmbeddedMark>,
@@ -84,6 +85,7 @@ impl Raster {
             label: bitmap.label,
             image: Self::make_image(bitmap.width, bitmap.height, bitmap.bgra)?,
             enhanced_text: page.enhanced_text,
+            lcd_text: page.lcd_text,
             links: bitmap.links.into(),
             notes: bitmap.notes,
             marks: bitmap.marks,
@@ -100,6 +102,7 @@ impl Reader {
         mut window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
+        self.clear_link_preview(window.as_deref_mut(), cx);
         if let Some(reference) = &mut self.reference {
             reference.tiles.clear(window.as_deref_mut(), cx);
         }
@@ -119,7 +122,6 @@ impl Reader {
 
     pub(super) fn prepare_rasters(
         &mut self,
-        view: Viewport,
         layout_view: Viewport,
         fit_height: Option<f32>,
         window: &mut Window,
@@ -129,20 +131,16 @@ impl Reader {
         let nearby = visible.start.saturating_sub(1)..(visible.end + 1).min(self.count);
         let sizes = &self.sizes;
         let enhance_text = self.prefs.enhance_text;
+        let lcd_text = self.prefs.lcd_text;
         let page_view = |index: usize| {
-            if let Some(height) = fit_height {
-                let s = sizes[index];
-                Viewport {
-                    available_width: layout_view.available_width.min(height * (s.0 / s.1) as f32),
-                    ..layout_view
-                }
-            } else {
-                view
-            }
+            self.layout.sheets[index]
+                .margins
+                .page_view(sizes[index], layout_view, fit_height)
         };
         let is_current = |index: usize, raster: &Raster| {
             let actual = raster.image.size(0);
             raster.enhanced_text == enhance_text
+                && raster.lcd_text == lcd_text
                 && (u32::from(actual.width), u32::from(actual.height))
                     == page_view(index).raster_size(sizes[index])
         };
@@ -197,6 +195,7 @@ impl Reader {
             index,
             page_view(index),
             enhance_text,
+            lcd_text,
             hidden.clone(),
             prefetch,
         );

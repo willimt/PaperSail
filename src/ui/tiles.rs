@@ -211,7 +211,6 @@ impl TileCache {
 impl Reader {
     pub(super) fn prepare_tiles(
         &mut self,
-        view: Viewport,
         layout_view: Viewport,
         fit_height: Option<f32>,
         window: &mut Window,
@@ -225,16 +224,10 @@ impl Reader {
         let mut visible = Vec::new();
         for i in self.visible.clone() {
             let size_pt = self.sizes[i];
-            let page_view = if let Some(height) = fit_height {
-                Viewport {
-                    available_width: layout_view
-                        .available_width
-                        .min(height * (size_pt.0 / size_pt.1) as f32),
-                    ..layout_view
-                }
-            } else {
-                view
-            };
+            let page_view =
+                self.layout.sheets[i]
+                    .margins
+                    .page_view(size_pt, layout_view, fit_height);
             // Composite detail only over a preview with the same embedded
             // annotations. During a mask change, drop all old tiles before
             // displaying the replacement preview and its vector overlays.
@@ -246,12 +239,23 @@ impl Reader {
             {
                 let sheet = self.layout.sheets[i];
                 let origin = point(sheet.screen_left(self.viewport_width, pan), sheet.top - y);
+                // The clip window hides the margins of the enlarged sheet.
+                // They must not evict tiles covering the actual page content.
+                let x = (origin.x + sheet.inset_x()).max(0.);
+                let top = (origin.y + sheet.inset_y()).max(0.);
+                let right =
+                    (origin.x + sheet.inset_x() + sheet.visible_width()).min(self.viewport_width);
+                let bottom =
+                    (origin.y + sheet.inset_y() + sheet.visible_height()).min(self.viewport_height);
+                if x >= right || top >= bottom {
+                    continue;
+                }
                 visible_tiles(
                     i,
                     page_view.device_size(size_pt),
                     size(sheet.width, sheet.height),
-                    origin,
-                    size(self.viewport_width, self.viewport_height),
+                    point(origin.x - x, origin.y - top),
+                    size(right - x, bottom - top),
                     &mut visible,
                 );
             }
@@ -348,6 +352,7 @@ impl Reader {
             tile.page,
             tile.area,
             self.prefs.enhance_text,
+            self.prefs.lcd_text,
             hidden.clone(),
         );
         let task = cx.spawn(async move |this, cx| {

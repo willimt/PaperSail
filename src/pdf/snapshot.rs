@@ -63,7 +63,7 @@ impl PdfDocument {
             .transpose()?;
         let doc = copy.as_ref().unwrap_or(self);
         let area = snapshot_region(doc.page_size(page)?, bounds, dpi)?;
-        let bgra = doc.render_tile(page, area, false, &[])?;
+        let bgra = doc.render_tile(page, area, false, false, &[])?;
         Ok(Snapshot {
             width: area.width,
             height: area.height,
@@ -88,7 +88,7 @@ pub(super) fn check_fixture(doc: &PdfDocument) {
             };
             assert_eq!((cropped.width, cropped.height), expected_size);
             let full = doc
-                .render_for_screen(page, (area.page_width, area.page_height), false, &[])
+                .render_for_screen(page, (area.page_width, area.page_height), false, false, &[])
                 .unwrap();
             let mut differing = 0;
             for (row, data) in cropped

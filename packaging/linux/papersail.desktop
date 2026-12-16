@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=PaperSail
+GenericName=PDF Reader & AI Studio
+Comment=GPU-accelerated PDF reader, AI assistant, and Markdown to Typst/PDF studio
+Exec=papersail %F
+Icon=papersail
+Terminal=false
+Categories=Office;Viewer;
+MimeType=application/pdf;text/markdown;text/x-markdown;
+StartupNotify=true
+StartupWMClass=PaperSail

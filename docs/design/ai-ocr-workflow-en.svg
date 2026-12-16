@@ -1,0 +1,123 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 520" width="1200" height="520" role="img" aria-labelledby="ai-title-en">
+  <title id="ai-title-en">AI Selection Translation × Dual-Engine Region OCR × PDF Note Loop</title>
+  <defs>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#2563EB" />
+    </marker>
+    <marker id="arr-violet" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#7C3AED" />
+    </marker>
+    <marker id="arr-emerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#059669" />
+    </marker>
+    <style>
+      .font { font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif; }
+      .title { font-size: 20px; font-weight: 700; fill: #0F172A; }
+      .subtitle { font-size: 13px; fill: #475569; }
+      .h3 { font-size: 13.5px; font-weight: 700; fill: #0F172A; }
+      .p { font-size: 11.5px; fill: #334155; }
+      .tag { font-size: 11px; font-weight: 700; }
+    </style>
+  </defs>
+
+  <rect x="4" y="4" width="1192" height="512" rx="16" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.5" />
+
+  <text x="36" y="40" class="font title">AI Selection Translation × Dual-Engine Region OCR × PDF Note Loop</text>
+  <text x="36" y="62" class="font subtitle">Dual input tracks for selectable text &amp; scanned/formula regions, converging into an editable, note-savable reader surface</text>
+
+  <!-- Track 1 -->
+  <rect x="32" y="88" width="760" height="156" rx="12" fill="#FFFFFF" stroke="#BFDBFE" stroke-width="1.5" />
+  <rect x="48" y="100" width="154" height="22" rx="6" fill="#EFF6FF" stroke="#BFDBFE" />
+  <text x="125" y="115" text-anchor="middle" class="font tag" fill="#1D4ED8">TRACK A · TEXT SELECTION</text>
+
+  <rect x="48" y="134" width="212" height="94" rx="8" fill="#F8FAFC" stroke="#CBD5E1" />
+  <text x="62" y="156" class="font h3">1. Selection Trigger</text>
+  <text x="62" y="176" class="font p">• Floating selection toolbar</text>
+  <text x="62" y="194" class="font p">• Context menu or Alt+T</text>
+  <text x="62" y="212" class="font p">• Enforces PDF copy permissions</text>
+
+  <line x1="260" y1="181" x2="288" y2="181" stroke="#2563EB" stroke-width="1.8" marker-end="url(#arr-blue)" />
+
+  <rect x="292" y="134" width="224" height="94" rx="8" fill="#F8FAFC" stroke="#CBD5E1" />
+  <text x="306" y="156" class="font h3">2. Cleanup &amp; LRU Cache</text>
+  <text x="306" y="176" class="font p">• Joins line breaks &amp; hyphens</text>
+  <text x="306" y="194" class="font p">• Auto ZH ↔ EN detection</text>
+  <text x="306" y="212" class="font p">• Instant 32-entry LRU hit</text>
+
+  <line x1="516" y1="181" x2="544" y2="181" stroke="#2563EB" stroke-width="1.8" marker-end="url(#arr-blue)" />
+
+  <rect x="548" y="134" width="228" height="94" rx="8" fill="#EFF6FF" stroke="#93C5FD" />
+  <text x="562" y="156" class="font h3">3. OpenAI-Compatible Stream</text>
+  <text x="562" y="176" class="font p">• OpenAI / DeepSeek / OpenRouter</text>
+  <text x="562" y="194" class="font p">• Local Ollama (no key required)</text>
+  <text x="562" y="212" class="font p">• Key encrypted via Win DPAPI</text>
+
+  <!-- Track 2 -->
+  <rect x="32" y="264" width="760" height="224" rx="12" fill="#FFFFFF" stroke="#DDD6FE" stroke-width="1.5" />
+  <rect x="48" y="276" width="212" height="22" rx="6" fill="#F5F3FF" stroke="#DDD6FE" />
+  <text x="154" y="291" text-anchor="middle" class="font tag" fill="#6D28D9">TRACK B · REGION SNAPSHOT OCR</text>
+
+  <rect x="48" y="310" width="212" height="160" rx="8" fill="#F8FAFC" stroke="#CBD5E1" />
+  <text x="62" y="332" class="font h3">1. Clear Region Capture</text>
+  <text x="62" y="354" class="font p">• Alt+S dims only outer area</text>
+  <text x="62" y="374" class="font p">• 100% crisp inner viewport</text>
+  <text x="62" y="394" class="font p">• Sharp 240–300 DPI scaling</text>
+  <text x="62" y="414" class="font p">• Clamped at 2048 px max edge</text>
+  <text x="62" y="438" class="font p" fill="#64748B">Also copies / exports PNGs</text>
+
+  <line x1="260" y1="352" x2="290" y2="352" stroke="#059669" stroke-width="1.8" marker-end="url(#arr-emerald)" />
+  <line x1="260" y1="432" x2="290" y2="432" stroke="#7C3AED" stroke-width="1.8" marker-end="url(#arr-violet)" />
+
+  <rect x="294" y="310" width="276" height="74" rx="8" fill="#ECFDF5" stroke="#6EE7B7" />
+  <text x="308" y="332" class="font h3" fill="#065F46">Engine 1: Windows Local OCR (Offline)</text>
+  <text x="308" y="352" class="font p">WinRT OcrEngine + CJK spacing normalization</text>
+  <text x="308" y="370" class="font p">100% offline recognition; feeds text stream</text>
+
+  <rect x="294" y="396" width="276" height="74" rx="8" fill="#F5F3FF" stroke="#C4B5FD" />
+  <text x="308" y="418" class="font h3" fill="#5B21B6">Engine 2: Multimodal AI Vision</text>
+  <text x="308" y="438" class="font p">Sends crisp PNG directly to vision endpoint</text>
+  <text x="308" y="456" class="font p">Ideal for formulas, tables &amp; diagrams</text>
+
+  <rect x="588" y="338" width="188" height="104" rx="8" fill="#FFFBEB" stroke="#FCD34D" />
+  <text x="602" y="362" class="font h3" fill="#92400E">1-Click Engine Retry</text>
+  <text x="602" y="384" class="font p">Switch between Local OCR</text>
+  <text x="602" y="402" class="font p">and AI Vision right from</text>
+  <text x="602" y="420" class="font p">the result header badge on</text>
+  <text x="602" y="436" class="font p">the exact same capture</text>
+
+  <line x1="570" y1="347" x2="586" y2="365" stroke="#059669" stroke-width="1.5" marker-end="url(#arr-emerald)" />
+  <line x1="570" y1="433" x2="586" y2="415" stroke="#7C3AED" stroke-width="1.5" marker-end="url(#arr-violet)" />
+
+  <line x1="792" y1="181" x2="828" y2="210" stroke="#2563EB" stroke-width="2" marker-end="url(#arr-blue)" />
+  <line x1="792" y1="390" x2="828" y2="340" stroke="#7C3AED" stroke-width="2" marker-end="url(#arr-violet)" />
+
+  <!-- Right Column -->
+  <rect x="832" y="88" width="336" height="400" rx="12" fill="#FFFFFF" stroke="#6EE7B7" stroke-width="1.8" />
+  <rect x="832" y="88" width="336" height="42" rx="12" fill="#ECFDF5" />
+  <rect x="832" y="118" width="336" height="12" fill="#ECFDF5" />
+  <line x1="832" y1="130" x2="1168" y2="130" stroke="#A7F3D0" stroke-width="1" />
+  <text x="850" y="114" class="font h3" fill="#065F46">Result Surface (Popup / Docked Sidebar)</text>
+
+  <rect x="850" y="146" width="300" height="76" rx="8" fill="#F8FAFC" stroke="#CBD5E1" />
+  <text x="864" y="168" class="font h3">Flexible Display Modes</text>
+  <text x="864" y="188" class="font p">• Anchored inline popup beside selection</text>
+  <text x="864" y="206" class="font p">• Docked right sidebar (260–560 px wide)</text>
+
+  <rect x="850" y="234" width="300" height="96" rx="8" fill="#F8FAFC" stroke="#CBD5E1" />
+  <text x="864" y="256" class="font h3">Review, Edit &amp; History</text>
+  <text x="864" y="276" class="font p">• Live streaming with cancel &amp; retranslate</text>
+  <text x="864" y="294" class="font p">• Multiline result editor before saving</text>
+  <text x="864" y="312" class="font p">• Toggle source/PNG · 10-item history</text>
+
+  <rect x="850" y="344" width="142" height="58" rx="8" fill="#F1F5F9" stroke="#CBD5E1" />
+  <text x="921" y="368" text-anchor="middle" class="font h3">Copy Result</text>
+  <text x="921" y="388" text-anchor="middle" class="font p">Uses edited text</text>
+
+  <rect x="1004" y="344" width="146" height="58" rx="8" fill="#ECFDF5" stroke="#059669" stroke-width="1.3" />
+  <text x="1077" y="368" text-anchor="middle" class="font h3" fill="#065F46">Save as PDF Note</text>
+  <text x="1077" y="388" text-anchor="middle" class="font p">Anchored to region</text>
+
+  <rect x="850" y="414" width="300" height="58" rx="8" fill="#EFF6FF" stroke="#93C5FD" />
+  <text x="864" y="436" class="font h3" fill="#1E3A8A">Full PDF Annotation Integration</text>
+  <text x="864" y="456" class="font p">Undoable (Ctrl+Z) · DPAPI draft · Write-back</text>
+</svg>

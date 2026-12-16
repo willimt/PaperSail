@@ -361,17 +361,21 @@ pub(crate) fn write_frontmatter(
     meta: &DocumentMetadata,
 ) -> Result<HeaderRevision, String> {
     use same_file::Handle;
-    use std::{fs::File, io::Read, os::windows::fs::OpenOptionsExt};
+    #[cfg(windows)]
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::{fs::File, io::Read};
+    #[cfg(windows)]
     use windows::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ};
 
     // Protect the read/modify/write against in-place edits. Editors can still
     // replace the file, so check its identity again after staging our changes.
     let path = path.canonicalize().map_err(|e| e.to_string())?;
-    let mut source = File::options()
-        .read(true)
-        .share_mode((FILE_SHARE_READ | FILE_SHARE_DELETE).0)
-        .open(&path)
-        .map_err(|e| e.to_string())?;
+    let mut options = File::options();
+    #[cfg(windows)]
+    options.share_mode((FILE_SHARE_READ | FILE_SHARE_DELETE).0);
+    #[cfg(unix)]
+    options.write(true);
+    let mut source = options.read(true).open(&path).map_err(|e| e.to_string())?;
     let mut raw = String::new();
     source.read_to_string(&mut raw).map_err(|e| e.to_string())?;
     if header_revision(&raw) != expected {
@@ -379,15 +383,49 @@ pub(crate) fn write_frontmatter(
     }
     let updated = update_frontmatter(&raw, meta)?;
     let original = Handle::from_file(source).map_err(|e| e.to_string())?;
-    crate::preferences::write_atomic_checked(&path, updated.as_bytes(), || {
+    let recheck = || {
         if Handle::from_path(&path)? != original {
             return Err(std::io::Error::other(crate::i18n::tr(
                 "写回期间源文件已被替换，已停止写入。",
             )));
         }
+        // Unix readers cannot deny concurrent in-place writes as Windows does.
+        #[cfg(unix)]
+        if std::fs::read(&path)? != raw.as_bytes() {
+            return Err(std::io::Error::other(crate::tr_format!(
+                "写回期间源文件内容已更改，已停止写入。",
+                "The Markdown file changed while saving. No changes were written."
+            )));
+        }
         Ok(())
-    })
-    .map_err(|e| e.to_string())?;
+    };
+    #[cfg(windows)]
+    crate::preferences::write_atomic_checked(&path, updated.as_bytes(), recheck)
+        .map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+        let parent = path.parent().ok_or(crate::i18n::tr("目标文件路径无效"))?;
+        let mode = original
+            .as_file()
+            .metadata()
+            .map_err(|e| e.to_string())?
+            .permissions()
+            .mode();
+        let mut staged = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+        staged
+            .write_all(updated.as_bytes())
+            .and_then(|_| {
+                staged
+                    .as_file()
+                    .set_permissions(std::fs::Permissions::from_mode(mode & 0o777))
+            })
+            .and_then(|_| staged.as_file().sync_all())
+            .and_then(|_| recheck())
+            .map_err(|e| e.to_string())?;
+        staged.persist(&path).map_err(|e| e.to_string())?;
+    }
     Ok(header_revision(&updated))
 }
 
@@ -535,6 +573,18 @@ mod tests {
         write_frontmatter(&path, current, &meta).unwrap();
         let newer = std::fs::read_to_string(path).unwrap();
         assert!(newer.contains("title: Next # label\n"));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn updating_a_private_source_preserves_unix_file_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("private.md");
+        std::fs::write(&path, "Body").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        write_frontmatter(&path, None, &Default::default()).unwrap();
+        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
     }
 
     #[test]

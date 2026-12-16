@@ -68,7 +68,7 @@ fn clip(
 
 /// Shape and paint in the actual content bounds after GPUI lays out the row.
 /// The underlying PDF text and tooltip remain unchanged and non-editable.
-pub(super) fn line(hit: &SearchHit, colors: Colors) -> impl IntoElement + use<> {
+pub(in crate::ui) fn line(hit: &SearchHit, colors: Colors) -> impl IntoElement + use<> {
     let text: SharedString = hit.excerpt.clone().into();
     let range = hit.highlight.clone();
     canvas(

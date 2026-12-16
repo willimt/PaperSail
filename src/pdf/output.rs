@@ -1,31 +1,30 @@
-use super::PdfDocument;
+use super::{PdfDocument, original::Destination};
 use crate::i18n::tr;
 use same_file::Handle;
+#[cfg(windows)]
+use std::os::windows::fs::OpenOptionsExt;
 use std::{
     fs::File,
     io,
-    os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
 };
 use tempfile::TempDir;
+#[cfg(windows)]
 use windows::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ};
 
 /// Capture the destination immediately after the picker returns, before an
 /// export queues behind other PDF work or builds a temporary annotated PDF.
 pub(crate) struct OutputTarget {
     path: PathBuf,
-    old: Option<Handle>,
+    old: Option<Destination>,
 }
 
-fn existing(path: &Path) -> Result<Option<Handle>, String> {
-    // Identity detects a replacement but cannot detect in-place edits. Keep
-    // the destination open without write sharing through the final check.
-    match File::options()
-        .read(true)
-        .share_mode((FILE_SHARE_READ | FILE_SHARE_DELETE).0)
-        .open(path)
-        .and_then(Handle::from_file)
-    {
+fn existing(path: &Path) -> Result<Option<Destination>, String> {
+    // Deny write sharing on Windows. Unix compares a metadata snapshot too.
+    let mut options = File::options();
+    #[cfg(windows)]
+    options.share_mode((FILE_SHARE_READ | FILE_SHARE_DELETE).0);
+    match options.read(true).open(path).and_then(Destination::capture) {
         Ok(file) => Ok(Some(file)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(crate::tr_format!(
@@ -87,14 +86,15 @@ impl OutputTarget {
                             "Could not inspect the source file: {e}"
                         )
                     })?;
-                if source == *target {
+                if source == target.handle {
                     return Err(tr("目标与已打开的 PDF 指向同一文件，请选择其他文件名").into());
                 }
             }
         }
         for path in append {
             if crate::session::same_path(&self.path, path)
-                || self.old.as_ref() == Some(&Handle::from_path(path).map_err(|e| e.to_string())?)
+                || self.old.as_ref().map(|file| &file.handle)
+                    == Some(&Handle::from_path(path).map_err(|e| e.to_string())?)
             {
                 return Err(tr("输出文件与打开的文档或合并源文件相同，请选择新名称。").into());
             }
@@ -178,13 +178,14 @@ impl StagedOutput {
         {
             let drafts = profile()?.join("drafts");
             if drafts.try_exists().map_err(|e| e.to_string())? {
-                let key = super::graphics::draft_key_from_file(&dest, original.as_file(), None)
-                    .ok_or_else(|| {
-                        crate::tr_format!(
-                            "无法检查目标文档的批注草稿，请另选文件名。",
-                            "Could not check for a recovery draft. Choose another file name."
-                        )
-                    })?;
+                let key =
+                    super::graphics::draft_key_from_file(&dest, original.handle.as_file(), None)
+                        .ok_or_else(|| {
+                            crate::tr_format!(
+                                "无法检查目标文档的批注草稿，请另选文件名。",
+                                "Could not check for a recovery draft. Choose another file name."
+                            )
+                        })?;
                 if drafts.join(key).try_exists().map_err(|e| e.to_string())? {
                     return Err(crate::tr_format!(
                         "{} 有待恢复的批注草稿。请先打开该 PDF 处理草稿，或另选输出位置。",
@@ -198,21 +199,26 @@ impl StagedOutput {
             .path()
             .join("previous")
             .with_extension(dest.extension().unwrap_or_default());
-        if let Err(e) = super::original::replace(&dest, &path, &backup) {
-            // ReplaceFileW can move the old file before reporting an error.
-            if !matches!(backup.try_exists(), Ok(false)) {
-                let _ = directory.keep();
-                return Err(crate::tr_format!(
-                    "{e} 请检查原文件备份 {}。",
-                    "{e} Check for the previous file at {}.",
-                    backup.display()
-                ));
+        let outcome = match super::original::replace(&dest, &path, &backup, &original) {
+            Ok(outcome) => outcome,
+            Err(e) => {
+                // ReplaceFileW can move the old file before reporting an error.
+                if !matches!(backup.try_exists(), Ok(false)) {
+                    let _ = directory.keep();
+                    return Err(crate::tr_format!(
+                        "{e} 请检查原文件备份 {}。",
+                        "{e} Check for the previous file at {}.",
+                        backup.display()
+                    ));
+                }
+                return Err(e);
             }
-            return Err(e);
-        }
+        };
         // A rename can still win the race after the identity check. Only
         // remove the backup if it is the exact file we were allowed to replace.
-        if Handle::from_path(&backup).as_ref().ok() != Some(&original) {
+        if outcome.check_backup_identity
+            && Handle::from_path(&backup).as_ref().ok() != Some(&original.handle)
+        {
             let _ = directory.keep();
             return Err(crate::tr_format!(
                 "提交时目标文件发生变化，替换前的文件保留在 {}。",
@@ -234,9 +240,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("export.pdf");
         fs::write(&path, b"original").unwrap();
-        let writer = File::options().write(true).open(&path).unwrap();
-        assert!(OutputTarget::capture(&path).is_err());
-        drop(writer);
+        #[cfg(windows)]
+        {
+            let writer = File::options().write(true).open(&path).unwrap();
+            assert!(OutputTarget::capture(&path).is_err());
+            drop(writer);
+        }
 
         let target = OutputTarget::capture(&path).unwrap();
         let result = target.write(
@@ -245,6 +254,7 @@ mod tests {
             || false,
             |temp| {
                 assert_eq!(fs::read(&path).unwrap(), b"original");
+                #[cfg(windows)]
                 assert!(File::options().write(true).open(&path).is_err());
                 let other = dir.path().join("replaced.pdf");
                 fs::write(&other, b"newer document").unwrap();
@@ -269,6 +279,85 @@ mod tests {
             )
             .unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"approved replacement");
+    }
+
+    #[test]
+    fn pdf_export_rechecks_the_destination_after_inspecting_drafts() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("manual.pdf");
+        fs::write(&dest, b"original").unwrap();
+        let stage = OutputTarget::capture(&dest).unwrap().stage().unwrap();
+        let work = stage.path().parent().unwrap().to_path_buf();
+        fs::write(stage.path(), b"compiled").unwrap();
+        let result = stage.publish_with_profile(|| {
+            let updated = dir.path().join("edited.pdf");
+            fs::write(&updated, b"edited externally").unwrap();
+            fs::rename(updated, &dest).unwrap();
+            Ok(dir.path().to_path_buf())
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read(&dest).unwrap(), b"edited externally");
+        assert!(!work.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pdf_export_rejects_same_inode_and_same_size_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("manual.pdf");
+        fs::write(&dest, b"old").unwrap();
+        let stage = OutputTarget::capture(&dest).unwrap().stage().unwrap();
+        fs::write(stage.path(), b"export").unwrap();
+        fs::write(&dest, b"new").unwrap();
+        // Avoid depending on the timestamp resolution of the file system.
+        File::open(&dest)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH)
+            .unwrap();
+        assert!(stage.publish().is_err());
+        assert_eq!(fs::read(&dest).unwrap(), b"new");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replacement_respects_private_file_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("restricted.pdf");
+        fs::write(&dest, b"private").unwrap();
+        fs::set_permissions(&dest, fs::Permissions::from_mode(0o600)).unwrap();
+        let stage = OutputTarget::capture(&dest).unwrap().stage().unwrap();
+        fs::write(stage.path(), b"export").unwrap();
+        stage
+            .publish_with_profile(|| Ok(dir.path().to_owned()))
+            .unwrap();
+        assert_eq!(
+            fs::metadata(&dest).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
+    #[test]
+    fn canceled_and_failed_jobs_keep_existing_output_and_clean_temporary_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("output.pdf");
+        fs::write(&path, b"original").unwrap();
+        for canceled in [true, false] {
+            let result = OutputTarget::capture(&path).unwrap().stage_and_publish(
+                || canceled,
+                |file| {
+                    file.write_all(b"partial").unwrap();
+                    if canceled {
+                        Ok(())
+                    } else {
+                        Err("write failed".into())
+                    }
+                },
+            );
+            assert!(result.is_err());
+            assert_eq!(fs::read(&path).unwrap(), b"original");
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        }
     }
 
     #[test]

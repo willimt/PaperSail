@@ -5,12 +5,6 @@ use crate::{
     ui::Reader,
 };
 use gpui::{App, Context, Div, FontWeight, Stateful, Window, div, prelude::*, px, rgb};
-use windows::Win32::{
-    Foundation::{COLORREF, HWND},
-    UI::Controls::Dialogs::{
-        CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW, ChooseColorW, CommDlgExtendedError,
-    },
-};
 
 #[derive(Clone, Copy)]
 enum Channel {
@@ -155,32 +149,16 @@ fn open_picker(dark: bool, channel: Channel, color: u32, window: &mut Window, cx
         return;
     };
     settings.update(cx, |s, cx| {
-        let Some(mut swatches) = s.picker_swatches.take() else {
+        if s.picking_color {
             return;
-        };
-        // A common dialog pumps a native event loop. Keep that loop off the
-        // GPUI thread and commit only if its owning settings view still exists.
-        let task = cx.background_executor().spawn(async move {
-            let mut dialog = CHOOSECOLORW {
-                lStructSize: std::mem::size_of::<CHOOSECOLORW>() as u32,
-                hwndOwner: HWND::default(),
-                rgbResult: COLORREF(swap_red_blue(color)),
-                lpCustColors: swatches.as_mut_ptr(),
-                Flags: CC_RGBINIT | CC_FULLOPEN,
-                ..Default::default()
-            };
-            let result = if unsafe { ChooseColorW(&mut dialog) }.as_bool() {
-                Ok(Some(swap_red_blue(dialog.rgbResult.0)))
-            } else {
-                let code = unsafe { CommDlgExtendedError() }.0;
-                if code == 0 { Ok(None) } else { Err(code) }
-            };
-            (swatches, result)
-        });
+        }
+        s.picking_color = true;
+        let prefs = s.reader.read(cx).prefs.clone();
+        let dialog = crate::color_picker::pick(window, cx, &prefs, color);
         cx.spawn(async move |this, cx| {
-            let (swatches, result) = task.await;
+            let result = dialog.await;
             let _ = this.update(cx, |s, cx| {
-                s.picker_swatches = Some(swatches);
+                s.picking_color = false;
                 s.reader.update(cx, |r, cx| match result {
                     Ok(Some(new_color)) if new_color != color => r.set_preference(cx, |p| {
                         let variant = p.custom_theme.variant_mut(dark);
@@ -189,10 +167,10 @@ fn open_picker(dark: bool, channel: Channel, color: u32, window: &mut Window, cx
                             Channel::Accent => variant.accent = new_color,
                         }
                     }),
-                    Err(code) => {
+                    Err(error) => {
                         r.message = crate::tr_format!(
-                            "无法打开颜色选择器（{code}）。",
-                            "Could not open the color picker ({code})."
+                            "无法打开颜色选择器（{error}）。",
+                            "Could not open the color picker ({error})."
                         );
                         cx.notify();
                     }
@@ -202,9 +180,4 @@ fn open_picker(dark: bool, channel: Channel, color: u32, window: &mut Window, cx
         })
         .detach();
     });
-}
-
-// COLORREF stores red in its least significant byte; GPUI uses 0xRRGGBB.
-fn swap_red_blue(color: u32) -> u32 {
-    color.swap_bytes() >> 8
 }

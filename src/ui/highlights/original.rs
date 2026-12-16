@@ -3,6 +3,9 @@ use crate::i18n::tr;
 
 impl Reader {
     pub(in crate::ui) fn save_original(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.count == 0 || self.opening || self.unlock.is_some() {
+            return;
+        }
         if self.draft_recovery_blocked() {
             self.annotations.save_error = Some(crate::tr_format!(
                 "原批注草稿未能恢复，写回会使它失效。请将当前修改另存为副本。",
@@ -112,7 +115,11 @@ impl Reader {
                         r.selection = Default::default();
                         r.dismiss_search(cx);
                         r.message.clear();
+                        r.markup.reset_summary();
                         r.restore_markup_draft(next_draft, cx);
+                        if r.annotations_sidebar_open() {
+                            r.load_summary(cx);
+                        }
                         let mut message = tr("已保存到原文件。").to_owned();
                         if let Err(error) = cleanup {
                             message.push(' ');

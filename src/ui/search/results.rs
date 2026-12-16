@@ -4,7 +4,7 @@ use crate::ui::reference::ReferenceTarget;
 use gpui::{prelude::*, *};
 use std::ops::Range;
 
-mod preview;
+pub(in crate::ui) mod preview;
 
 fn match_style(c: Colors) -> HighlightStyle {
     HighlightStyle {
@@ -106,12 +106,7 @@ impl Reader {
                     .text_center()
                     .text_sm()
                     .text_color(c.muted)
-                    .child(
-                        div()
-                            .font_family("Segoe MDL2 Assets")
-                            .text_lg()
-                            .child("\u{e721}"),
-                    )
+                    .child(crate::icons::icon("\u{e721}", 18.))
                     .child(label)
                     .when(filtered, |d| {
                         d.child(

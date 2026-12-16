@@ -77,12 +77,12 @@ impl ViewMode {
         }
     }
 
-    pub(crate) const fn shortcut(self) -> &'static str {
+    pub(crate) const fn shortcut_action(self) -> crate::shortcuts::ShortcutAction {
         match self {
-            Self::Continuous => "Ctrl+1",
-            Self::Single => "Ctrl+2",
-            Self::Facing => "Ctrl+3",
-            Self::Cover => "Ctrl+4",
+            Self::Continuous => crate::shortcuts::ShortcutAction::ViewContinuous,
+            Self::Single => crate::shortcuts::ShortcutAction::ViewSingle,
+            Self::Facing => crate::shortcuts::ShortcutAction::ViewFacing,
+            Self::Cover => crate::shortcuts::ShortcutAction::ViewCover,
         }
     }
 }
@@ -123,6 +123,98 @@ impl Default for MarkdownPreferences {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AiTargetLanguage {
+    #[default]
+    Auto,
+    ZhCn,
+    En,
+}
+
+impl AiTargetLanguage {
+    pub(crate) const ALL: [Self; 3] = [Self::Auto, Self::ZhCn, Self::En];
+
+    pub(crate) const fn source_label(self) -> &'static str {
+        match self {
+            Self::Auto => "自动互译",
+            Self::ZhCn => "简体中文",
+            Self::En => "English",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AiOcrEngine {
+    #[default]
+    WindowsLocal,
+    AiVision,
+}
+
+impl AiOcrEngine {
+    pub(crate) const ALL: [Self; 2] = [Self::WindowsLocal, Self::AiVision];
+
+    pub(crate) const fn source_label(self) -> &'static str {
+        match self {
+            Self::WindowsLocal => {
+                if cfg!(target_os = "macos") {
+                    "Apple Vision 本地 OCR"
+                } else if cfg!(target_os = "linux") {
+                    "Tesseract 本地 OCR"
+                } else {
+                    "Windows 本地 OCR"
+                }
+            }
+            Self::AiVision => "AI 视觉模型",
+        }
+    }
+}
+
+pub(crate) fn default_ui_font() -> &'static str {
+    if cfg!(target_os = "macos") {
+        ".SystemUIFont"
+    } else if cfg!(target_os = "linux") {
+        "Sans"
+    } else {
+        "Segoe UI"
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AiPreferences {
+    pub base_url: String,
+    pub model: String,
+    pub target_language: AiTargetLanguage,
+    pub system_prompt: String,
+    pub selection_toolbar: bool,
+    pub open_in_sidebar: bool,
+    pub ocr_engine: AiOcrEngine,
+    pub ocr_language: String,
+    pub vision_model: String,
+    pub sidebar_width: Option<u16>,
+    pub timeout_secs: u16,
+}
+
+impl Default for AiPreferences {
+    fn default() -> Self {
+        Self {
+            base_url: String::new(),
+            model: String::new(),
+            target_language: AiTargetLanguage::Auto,
+            system_prompt: String::new(),
+            selection_toolbar: true,
+            open_in_sidebar: false,
+            ocr_engine: AiOcrEngine::WindowsLocal,
+            ocr_language: String::new(),
+            vision_model: String::new(),
+            sidebar_width: None,
+            timeout_secs: 60,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
@@ -137,6 +229,7 @@ pub struct Preferences {
     pub default_zoom: u16,
     pub default_view: ViewMode,
     pub enhance_text: bool,
+    pub lcd_text: bool,
     pub sidebar_width: Option<u16>,
     pub highlight_color: HighlightColor,
     pub pen_color: usize,
@@ -148,12 +241,18 @@ pub struct Preferences {
     pub show_phonetic: bool,
     pub match_lemma: bool,
     pub markdown: MarkdownPreferences,
+    pub ai: AiPreferences,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::shortcuts::ShortcutOverrides::is_empty"
+    )]
+    pub shortcuts: crate::shortcuts::ShortcutOverrides,
 }
 
 impl Default for Preferences {
     fn default() -> Self {
         Self {
-            ui_font: "Segoe UI".into(),
+            ui_font: default_ui_font().into(),
             ui_font_size: 10.,
             language: crate::i18n::Language::default(),
             update_feed: crate::update::default_feed().into(),
@@ -164,6 +263,7 @@ impl Default for Preferences {
             default_zoom: 100,
             default_view: ViewMode::Continuous,
             enhance_text: true,
+            lcd_text: false,
             sidebar_width: None,
             highlight_color: HighlightColor::Yellow,
             pen_color: 0,
@@ -175,6 +275,8 @@ impl Default for Preferences {
             show_phonetic: true,
             match_lemma: true,
             markdown: MarkdownPreferences::default(),
+            ai: AiPreferences::default(),
+            shortcuts: Default::default(),
         }
     }
 }
@@ -198,6 +300,7 @@ const AUXILIARY_FILES: &[&str] = &[
     "last-update-check",
     "ecdict-en-zh-v1.tsv",
     "session.invalid.json",
+    "ai-secret.bin",
 ];
 const CUSTOM_DICTIONARIES: [&str; 2] = ["dictionary.local", "dictionary.tsv"];
 pub(crate) const SIGNATURE_FILES: [&str; 3] = [
@@ -420,6 +523,32 @@ fn starts_with_profile_case_insensitive(path: &Path, prefix: &Path) -> bool {
     true
 }
 
+fn default_user_data_base() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        env::var_os("LOCALAPPDATA").map(PathBuf::from)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        env::var_os("HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .map(|h| h.join("Library").join("Application Support"))
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| {
+                env::var_os("HOME")
+                    .map(PathBuf::from)
+                    .filter(|p| p.is_absolute())
+                    .map(|h| h.join(".local").join("share"))
+            })
+    }
+}
+
 fn resolve_data_dir() -> Result<PathBuf, String> {
     if let Some(path) = data_dir_override() {
         let path = PathBuf::from(path);
@@ -475,12 +604,29 @@ fn resolve_data_dir() -> Result<PathBuf, String> {
             .map(profile_directory),
         );
     }
-    #[cfg(not(windows))]
-    directories.extend(
-        env::var_os("LOCALAPPDATA")
+    #[cfg(target_os = "macos")]
+    if let Some(home) = env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+    {
+        directories.push(profile_directory(
+            home.join("Library").join("Application Support"),
+        ));
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if let Some(xdg) = env::var_os("XDG_DATA_HOME")
             .map(PathBuf::from)
-            .map(profile_directory),
-    );
+            .filter(|p| p.is_absolute())
+        {
+            directories.push(profile_directory(xdg));
+        } else if let Some(home) = env::var_os("HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+        {
+            directories.push(profile_directory(home.join(".local").join("share")));
+        }
+    }
     directories.dedup();
     #[cfg(windows)]
     let portable = env::current_exe()
@@ -746,7 +892,7 @@ impl Preferences {
             {
                 return prefs.language;
             }
-        } else if let Some(local) = env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+        } else if let Some(local) = default_user_data_base() {
             for folder in ["PaperSail", "FolioFerry", "PaperRipple"] {
                 let p = local.join(folder).join("preferences.json");
                 if let Ok(bytes) = fs::read(&p)
@@ -803,7 +949,7 @@ impl Preferences {
             || prefs.ui_font.len() > 256
             || prefs.ui_font.chars().any(char::is_control)
         {
-            prefs.ui_font = "Segoe UI".into();
+            prefs.ui_font = default_ui_font().into();
         }
         prefs.ui_font_size = prefs.ui_font_size.clamp(
             crate::typography::UI_MIN as f32,
@@ -1043,10 +1189,17 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let file = directory.path().join("preferences.json");
         fs::write(&file, r#"{"default_zoom":125}"#).unwrap();
-        assert!(Preferences::load_at(&file, false).unwrap().enhance_text);
-        Preferences::update_at(directory.path(), |p| p.enhance_text = false).unwrap();
+        let initial = Preferences::load_at(&file, false).unwrap();
+        assert!(initial.enhance_text);
+        assert!(!initial.lcd_text);
+        Preferences::update_at(directory.path(), |p| {
+            p.enhance_text = false;
+            p.lcd_text = true;
+        })
+        .unwrap();
         let saved = Preferences::load_at(&file, false).unwrap();
         assert!(!saved.enhance_text);
+        assert!(saved.lcd_text);
         assert_eq!(saved.default_zoom, 125);
     }
 
@@ -1056,7 +1209,7 @@ mod tests {
             serde_json::from_str(r#"{"default_zoom":125,"lookup_enabled":true}"#).unwrap();
         assert!(old.remember_position && old.restore_on_startup);
         assert_eq!(old.default_zoom, 125);
-        assert_eq!(old.ui_font, "Segoe UI");
+        assert_eq!(old.ui_font, default_ui_font());
         assert_eq!(old.ui_font_size, 10.);
         assert!(old.lookup_enabled);
         assert_eq!(old.highlight_color, HighlightColor::Yellow);
@@ -1220,5 +1373,41 @@ mod tests {
             b"active dictionary"
         );
         assert_eq!(choose().unwrap().as_ref(), Some(current));
+    }
+
+    #[test]
+    fn preferences_without_ai_field_deserialize_defaults_and_omit_api_key() {
+        let legacy: Preferences = serde_json::from_str(r#"{"default_zoom":125}"#).unwrap();
+        assert_eq!(legacy.ai, AiPreferences::default());
+        assert!(legacy.ai.selection_toolbar);
+        assert_eq!(legacy.ai.target_language, AiTargetLanguage::Auto);
+        assert_eq!(legacy.ai.ocr_engine, AiOcrEngine::WindowsLocal);
+        assert!(legacy.ai.ocr_language.is_empty());
+        assert!(legacy.ai.vision_model.is_empty());
+        let json = serde_json::to_value(&legacy).unwrap();
+        let ai = json["ai"].as_object().unwrap();
+        assert!(!ai.contains_key("api_key"));
+    }
+
+    #[test]
+    fn ai_ocr_preferences_preserve_legacy_json_and_round_trip() {
+        let partial: Preferences = serde_json::from_str(
+            r#"{"ai":{"base_url":"https://api.openai.com/v1","model":"gpt-4o-mini"}}"#,
+        )
+        .unwrap();
+        assert_eq!(partial.ai.ocr_engine, AiOcrEngine::WindowsLocal);
+        assert_eq!(partial.ai.ocr_language, "");
+        assert_eq!(partial.ai.vision_model, "");
+
+        assert!(!partial.ai.open_in_sidebar);
+
+        let custom: Preferences = serde_json::from_str(
+            r#"{"ai":{"open_in_sidebar":true,"ocr_engine":"ai_vision","ocr_language":"zh-Hans-CN","vision_model":"qwen2.5vl"}}"#,
+        )
+        .unwrap();
+        assert!(custom.ai.open_in_sidebar);
+        assert_eq!(custom.ai.ocr_engine, AiOcrEngine::AiVision);
+        assert_eq!(custom.ai.ocr_language, "zh-Hans-CN");
+        assert_eq!(custom.ai.vision_model, "qwen2.5vl");
     }
 }

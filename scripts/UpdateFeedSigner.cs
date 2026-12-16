@@ -13,18 +13,23 @@ public static class UpdateFeedSigner
         0x42, 0x00,
     };
 
+    private static CngKey ImportPkcs8(byte[] pkcs8)
+    {
+        return CngKey.Import(pkcs8, CngKeyBlobFormat.Pkcs8PrivateBlob);
+    }
+
     public static void VerifyPublicKeyMatches(string expectedPublicKeyBase64, string pkcs8KeyBase64)
     {
         if (string.IsNullOrWhiteSpace(expectedPublicKeyBase64))
         {
-            throw new System.ArgumentException("Expected public key is required.", nameof(expectedPublicKeyBase64));
+            throw new ArgumentException("Expected public key is required.", "expectedPublicKeyBase64");
         }
         if (string.IsNullOrWhiteSpace(pkcs8KeyBase64))
         {
-            throw new System.ArgumentException("PKCS#8 private key is required.", nameof(pkcs8KeyBase64));
+            throw new ArgumentException("PKCS#8 private key is required.", "pkcs8KeyBase64");
         }
 
-        byte[] expectedBytes = System.Convert.FromBase64String(expectedPublicKeyBase64.Trim());
+        byte[] expectedBytes = Convert.FromBase64String(expectedPublicKeyBase64.Trim());
         byte[] expectedPoint;
         if (expectedBytes.Length == 91)
         {
@@ -32,11 +37,11 @@ public static class UpdateFeedSigner
             {
                 if (expectedBytes[i] != P256SpkiPrefix[i])
                 {
-                    throw new System.InvalidOperationException("Expected public key does not use a valid P-256 SPKI header.");
+                    throw new InvalidOperationException("Expected public key does not use a valid P-256 SPKI header.");
                 }
             }
             expectedPoint = new byte[65];
-            System.Buffer.BlockCopy(expectedBytes, P256SpkiPrefix.Length, expectedPoint, 0, 65);
+            Buffer.BlockCopy(expectedBytes, P256SpkiPrefix.Length, expectedPoint, 0, 65);
         }
         else if (expectedBytes.Length == 65)
         {
@@ -44,30 +49,34 @@ public static class UpdateFeedSigner
         }
         else
         {
-            throw new System.InvalidOperationException(
+            throw new InvalidOperationException(
                 "Expected public key must be 91-byte SPKI or 65-byte SEC1 uncompressed P-256 key.");
         }
 
         if (expectedPoint[0] != 0x04)
         {
-            throw new System.InvalidOperationException("Expected public key is not an uncompressed P-256 point.");
+            throw new InvalidOperationException("Expected public key is not an uncompressed P-256 point.");
         }
 
-        byte[] pkcs8 = System.Convert.FromBase64String(pkcs8KeyBase64.Trim());
-        using (var ecdsa = System.Security.Cryptography.ECDsa.Create())
+        byte[] pkcs8 = Convert.FromBase64String(pkcs8KeyBase64.Trim());
+        using (CngKey key = ImportPkcs8(pkcs8))
+        using (ECDsaCng ecdsa = new ECDsaCng(key))
         {
-            ecdsa.ImportPkcs8PrivateKey(pkcs8, out _);
-            var parameters = ecdsa.ExportParameters(false);
+            if (key.AlgorithmGroup != CngAlgorithmGroup.ECDsa || key.KeySize != 256)
+            {
+                throw new InvalidOperationException("Derived signing key is not ECDSA P-256.");
+            }
+            ECParameters parameters = ecdsa.ExportParameters(false);
             if (parameters.Q.X == null || parameters.Q.Y == null ||
                 parameters.Q.X.Length != 32 || parameters.Q.Y.Length != 32)
             {
-                throw new System.InvalidOperationException("Derived signing public key is not P-256.");
+                throw new InvalidOperationException("Derived signing public key is not P-256.");
             }
 
             byte[] actualPoint = new byte[65];
             actualPoint[0] = 0x04;
-            System.Buffer.BlockCopy(parameters.Q.X, 0, actualPoint, 1, 32);
-            System.Buffer.BlockCopy(parameters.Q.Y, 0, actualPoint, 33, 32);
+            Buffer.BlockCopy(parameters.Q.X, 0, actualPoint, 1, 32);
+            Buffer.BlockCopy(parameters.Q.Y, 0, actualPoint, 33, 32);
 
             int diff = 0;
             for (int i = 0; i < 65; i++)
@@ -76,7 +85,7 @@ public static class UpdateFeedSigner
             }
             if (diff != 0)
             {
-                throw new System.InvalidOperationException("Configured update public key does not match UPDATE_SIGNING_KEY.");
+                throw new InvalidOperationException("Configured update public key does not match UPDATE_SIGNING_KEY.");
             }
         }
     }
@@ -85,10 +94,11 @@ public static class UpdateFeedSigner
     {
         byte[] payload = File.ReadAllBytes(manifestPath);
         byte[] keyBytes = Convert.FromBase64String(pkcs8KeyBase64.Trim());
-        using (ECDsa ecdsa = ECDsa.Create())
+        using (CngKey key = ImportPkcs8(keyBytes))
+        using (ECDsaCng ecdsa = new ECDsaCng(key))
         {
-            ecdsa.ImportPkcs8PrivateKey(keyBytes, out _);
-            byte[] sig = ecdsa.SignData(payload, HashAlgorithmName.SHA256);
+            ecdsa.HashAlgorithm = CngAlgorithm.Sha256;
+            byte[] sig = ecdsa.SignData(payload);
             if (sig.Length != 64)
             {
                 throw new InvalidOperationException("Unexpected ECDSA P-256 signature length: " + sig.Length);

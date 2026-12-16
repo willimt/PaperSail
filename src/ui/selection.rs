@@ -5,6 +5,29 @@ use crate::pdf::selection::{SelectionQuery, TextPoint, TextSelection};
 mod menu;
 
 #[derive(Clone, Copy)]
+enum CopyMode {
+    Original,
+    Smart,
+}
+
+impl CopyMode {
+    fn text(self, selected: &TextSelection) -> Result<Option<String>, String> {
+        if selected.text.is_empty() {
+            return Ok(None);
+        }
+        if !selected.can_copy {
+            return Err(tr("此 PDF 的权限限制了文字复制。").into());
+        }
+        // Paragraph cleanup is entirely local. Never send or truncate copied text.
+        let text = match self {
+            Self::Original => selected.text.clone(),
+            Self::Smart => crate::ai::text::clean_pdf_paragraph(&selected.text),
+        };
+        Ok((!text.is_empty()).then_some(text))
+    }
+}
+
+#[derive(Clone, Copy)]
 enum LookupAction {
     DoubleClick(Point<Pixels>),
     Manual(Point<Pixels>),
@@ -26,23 +49,31 @@ pub(super) struct Selection {
     pub(super) desired: Option<SelectionQuery>,
     pub(super) result: Option<TextSelection>,
     pub(super) error: Option<String>,
-    task: Option<Task<()>>,
-    copy_requested: bool,
+    pub(super) task: Option<Task<()>>,
+    copy_requested: Option<CopyMode>,
     mark_requested: Option<crate::pdf::highlights::TextStyle>,
     pending_lookup: Option<LookupAction>,
-    menu_at: Option<Point<Pixels>>,
+    pub(super) toolbar_pending: Option<Point<Pixels>>,
+    pub(super) translate_requested: Option<Option<Point<Pixels>>>,
+    pub(super) menu_at: Option<Point<Pixels>>,
     menu_reference: Option<menu::MenuReference>,
     menu_selected: usize,
     mark_color: Option<[u8; 3]>,
 }
 
 impl Selection {
+    pub(super) fn pressed(&self) -> bool {
+        self.press.is_some()
+    }
+
     pub(super) fn end_gesture(&mut self) {
         self.press = None;
         self.pending_lookup = None;
+        self.toolbar_pending = None;
+        self.translate_requested = None;
         self.menu_at = None;
         self.menu_reference = None;
-        self.copy_requested = false;
+        self.copy_requested = None;
         self.mark_requested = None;
     }
 
@@ -92,6 +123,7 @@ impl Reader {
         let selected = self.selection.result.take().unwrap();
         let color = self.mark_color_for(style);
         self.selection = Selection::default();
+        self.hide_selection_toolbar();
         self.definition = None;
         self.add_highlight(selected.pages, style, color, cx);
     }
@@ -104,16 +136,35 @@ impl Reader {
     }
 
     pub(super) fn copy_selection(&mut self, cx: &mut Context<Self>) {
+        self.copy_with(CopyMode::Original, cx);
+    }
+
+    pub(super) fn can_smart_copy(&self) -> bool {
+        self.selection
+            .result
+            .as_ref()
+            .is_some_and(|s| s.can_copy && !s.text.is_empty())
+    }
+
+    pub(super) fn smart_copy_selection(&mut self, cx: &mut Context<Self>) {
+        self.copy_with(CopyMode::Smart, cx);
+    }
+
+    fn copy_with(&mut self, mode: CopyMode, cx: &mut Context<Self>) {
         // A key press immediately after mouse-up must copy the final extent.
         if self.selection.task.is_some() {
-            self.selection.copy_requested = true;
+            self.selection.copy_requested = Some(mode);
         } else if let Some(value) = &self.selection.result {
-            if !value.can_copy && !value.text.is_empty() {
-                self.selection.error = Some(tr("此 PDF 的权限限制了文字复制。").into());
-                cx.notify();
-            } else if !value.text.is_empty() {
-                cx.write_to_clipboard(ClipboardItem::new_string(value.text.clone()));
+            match mode.text(value) {
+                Ok(None) => return,
+                Ok(Some(text)) => {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    self.selection.toolbar_pending = None;
+                    self.hide_selection_toolbar();
+                }
+                Err(error) => self.selection.error = Some(error),
             }
+            cx.notify();
         }
     }
 
@@ -199,6 +250,13 @@ impl Reader {
         self.drag_to(event.position, cx);
         let press = self.selection.press.take().unwrap();
         if press.dragging {
+            if self.prefs.ai.selection_toolbar {
+                if self.selection.task.is_some() {
+                    self.selection.toolbar_pending = Some(event.position);
+                } else {
+                    self.show_selection_toolbar(event.position, cx);
+                }
+            }
             cx.stop_propagation();
             return;
         }
@@ -240,7 +298,18 @@ impl Reader {
                 .prefs
                 .lookup_enabled
                 .then_some(LookupAction::DoubleClick(event.position));
+            if !self.prefs.lookup_enabled && self.prefs.ai.selection_toolbar {
+                self.selection.toolbar_pending = Some(event.position);
+            }
             self.request_selection(SelectionQuery::Word(end), cx);
+            if !self.prefs.lookup_enabled
+                && self.prefs.ai.selection_toolbar
+                && self.selection.task.is_none()
+                && self.has_selection()
+                && let Some(pos) = self.selection.toolbar_pending.take()
+            {
+                self.show_selection_toolbar(pos, cx);
+            }
         }
     }
 
@@ -273,6 +342,16 @@ impl Reader {
                 } else {
                     // A lost native capture must not carry a drag into the next click.
                     r.sidebar_drag = None;
+                    cx.notify();
+                }
+                cx.stop_propagation();
+                return;
+            }
+            if r.translation.sidebar_drag.is_some() {
+                if event.pressed_button == Some(MouseButton::Left) {
+                    r.resize_translation_sidebar(event.position.x, w, false, cx);
+                } else {
+                    r.translation.sidebar_drag = None;
                     cx.notify();
                 }
                 cx.stop_propagation();
@@ -312,6 +391,11 @@ impl Reader {
             }
             if event.button == MouseButton::Left && r.sidebar_drag.is_some() {
                 r.resize_sidebar(event.position.x, w, true, cx);
+                cx.stop_propagation();
+                return;
+            }
+            if event.button == MouseButton::Left && r.translation.sidebar_drag.is_some() {
+                r.resize_translation_sidebar(event.position.x, w, true, cx);
                 cx.stop_propagation();
                 return;
             }
@@ -407,18 +491,34 @@ impl Reader {
                             if let Some(action) = r.selection.pending_lookup.take() {
                                 r.apply_lookup(action, cx);
                             }
-                            if std::mem::take(&mut r.selection.copy_requested) {
-                                r.copy_selection(cx);
+                            if let Some(mode) = r.selection.copy_requested.take() {
+                                r.copy_with(mode, cx);
                             }
                             if let Some(style) = r.selection.mark_requested.take() {
                                 r.mark_selection_with(style, cx);
                             }
+                            if let Some(anchor) = r.selection.translate_requested.take() {
+                                r.translate_selection_at(anchor, cx);
+                            }
+                            if let Some(anchor) = r.selection.toolbar_pending.take()
+                                && !r
+                                    .selection
+                                    .result
+                                    .as_ref()
+                                    .is_none_or(|s| s.text.is_empty())
+                                && r.selection.menu_at.is_none()
+                                && r.definition.is_none()
+                            {
+                                r.show_selection_toolbar(anchor, cx);
+                            }
                         }
                         Err(error) => {
                             r.selection.result = None;
-                            r.selection.copy_requested = false;
+                            r.selection.copy_requested = None;
                             r.selection.mark_requested = None;
                             r.selection.pending_lookup = None;
+                            r.selection.toolbar_pending = None;
+                            r.selection.translate_requested = None;
                             r.selection.error = Some(error);
                         }
                     }
@@ -555,7 +655,7 @@ fn merge_selection_rects(
 
 #[cfg(test)]
 mod tests {
-    use super::merge_selection_rects;
+    use super::{CopyMode, TextSelection, merge_selection_rects};
     use crate::pdf::{SearchRect, selection::SelectedRun};
 
     #[test]
@@ -599,5 +699,25 @@ mod tests {
             ),
             (0.10, 0.65, 0.28, 0.33)
         );
+    }
+
+    #[test]
+    fn smart_copy_keeps_full_paragraphs_respects_permissions_and_preserves_the_source() {
+        let raw =
+            "中\r\n文\r\n\r\n• Long   docu-\nment\n• Next item\n\n".to_owned() + &"A".repeat(7000);
+        let mut selected = TextSelection {
+            text: raw.clone(),
+            ..Default::default()
+        };
+        assert!(CopyMode::Original.text(&selected).is_err());
+        assert!(CopyMode::Smart.text(&selected).is_err());
+        selected.can_copy = true;
+        assert_eq!(
+            CopyMode::Smart.text(&selected).unwrap().unwrap(),
+            "中文\n\n• Long document\n• Next item\n\n".to_owned() + &"A".repeat(7000)
+        );
+        assert_eq!(CopyMode::Original.text(&selected).unwrap(), Some(raw));
+        selected.text = "\t \n".to_owned();
+        assert_eq!(CopyMode::Smart.text(&selected).unwrap(), None);
     }
 }

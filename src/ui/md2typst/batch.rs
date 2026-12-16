@@ -1,8 +1,8 @@
 use super::{MarkdownPreferences, QueuedFile};
 use crate::i18n::tr;
 use crate::md2typst::pipeline::output_pdf_path;
+use crate::md2typst::same_output_path;
 use crate::md2typst::{ConversionOutcome, ConversionResult, DiagnosticSeverity};
-use crate::session::same_path;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -96,8 +96,8 @@ impl OutputPlan {
                 if *other == i
                     || !path
                         .file_name()
-                        .is_some_and(|n| same_path(Path::new(n), name))
-                    || !same_path(&resolve(path)?, &resolve(&pdf)?)
+                        .is_some_and(|n| same_output_path(Path::new(n), name))
+                    || !same_output_path(&resolve(path)?, &resolve(&pdf)?)
                 {
                     continue;
                 }
@@ -121,7 +121,20 @@ impl OutputPlan {
 fn resolve_folder(dir: &Path) -> Result<PathBuf, String> {
     for parent in dir.ancestors() {
         match parent.canonicalize() {
-            Ok(base) => return Ok(base.join(dir.strip_prefix(parent).unwrap())),
+            Ok(mut base) => {
+                // On Unix, absolute() intentionally leaves ".." intact. Resolve
+                // existing symlinks first, then fold missing directory segments.
+                for component in dir.strip_prefix(parent).unwrap().components() {
+                    match component {
+                        std::path::Component::Normal(name) => base.push(name),
+                        std::path::Component::ParentDir => {
+                            base.pop();
+                        }
+                        _ => {}
+                    }
+                }
+                return Ok(base);
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => {
                 return Err(crate::tr_format!(

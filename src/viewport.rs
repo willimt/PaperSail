@@ -65,38 +65,134 @@ pub(super) fn adjacent_spread(
     }
 }
 
+/// Fractions removed from the four edges of the rendered, rotated sheet.
+/// Page coordinates always refer to the complete page, including these edges.
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub(super) struct Margins {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
+impl Margins {
+    fn width(self) -> f32 {
+        1. - self.left - self.right
+    }
+
+    fn height(self) -> f32 {
+        1. - self.top - self.bottom
+    }
+
+    pub fn page_view(
+        self,
+        size: (f64, f64),
+        mut view: Viewport,
+        fit_height: Option<f32>,
+    ) -> Viewport {
+        // Render the whole page at the resolution needed for the visible part.
+        view.available_width /= self.width();
+        if let Some(height) = fit_height {
+            view.available_width = view
+                .available_width
+                .min(height / self.height() * (size.0 / size.1) as f32);
+        }
+        view
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Sheet {
     pub row_width: f32,
     pub row_height: f32,
+    pub row_top: f32,
     pub left: f32,
     pub top: f32,
     pub width: f32,
     pub height: f32,
+    pub margins: Margins,
 }
 
 impl Sheet {
-    fn new(size: (f64, f64), mut view: Viewport, fit_height: Option<f32>, top: f32) -> Self {
-        if let Some(height) = fit_height {
-            view.available_width = view.available_width.min(height * (size.0 / size.1) as f32);
-        }
+    fn new(
+        size: (f64, f64),
+        view: Viewport,
+        fit_height: Option<f32>,
+        top: f32,
+        margins: Margins,
+    ) -> Self {
+        let view = margins.page_view(size, view, fit_height);
         let (width, height) = view.display_size(size);
         Self {
-            row_width: width,
-            row_height: height,
+            row_width: width * margins.width(),
+            row_height: height * margins.height(),
+            row_top: top,
             left: 0.,
-            top,
+            top: top - height * margins.top,
             width,
             height,
+            margins,
         }
     }
+
+    pub fn visible_width(self) -> f32 {
+        self.width * self.margins.width()
+    }
+
+    pub fn visible_height(self) -> f32 {
+        self.height * self.margins.height()
+    }
+
+    pub fn inset_x(self) -> f32 {
+        self.margins.left * self.width
+    }
+
+    pub fn inset_y(self) -> f32 {
+        self.margins.top * self.height
+    }
+
+    fn move_to(&mut self, top: f32) {
+        self.row_top = top;
+        self.top = top - self.inset_y();
+    }
+
+    pub fn clamp_point(self, x: f32, y: f32) -> [f32; 2] {
+        [
+            x.clamp(self.margins.left, 1. - self.margins.right),
+            y.clamp(self.margins.top, 1. - self.margins.bottom),
+        ]
+    }
+
+    // Saved positions refer to the original page, so that applying margins
+    // asynchronously does not change the line the user is reading.
+    fn anchor_span(self) -> f32 {
+        self.row_height + self.height * (self.margins.top + self.margins.bottom) + GAP
+    }
+
+    pub fn anchor_y(self, scroll_y: f32) -> f32 {
+        // When the first visible edge is aligned at the top, keep it there
+        // across crop toggles instead of scrolling past a restored margin.
+        if (scroll_y + EDGE - self.row_top).abs() < 0.001 {
+            return 0.;
+        }
+        ((scroll_y + EDGE - self.top) / self.anchor_span()).clamp(0., 1.)
+    }
+
+    pub fn page_offset(self) -> f32 {
+        self.top - EDGE
+    }
+
+    pub fn scroll_to_page_y(self, y: f32) -> f32 {
+        self.page_offset() + (y.clamp(self.margins.top, 1. - self.margins.bottom) * self.height)
+    }
+
     fn max_pan(self, viewport_width: f32) -> f32 {
         (self.row_width + 2. * EDGE - viewport_width).max(0.)
     }
 
     // Narrow sheets stop panning at their own right edge in a mixed-width document.
     pub fn screen_left(self, viewport_width: f32, pan: f32) -> f32 {
-        self.left + ((viewport_width - self.row_width) / 2.).max(EDGE)
+        self.left - self.inset_x() + ((viewport_width - self.row_width) / 2.).max(EDGE)
             - pan.clamp(0., self.max_pan(viewport_width))
     }
 
@@ -138,7 +234,9 @@ impl Layout {
         mode: ViewMode,
         single: usize,
     ) -> Self {
-        Self::build(sizes, view, viewport_width, mode, single, None)
+        Self::build(sizes, view, viewport_width, mode, single, None, |_| {
+            Margins::default()
+        })
     }
 
     pub(super) fn build(
@@ -148,15 +246,17 @@ impl Layout {
         mode: ViewMode,
         single: usize,
         fit_height: Option<f32>,
+        margins: impl Fn(usize) -> Margins,
     ) -> Self {
         let mut top = EDGE;
         let mut width = viewport_width;
         let mut sheets: Vec<_> = sizes
             .iter()
-            .map(|size| {
-                let sheet = Sheet::new(*size, view, fit_height, top);
-                top += sheet.height + GAP;
-                width = width.max(sheet.width + 2. * EDGE);
+            .enumerate()
+            .map(|(index, size)| {
+                let sheet = Sheet::new(*size, view, fit_height, top, margins(index));
+                top += sheet.row_height + GAP;
+                width = width.max(sheet.row_width + 2. * EDGE);
                 sheet
             })
             .collect();
@@ -170,15 +270,16 @@ impl Layout {
                     2.min(sheets.len() - start)
                 };
                 let group = &mut sheets[start..start + n];
-                let group_width = group.iter().map(|s| s.width).sum::<f32>() + GAP * (n - 1) as f32;
-                let group_height = group.iter().map(|s| s.height).fold(0., f32::max);
+                let group_width =
+                    group.iter().map(|s| s.visible_width()).sum::<f32>() + GAP * (n - 1) as f32;
+                let group_height = group.iter().map(|s| s.visible_height()).fold(0., f32::max);
                 let mut left = 0.;
                 for s in group {
-                    s.top = top;
+                    s.move_to(top);
                     s.left = left;
                     s.row_width = group_width;
                     s.row_height = group_height;
-                    left += s.width + GAP;
+                    left += s.visible_width() + GAP;
                 }
                 width = width.max(group_width + EDGE * 2.);
                 top += group_height + GAP;
@@ -186,10 +287,10 @@ impl Layout {
             }
         } else if mode == ViewMode::Single && !sheets.is_empty() {
             for s in &mut sheets {
-                s.top = EDGE;
+                s.move_to(EDGE);
             }
-            top = EDGE + sheets[single].height + GAP;
-            width = viewport_width.max(sheets[single].width + EDGE * 2.);
+            top = EDGE + sheets[single].row_height + GAP;
+            width = viewport_width.max(sheets[single].row_width + EDGE * 2.);
         }
         Self {
             sheets,
@@ -203,16 +304,18 @@ impl Layout {
     pub fn select_single(&mut self, index: usize, viewport_width: f32) {
         let sheet = self.sheets[index];
         self.single = index;
-        self.width = viewport_width.max(sheet.width + 2. * EDGE);
-        self.height = sheet.height + 2. * EDGE;
+        self.width = viewport_width.max(sheet.row_width + 2. * EDGE);
+        self.height = sheet.row_height + 2. * EDGE;
     }
 
     pub fn visible(&self, y: f32, height: f32) -> Range<usize> {
         if self.mode == ViewMode::Single {
             return self.single..self.single + 1;
         }
-        let first = self.sheets.partition_point(|p| p.top + p.row_height <= y);
-        let end = self.sheets.partition_point(|p| p.top < y + height);
+        let first = self
+            .sheets
+            .partition_point(|p| p.row_top + p.row_height <= y);
+        let end = self.sheets.partition_point(|p| p.row_top < y + height);
         first..end.max(first)
     }
     pub fn measure_single(
@@ -223,7 +326,7 @@ impl Layout {
         fit_height: Option<f32>,
         width: f32,
     ) {
-        self.sheets[index] = Sheet::new(size, view, fit_height, EDGE);
+        self.sheets[index] = Sheet::new(size, view, fit_height, EDGE, self.sheets[index].margins);
         if index == self.single {
             self.select_single(index, width);
         }
@@ -260,7 +363,7 @@ impl Layout {
             let last = self.sheets.len().checked_sub(1)?;
             let row = self
                 .sheets
-                .partition_point(|s| s.top + s.row_height + GAP / 2. < y);
+                .partition_point(|s| s.row_top + s.row_height + GAP / 2. < y);
             // Below the last spread, both sheets are still possible drag endpoints.
             let first = if row > last && self.sheets[last].left > 0. {
                 last - 1
@@ -268,8 +371,8 @@ impl Layout {
                 row.min(last)
             };
             if self.sheets.get(first + 1).is_some_and(|s| {
-                s.top == self.sheets[first].top
-                    && cursor.x >= s.screen_left(width, pan.x) - GAP / 2.
+                s.row_top == self.sheets[first].row_top
+                    && cursor.x >= s.screen_left(width, pan.x) + s.inset_x() - GAP / 2.
             }) {
                 first + 1
             } else {
@@ -279,10 +382,11 @@ impl Layout {
         let sheet = self.sheets.get(index)?;
         let x = (cursor.x - sheet.screen_left(width, pan.x)) / sheet.width;
         let y = (y - sheet.top) / sheet.height;
-        if !clamp_to_sheet && (!(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y)) {
+        let clamped = sheet.clamp_point(x, y);
+        if !clamp_to_sheet && clamped != [x, y] {
             return None;
         }
-        Some((index, x.clamp(0., 1.), y.clamp(0., 1.)))
+        Some((index, clamped[0], clamped[1]))
     }
 
     pub fn wheel_anchor(&self, cursor: Point<f32>, pan: Point<f32>, width: f32) -> WheelAnchor {
@@ -318,23 +422,20 @@ impl Layout {
         let line = y + EDGE;
         let mut i = self
             .sheets
-            .partition_point(|p| p.top <= line)
+            .partition_point(|p| p.row_top <= line)
             .saturating_sub(1);
         if self.mode == ViewMode::Single {
             i = self.single;
         } else if self.sheets[i].left > 0. {
             i -= 1;
         }
-        let sheet = self.sheets[i];
-        (
-            i,
-            ((line - sheet.top) / (sheet.row_height + GAP)).clamp(0., 1.),
-        )
+        (i, self.sheets[i].anchor_y(y))
     }
 
     pub fn offset(&self, i: usize, fraction: f32) -> f32 {
         let sheet = self.sheets[i.min(self.sheets.len() - 1)];
-        sheet.top - EDGE + fraction * (sheet.row_height + GAP)
+        sheet.row_top - EDGE
+            + (fraction * sheet.anchor_span() - sheet.inset_y()).clamp(0., sheet.row_height + GAP)
     }
 }
 
@@ -475,7 +576,9 @@ mod tests {
             available_width: 600.,
             scale: 1.,
         };
-        let mut layout = Layout::build(&sizes, view, 644., ViewMode::Single, 0, Some(400.));
+        let mut layout = Layout::build(&sizes, view, 644., ViewMode::Single, 0, Some(400.), |_| {
+            Margins::default()
+        });
         let geometry = layout.sheets.as_ptr();
         assert_eq!(layout.sheets[0].height, 400.);
         assert_eq!(layout.sheets[1].width, 600.);
@@ -562,5 +665,150 @@ mod tests {
             }
         }
         assert_eq!(resized.offset(usize::MAX, 0.), resized.offset(2, 0.));
+    }
+
+    fn cropped(index: usize) -> Margins {
+        if index.is_multiple_of(2) {
+            Margins {
+                left: 0.2,
+                right: 0.1,
+                top: 0.1,
+                bottom: 0.2,
+            }
+        } else {
+            Margins {
+                left: 0.05,
+                right: 0.15,
+                top: 0.2,
+                bottom: 0.15,
+            }
+        }
+    }
+
+    fn fit_content(width: f32) -> Viewport {
+        Viewport {
+            available_width: width,
+            zoom: Zoom::FitWidth {
+                previous_percent: 100,
+            },
+            scale: 1.25,
+        }
+    }
+
+    #[test]
+    fn auto_crop_fits_content_and_uses_full_page_coordinates_for_hits_and_snapshots() {
+        let sizes = [(400., 600.); 3];
+        let view = fit_content(560.);
+        let layout = Layout::build(&sizes, view, 604., ViewMode::Continuous, 0, None, cropped);
+        let sheet = layout.sheets[0];
+        assert_eq!(sheet.width, 800.);
+        assert_eq!(sheet.height, 1200.);
+        assert_eq!(sheet.visible_width(), 560.);
+        assert_eq!(sheet.visible_height(), 840.);
+        assert_eq!(sheet.row_top, EDGE);
+        assert_eq!(sheet.screen_left(604., 0.), EDGE - 160.);
+        assert_eq!(layout.sheets[1].row_top, EDGE + 840. + GAP);
+        assert_eq!(
+            sheet
+                .margins
+                .page_view(sizes[0], view, None)
+                .device_size(sizes[0]),
+            (1000, 1500)
+        );
+        let hit = |x, y, clamp| layout.selection_point(point(x, y), point(0., 0.), 604., clamp);
+        assert_eq!(hit(EDGE - 1., 60., false), None);
+        assert_eq!(hit(63., EDGE - 1., false), None);
+        assert_eq!(hit(EDGE + 561., EDGE, false), None);
+        assert_eq!(hit(EDGE + 240., EDGE + 480., false), Some((0, 0.5, 0.5)));
+        assert_eq!(hit(0., 0., true), Some((0, 0.2, 0.1)));
+        assert_eq!(hit(610., EDGE + 841., true), Some((0, 0.9, 0.8)));
+        assert_eq!(sheet.scroll_to_page_y(0.), 0.);
+        assert_eq!(sheet.scroll_to_page_y(0.5), 480.);
+        assert_eq!(
+            layout.visible(sheet.row_top + sheet.row_height, GAP - 1.),
+            1..1
+        );
+    }
+
+    #[test]
+    fn auto_crop_shares_gutters_in_mixed_facing_spreads_and_preserves_active_sheet() {
+        let sizes = [(400., 600.), (640., 440.), (200., 300.)];
+        let view = fit_content(420.);
+        for mode in [ViewMode::Facing, ViewMode::Cover] {
+            let layout = Layout::build(&sizes, view, 900., mode, 0, None, cropped);
+            let first = usize::from(mode == ViewMode::Cover);
+            let (a, b) = (layout.sheets[first], layout.sheets[first + 1]);
+            assert_eq!(a.row_top, b.row_top);
+            assert_ne!(a.top, b.top);
+            assert_eq!(layout.visible(a.row_top, 1.), first..first + 2);
+            let left = a.screen_left(900., 0.) + a.inset_x();
+            let right = b.screen_left(900., 0.) + b.inset_x();
+            assert!((right - left - a.visible_width() - GAP).abs() < 0.001);
+            let hit = |x, clamp| {
+                layout.selection_point(point(x, b.row_top + 18.), point(0., 0.), 900., clamp)
+            };
+            assert!(hit(right - 2., false).is_none());
+            assert_eq!(hit(right - 2., true).unwrap().0, first + 1);
+            assert_eq!(hit(right - 12., true).unwrap().0, first);
+            assert_eq!(hit(right + 1., false).unwrap().0, first + 1);
+            let y = b.row_top + 27.;
+            assert!((layout.offset(first + 1, b.anchor_y(y)) - y).abs() < 0.001);
+        }
+    }
+
+    #[test]
+    fn auto_crop_keeps_reading_lines_and_manual_zoom_anchors_on_the_original_page() {
+        let sizes = [(400., 600.); 3];
+        let layout = |zoom, trim| {
+            Layout::build(
+                &sizes,
+                Viewport {
+                    zoom,
+                    ..fit_content(560.)
+                },
+                604.,
+                ViewMode::Continuous,
+                0,
+                None,
+                |i| if trim { cropped(i) } else { Margins::default() },
+            )
+        };
+        let original = layout(Zoom::Percent(200), false);
+        let trimmed = layout(Zoom::Percent(200), true);
+        let enlarged = layout(Zoom::Percent(275), true);
+        for i in 0..sizes.len() {
+            assert_eq!(trimmed.anchor(trimmed.offset(i, 0.)), (i, 0.));
+            for fraction in [0.25, 0.5, 0.7] {
+                let y = original.offset(i, fraction);
+                let (page, old) = original.anchor(y);
+                let y = trimmed.offset(page, old);
+                let (page, restored) = trimmed.anchor(y);
+                assert_eq!(page, i);
+                assert!((restored - fraction).abs() < 0.0001);
+            }
+            let viewport = size(604., 415.);
+            let cursor = point(255., 135.);
+            let anchor =
+                trimmed.wheel_anchor(cursor, point(85., trimmed.offset(i, 0.35)), viewport.width);
+            let pan = enlarged.pan_for_anchor(&anchor, viewport);
+            let check = enlarged.wheel_anchor(cursor, pan, viewport.width);
+            assert_eq!((anchor.page, check.page), (i, i));
+            assert!((anchor.page_fraction.x - check.page_fraction.x).abs() < 0.0001);
+            assert!((anchor.page_fraction.y - check.page_fraction.y).abs() < 0.0001);
+        }
+    }
+
+    #[test]
+    fn auto_crop_single_fit_page_retains_margins_after_lazy_size_measurement() {
+        let view = fit_content(500.);
+        let sizes = [(400., 900.), (120., 240.)];
+        let mut layout =
+            Layout::build(&sizes, view, 544., ViewMode::Single, 1, Some(410.), cropped);
+        assert!((layout.height - (410. + 2. * EDGE)).abs() < 0.001);
+        layout.measure_single(1, (900., 450.), view, Some(410.), 544.);
+        assert_eq!(layout.sheets[1].margins, cropped(1));
+        assert!((layout.sheets[1].visible_width() - 500.).abs() < 0.001);
+        assert_eq!(layout.height, layout.sheets[1].visible_height() + 2. * EDGE);
+        assert_eq!(layout.visible(0., 455.), 1..2);
     }
 }

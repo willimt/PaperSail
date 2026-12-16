@@ -5,14 +5,10 @@ pub(super) const HEIGHT: f32 = 30.;
 impl Reader {
     pub(super) fn footer_bar(&self, c: Colors, window: &Window, cx: &Context<Self>) -> Div {
         let mut chapter = false;
-        let status = if self.page_entry.as_ref().is_some_and(|entry| entry.invalid) {
-            crate::tr_format!(
-                "请输入 1 至 {} 之间的页码。",
-                "Enter a page number from 1 to {}.",
-                self.count
-            )
-        } else if let Some(progress) = self.saving_status() {
+        let status = if let Some(progress) = self.saving_status() {
             progress.to_owned()
+        } else if let Some((notice, _)) = &self.print_notice {
+            notice.clone()
         } else if self.notes.placing {
             tr("点击页面放置便签，Esc 取消").to_string()
         } else if let Some(error) = &self.selection.error {
@@ -64,14 +60,22 @@ impl Reader {
                                 false,
                                 "link-back",
                                 "\u{e72b}",
-                                tr("返回跳转前的位置（Alt+←）"),
+                                self.prefs.shortcuts.format_tip(
+                                    "返回跳转前的位置",
+                                    "Go back",
+                                    crate::shortcuts::ShortcutAction::NavBack,
+                                ),
                                 self.links.back.is_empty(),
                             ),
                             (
                                 true,
                                 "link-forward",
                                 "\u{e72a}",
-                                tr("前往下一个跳转位置（Alt+→）"),
+                                self.prefs.shortcuts.format_tip(
+                                    "前往下一个跳转位置",
+                                    "Go forward",
+                                    crate::shortcuts::ShortcutAction::NavForward,
+                                ),
                                 self.links.forward.is_empty(),
                             ),
                         ] {
@@ -114,7 +118,15 @@ impl Reader {
                         })
                         .tooltip({
                             let text = if chapter {
-                                format!("{} · {}", status, tr("搜索目录（Ctrl+Shift+O）"))
+                                format!(
+                                    "{} · {}",
+                                    status,
+                                    self.prefs.shortcuts.format_tip(
+                                        "搜索目录",
+                                        "Search outline",
+                                        crate::shortcuts::ShortcutAction::SearchOutline
+                                    )
+                                )
                             } else {
                                 status.clone()
                             };

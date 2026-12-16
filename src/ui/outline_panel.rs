@@ -12,6 +12,7 @@ pub(super) enum NavigationTab {
     Outline,
     Bookmarks,
     Pages,
+    Annotations,
 }
 
 #[derive(Default)]
@@ -276,9 +277,9 @@ impl Reader {
 
     pub(super) fn navigation_tabs(&self, c: Colors, width: f32, cx: &Context<Self>) -> Div {
         let compact = if crate::i18n::language().is_english() {
-            width < 300.
+            width < 320.
         } else {
-            width < 250. && self.prefs.ui_font_size > 13.
+            width < 248.
         };
         let mut tabs = div()
             .flex_none()
@@ -291,6 +292,7 @@ impl Reader {
             (NavigationTab::Outline, "nav-outline", tr("目录")),
             (NavigationTab::Bookmarks, "nav-bookmarks", tr("书签")),
             (NavigationTab::Pages, "nav-pages", tr("页面")),
+            (NavigationTab::Annotations, "nav-annotations", tr("批注")),
         ] {
             let selected = self.outline.tab == tab;
             tabs = tabs.child(
@@ -298,7 +300,13 @@ impl Reader {
                     .id(name)
                     .tab_index(0)
                     .cursor_pointer()
-                    .px(px(if compact { 3. } else { 8. }))
+                    .px(px(if !compact {
+                        8.
+                    } else if crate::i18n::language().is_english() {
+                        4.
+                    } else {
+                        6.
+                    }))
                     .h(px(28.))
                     .flex()
                     .items_center()
@@ -317,11 +325,13 @@ impl Reader {
                         reader.sidebar_manual = true;
                         reader.cancel_page_interaction();
                         reader.cancel_bookmark_rename();
-                        if tab == NavigationTab::Bookmarks {
-                            reader.show_bookmarks(cx);
-                        } else {
-                            reader.outline.tab = tab;
-                            cx.notify();
+                        match tab {
+                            NavigationTab::Bookmarks => reader.show_bookmarks(cx),
+                            NavigationTab::Annotations => reader.show_annotations(cx),
+                            _ => {
+                                reader.outline.tab = tab;
+                                cx.notify();
+                            }
                         }
                     }))
                     .child(label),
@@ -358,13 +368,12 @@ impl Reader {
                         .justify_center()
                         .items_center()
                         .rounded_sm()
-                        .font_family("Segoe MDL2 Assets")
-                        .text_size(gpui::rems(12. / 16.))
                         .text_color(if enabled {
                             c.muted
                         } else {
                             c.muted.opacity(0.45)
                         })
+                        .child(crate::icons::icon(glyph, 12.))
                         .tooltip(move |_, cx| cx.new(|_| ChapterTip(tip.into(), c)).into())
                         .when(enabled, |d| {
                             d.tab_index(0)
@@ -374,8 +383,7 @@ impl Reader {
                                 .on_click(cx.listener(move |r, _, _, cx| {
                                     r.set_all_chapters_expanded(expand, cx)
                                 }))
-                        })
-                        .child(glyph),
+                        }),
                 );
             }
         }
@@ -387,7 +395,7 @@ impl Reader {
             let chapters = self.outline.content.as_ref()?.as_ref().ok()?;
             let sheet = self.layout.sheets.get(self.page)?;
             let scroll_y = -f32::from(self.scroll.offset().y);
-            let top = (scroll_y - self.layout.offset(self.page, 0.) + 1.) / sheet.height;
+            let top = (scroll_y - sheet.page_offset() + 1.) / sheet.height;
             chapters.chapter_at(self.page, top)
         })
     }

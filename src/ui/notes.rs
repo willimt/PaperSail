@@ -24,6 +24,12 @@ enum NoteCard {
     },
 }
 
+impl NoteTool {
+    pub(in crate::ui) fn has_active_draft(&self) -> bool {
+        matches!(&self.card, Some(NoteCard::Draft(_)))
+    }
+}
+
 enum DraftOrigin {
     Local { id: Option<u64>, x: f32, y: f32 },
     Embedded { index: usize, original: String },
@@ -160,6 +166,39 @@ impl Reader {
             w,
             cx,
         );
+    }
+
+    pub(super) fn add_note_at(
+        &mut self,
+        page: usize,
+        x: f32,
+        y: f32,
+        text: String,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        if self.saving_annotations() {
+            return Err(tr("正在保存 PDF，请稍候再添加便签。").into());
+        }
+        if !self.can_annotate {
+            return Err(tr("此 PDF 的权限限制了添加便签。").into());
+        }
+        if page >= self.count {
+            return Err(tr("页码超出范围").into());
+        }
+        if text.trim().is_empty() || text.contains('\0') {
+            return Err(tr("译文为空或包含无效字符，无法保存为附注。").into());
+        }
+        if text.encode_utf16().count() > MAX_NOTE_UNITS {
+            return Err(tr("译文超过 PDF 便签长度上限，请缩短后重试。").into());
+        }
+        let note = Note {
+            page,
+            x: x.clamp(0.02, 0.96),
+            y: y.clamp(0.02, 0.96),
+            text,
+        };
+        self.change_note(None, Some(note), cx);
+        Ok(())
     }
 
     fn edit_note(
@@ -302,11 +341,16 @@ impl Reader {
             && d.input.read(cx).value().trim().is_empty()
         {
             d.error = Some(tr("请输入便签内容。").into());
+            let focus = d.input.focus_handle(cx);
+            w.focus(&focus);
             cx.notify();
             return;
         }
         if self.apply_note_draft(cx) {
             w.focus(&self.focus);
+        } else if let Some(NoteCard::Draft(d)) = &self.notes.card {
+            let focus = d.input.focus_handle(cx);
+            w.focus(&focus);
         }
     }
 
@@ -316,6 +360,9 @@ impl Reader {
     }
 
     fn delete_note(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.saving_annotations() {
+            return;
+        }
         if let Some(NoteCard::Draft(Draft {
             origin: DraftOrigin::Local { id: Some(id), .. },
             ..
@@ -326,6 +373,21 @@ impl Reader {
             self.change_note(Some(id), None, cx);
             w.focus(&self.focus);
         }
+    }
+
+    pub(super) fn note_draft_focused(&self, w: &Window, cx: &App) -> bool {
+        matches!(
+            &self.notes.card,
+            Some(NoteCard::Draft(d)) if d.input.focus_handle(cx).is_focused(w)
+        )
+    }
+
+    pub(super) fn note_draft_composing(&self, w: &Window, cx: &App) -> bool {
+        matches!(
+            &self.notes.card,
+            Some(NoteCard::Draft(d))
+                if d.input.focus_handle(cx).is_focused(w) && d.input.read(cx).is_composing()
+        )
     }
 
     pub(super) fn note_key(
@@ -343,18 +405,53 @@ impl Reader {
         if typing && input.is_some_and(|i| i.read(cx).is_composing()) {
             return true;
         }
-        match (k.modifiers.control, k.key.as_str()) {
-            (true, "n") if k.modifiers.shift && !k.modifiers.alt && !event.is_held => {
-                self.toggle_note_tool(w, cx)
+        let primary = crate::shortcuts::is_primary_modifier(&k.modifiers);
+        if !k.modifiers.modified()
+            && k.key == "escape"
+            && (self.notes.placing || self.notes.card.is_some())
+        {
+            self.cancel_note(w, cx);
+        } else if primary
+            && !k.modifiers.alt
+            && !k.modifiers.shift
+            && k.key == "enter"
+            && input.is_some()
+        {
+            self.accept_note(w, cx);
+        } else if primary
+            && k.modifiers.shift
+            && !k.modifiers.alt
+            && k.key == "delete"
+            && input.is_some()
+        {
+            self.delete_note(w, cx);
+        } else if !self.is_text_input_composing(w, cx)
+            && self.prefs.shortcuts.matches_in_context(
+                crate::shortcuts::ShortcutAction::ToggleNoteMode,
+                k,
+                typing || self.is_text_input_focused(w, cx),
+            )
+        {
+            if !event.is_held {
+                self.toggle_note_tool(w, cx);
             }
-            (false, "escape") if self.notes.placing || self.notes.card.is_some() => {
-                self.cancel_note(w, cx)
-            }
-            (true, "enter") if input.is_some() => self.accept_note(w, cx),
-            (true, "delete") if k.modifiers.shift && input.is_some() => self.delete_note(w, cx),
-            (true, "tab" | "w" | "s" | "o") => return false,
-            (false, "tab") => return false,
-            _ => return typing,
+        } else if self.prefs.shortcuts.matches_any_non_typing(
+            k,
+            &[
+                crate::shortcuts::ShortcutAction::NextTab,
+                crate::shortcuts::ShortcutAction::PrevTab,
+                crate::shortcuts::ShortcutAction::CloseTab,
+                crate::shortcuts::ShortcutAction::SaveAnnotatedCopy,
+                crate::shortcuts::ShortcutAction::OpenPdf,
+            ],
+        ) || (!k.modifiers.control
+            && !k.modifiers.alt
+            && !k.modifiers.platform
+            && k.key == "tab")
+        {
+            return false;
+        } else {
+            return typing;
         }
         cx.stop_propagation();
         w.prevent_default();
@@ -566,9 +663,7 @@ impl Reader {
                         .justify_center()
                         .bg(c.selection_background(0.09))
                         .text_color(c.accent)
-                        .font_family("Segoe MDL2 Assets")
-                        .text_size(gpui::rems(12. / 16.))
-                        .child("\u{e70b}"),
+                        .child(crate::icons::icon("\u{e70b}", 12.)),
                 )
                 .child(
                     div()

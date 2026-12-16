@@ -17,6 +17,8 @@ impl Workspace {
             return;
         };
         match action {
+            TabMenuAction::Group => self.edit_group(index, window, cx),
+            TabMenuAction::Split => self.split_right(index, window, cx),
             TabMenuAction::ReopenClosed => self.reopen_tab(window, cx),
             TabMenuAction::Save | TabMenuAction::SaveCopy => {
                 self.activate(index, window, cx);

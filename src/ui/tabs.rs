@@ -14,8 +14,15 @@ use std::{
 };
 
 mod actions;
+mod groups;
+mod split;
+use crate::session::TabGroup;
+use groups::{GroupMenu, StripEntry};
+use split::DraggedTab;
+pub(super) use split::Split;
 mod closing;
 mod context_menu;
+mod global_search;
 mod recently_closed;
 mod tab_list;
 use context_menu::TabContextMenu;
@@ -135,6 +142,7 @@ pub(super) enum TabRequest {
     ClearUnusedDrafts,
     ReopenClosed,
     ToggleTabList,
+    FindInTabs,
     Activate(EntityId),
     ToggleFullscreen,
     Cycle(bool),
@@ -171,6 +179,7 @@ impl Reader {
 }
 
 struct DocumentTab {
+    group: Option<TabGroup>,
     path: PathBuf,
     identity: PathBuf,
     reader: Entity<Reader>,
@@ -223,6 +232,7 @@ struct TabMenu {
 enum TabMenuKind {
     Context(TabContextMenu),
     List(TabList),
+    Group(GroupMenu),
 }
 
 fn menu_index(key: &str, current: Option<usize>, count: usize) -> Option<usize> {
@@ -238,8 +248,8 @@ fn menu_index(key: &str, current: Option<usize>, count: usize) -> Option<usize> 
 
 enum OpenOrigin<'a> {
     User,
-    Session(Option<&'a Path>),
-    Reopen { index: usize, view: ClosedView },
+    Session(Option<&'a Path>, &'a TabSession),
+    Reopen(&'a [ClosedTab]),
 }
 
 #[derive(Default)]
@@ -275,6 +285,7 @@ pub(crate) struct Workspace {
     clearing_drafts: bool,
     pending_restart: Option<PathBuf>,
     tab_menu: Option<TabMenu>,
+    global_search: Option<global_search::GlobalSearch>,
     tab_bar_cache: std::cell::RefCell<TabBarCache>,
 }
 
@@ -315,6 +326,7 @@ impl Workspace {
             clearing_drafts: false,
             pending_restart: None,
             tab_menu: None,
+            global_search: None,
             tab_bar_cache: Default::default(),
         };
         window.focus(&this.welcome.read(cx).focus);
@@ -355,7 +367,7 @@ impl Workspace {
         if !paths.is_empty() {
             this.open_paths(paths, window, cx);
         } else if this.welcome.read(cx).prefs.restore_on_startup {
-            match this.welcome.read(cx).session.tabs() {
+            match this.welcome.read(cx).session.tabs().cloned() {
                 Some(snapshot) => {
                     let had_paths = !snapshot.paths.is_empty();
                     let usable: Vec<_> = snapshot
@@ -370,7 +382,7 @@ impl Workspace {
                         .map(|(_, p)| (*p).clone());
                     this.open_batch(
                         usable.into_iter().map(|(_, p)| p.clone()).collect(),
-                        OpenOrigin::Session(active.as_deref()),
+                        OpenOrigin::Session(active.as_deref(), &snapshot),
                         window,
                         cx,
                     );
@@ -469,7 +481,7 @@ impl Workspace {
 
     fn dismiss_tab_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(menu) = self.tab_menu.take() {
-            if menu.focus.is_focused(window) {
+            if menu.focus.is_focused(window) || matches!(menu.kind, TabMenuKind::Group(_)) {
                 if let Some(previous) = menu.previous_focus {
                     window.focus(&previous);
                 } else {
@@ -514,10 +526,18 @@ impl Workspace {
     }
 
     fn save_tabs(&self, _cx: &mut Context<Self>) {
-        let snapshot = TabSession::from_open_tabs(
+        let mut snapshot = TabSession::from_open_tabs(
             self.tabs.iter().map(|tab| (&tab.path, tab.in_session)),
             self.active,
         );
+        if self.tabs.iter().any(|t| t.in_session && t.group.is_some()) {
+            snapshot.groups = self
+                .tabs
+                .iter()
+                .filter(|t| t.in_session)
+                .map(|t| t.group.clone())
+                .collect();
+        }
         crate::persistence::save_tabs(snapshot);
     }
 
@@ -571,15 +591,11 @@ impl Workspace {
     }
 
     fn reopen_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.can_reopen_tab()
-            && let Some(closed) = self.recently_closed.entries.pop_back()
-        {
+        if self.can_reopen_tab() {
+            let batch = self.recently_closed.pop_batch();
             self.open_batch(
-                vec![closed.path],
-                OpenOrigin::Reopen {
-                    index: closed.index,
-                    view: closed.view,
-                },
+                batch.iter().map(|t| t.path.clone()).collect(),
+                OpenOrigin::Reopen(&batch),
                 window,
                 cx,
             );
@@ -595,8 +611,8 @@ impl Workspace {
     ) {
         let previous = self.current().clone();
         let mut selected = None;
-        let from_session = matches!(origin, OpenOrigin::Session(_));
-        for path in paths {
+        let from_session = matches!(origin, OpenOrigin::Session(..));
+        for (ordinal, path) in paths.into_iter().enumerate() {
             let path = std::path::absolute(&path).unwrap_or(path);
             let identity = path.canonicalize().unwrap_or_else(|_| path.clone());
             self.recently_closed.forget(&path, &identity);
@@ -630,16 +646,40 @@ impl Workspace {
                     window,
                     cx,
                 );
-                let index = match origin {
-                    OpenOrigin::Reopen { index, view } => {
-                        reader.update(cx, |r, _| r.reopen_view = Some(view));
-                        index.min(self.tabs.len())
+                let (index, group) = match origin {
+                    OpenOrigin::Reopen(batch) => {
+                        let t = &batch[ordinal];
+                        reader.update(cx, |r, _| r.reopen_view = Some(t.view));
+                        let group = t
+                            .group
+                            .as_ref()
+                            .map(|g| self.find_group(&g.name).unwrap_or(g).clone());
+                        (
+                            groups::restore_index(
+                                self.tabs.iter().map(|t| t.group.as_ref()),
+                                t.index,
+                                group.as_ref(),
+                            ),
+                            group,
+                        )
                     }
-                    _ => self.tabs.len(),
+                    OpenOrigin::Session(_, snapshot) => {
+                        let group = snapshot
+                            .paths
+                            .iter()
+                            .position(|p| same_path(p, &path))
+                            .and_then(|i| snapshot.groups.get(i))
+                            .cloned()
+                            .flatten()
+                            .filter(|g| groups::valid_name(&g.name));
+                        (self.tabs.len(), group)
+                    }
+                    OpenOrigin::User => (self.tabs.len(), None),
                 };
                 self.tabs.insert(
                     index,
                     DocumentTab {
+                        group,
                         path: path.clone(),
                         identity,
                         reader,
@@ -652,7 +692,7 @@ impl Workspace {
                 index
             };
             if selected.is_none()
-                || matches!(origin, OpenOrigin::Session(Some(p)) if same_path(p, &path))
+                || matches!(origin, OpenOrigin::Session(Some(p),_) if same_path(p, &path))
             {
                 selected = Some(index);
             }
@@ -705,6 +745,7 @@ impl Workspace {
 
     fn suspend(reader: &Entity<Reader>, window: &mut Window, cx: &mut Context<Self>) {
         reader.update(cx, |r, cx| {
+            r.end_split(window, cx);
             r.flush_position();
             r.pending_position = r.current_position();
             r.palette.mode = None;
@@ -722,6 +763,7 @@ impl Workspace {
     }
 
     fn focus_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.global_search = None;
         self.tab_menu = None;
         if let Some(tab) = self.tabs.get_mut(self.active) {
             self.standby.retain(|id| *id != tab.reader.entity_id());
@@ -832,6 +874,7 @@ impl Workspace {
         match request {
             TabRequest::Activate(target) => self.activate_tab(*target, window, cx),
             TabRequest::ToggleTabList => self.toggle_tab_list(window, cx),
+            TabRequest::FindInTabs => self.open_global_search(window, cx),
             TabRequest::ToggleFullscreen => {
                 self.capture_placement(window);
                 let leaving = window.is_fullscreen();
@@ -1005,6 +1048,7 @@ impl Workspace {
             }
             TabRequest::Cycle(back) => self.cycle(*back, window, cx),
             TabRequest::Opened => {
+                self.include_loaded_tab(reader, cx);
                 if let Some(tab) = self.tabs.iter_mut().find(|tab| &tab.reader == reader) {
                     tab.in_session = reader.read(cx).remember_open_file;
                     tab.opened_from = None;
@@ -1052,13 +1096,24 @@ impl Render for Workspace {
             .size_full()
             .relative()
             .capture_key_down(cx.listener(|ws, e: &KeyDownEvent, window, cx| {
-                let k = &e.keystroke;
-                if k.modifiers.control
-                    && k.modifiers.shift
-                    && !k.modifiers.alt
-                    && !k.modifiers.platform
-                    && k.key == "t"
+                if ws.global_search.is_some() {
+                    return;
+                }
+                let reader = ws.current().read(cx);
+                if reader.is_text_input_composing(window, cx)
+                    || reader.snapshot.is_some()
+                    || reader.has_active_draft()
                 {
+                    return;
+                }
+                let guarded = ws.tab_menu.is_some()
+                    || reader.is_text_input_focused(window, cx)
+                    || reader.has_active_menu();
+                if reader.prefs.shortcuts.matches_for_capture(
+                    crate::shortcuts::ShortcutAction::ReopenClosedTab,
+                    &e.keystroke,
+                    guarded,
+                ) {
                     if !e.is_held {
                         ws.reopen_tab(window, cx);
                     }
@@ -1072,6 +1127,8 @@ impl Render for Workspace {
             .child(self.current().clone())
             .children(self.render_tab_menu(window, cx))
             .children(self.render_tab_list(window, cx))
+            .children(self.render_global_search(window, cx))
+            .children(self.render_group_menu(window, cx))
     }
 }
 
@@ -1126,7 +1183,7 @@ impl Workspace {
                     .width,
             )
         };
-        let widths: Vec<f32> = self
+        let tab_widths: Vec<f32> = self
             .tabs
             .iter()
             .map(|tab| {
@@ -1153,7 +1210,18 @@ impl Workspace {
                 width
             })
             .collect();
-        let (range, overflow) = visible_tab_range(&widths, self.active, bar_width);
+        let membership: Vec<_> = self.tabs.iter().map(|tab| tab.group.as_ref()).collect();
+        let (strip, selected) = groups::strip(&membership, self.active);
+        let widths: Vec<_> = strip
+            .iter()
+            .map(|entry| match *entry {
+                StripEntry::Tab(i) => tab_widths[i],
+                StripEntry::Group(i, _) => {
+                    (measure(&membership[i].unwrap().name) + 68.).clamp(92., 184.)
+                }
+            })
+            .collect();
+        let (range, overflow) = visible_tab_range(&widths, selected, bar_width);
         let max_single = if overflow {
             overflow_tab_width(bar_width)
         } else {
@@ -1166,14 +1234,95 @@ impl Workspace {
             .flex_none()
             .bg(c.panel)
             .child(reader.sidebar_header(c, sidebar_width, window, cx));
-        for (index, tab) in self
-            .tabs
-            .iter()
-            .enumerate()
-            .skip(range.start)
-            .take(range.len())
-        {
-            let tab_width = widths[index].min(max_single);
+        for slot in range {
+            let tab_width = widths[slot].min(max_single);
+            let index = match strip[slot] {
+                StripEntry::Tab(i) => i,
+                StripEntry::Group(start, count) => {
+                    let group = membership[start].unwrap();
+                    let color = groups::color(group);
+                    let name = group.name.clone();
+                    let owner = handle.clone();
+                    let menu = handle.clone();
+                    let target = self.tabs[start].reader.entity_id();
+                    let dest = handle.clone();
+                    let label = group.name.clone();
+                    let tip = group.name.clone();
+                    bar = bar.child(
+                        div()
+                            .id(("tab-group", start))
+                            .h_full()
+                            .w(px(tab_width))
+                            .flex_none()
+                            .border_b_1()
+                            .border_color(c.line)
+                            .flex()
+                            .items_center()
+                            .px_1()
+                            .cursor_pointer()
+                            .on_click(move |_, _, cx| {
+                                let _ = owner.update(cx, |ws, cx| ws.toggle_group(&name, cx));
+                            })
+                            .tooltip(move |_, cx| cx.new(|_| HeaderTip(tip.clone(), c)).into())
+                            .on_mouse_down(MouseButton::Right, move |_, w, cx| {
+                                w.prevent_default();
+                                cx.stop_propagation();
+                                let _ = menu.update(cx, |ws, cx| {
+                                    if let Some(i) =
+                                        ws.tabs.iter().position(|t| t.reader.entity_id() == target)
+                                    {
+                                        ws.edit_group(i, w, cx);
+                                    }
+                                });
+                            })
+                            .on_drop(move |drag: &DraggedTab, _, cx| {
+                                let _ = dest.update(cx, |ws, cx| {
+                                    if let Some(g) = ws.find_group(&label).cloned() {
+                                        ws.move_to_group(drag.id, Some(g), cx);
+                                    }
+                                });
+                            })
+                            .drag_over::<DraggedTab>(move |d, _, _, _| d.bg(color.opacity(0.25)))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .px_1()
+                                    .w_full()
+                                    .h(px(24.))
+                                    .bg(color.opacity(if selected == slot { 0.30 } else { 0.14 }))
+                                    .rounded_md()
+                                    .child(super::header::symbol(
+                                        if group.collapsed {
+                                            "\u{e76c}"
+                                        } else {
+                                            "\u{e70d}"
+                                        },
+                                        10.,
+                                        color,
+                                    ))
+                                    .child(
+                                        div()
+                                            .text_color(c.ink)
+                                            .text_size(rems(12. / 16.))
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .child(group.name.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(rems(11. / 16.))
+                                            .text_color(c.muted)
+                                            .child(count.to_string()),
+                                    ),
+                            ),
+                    );
+                    continue;
+                }
+            };
+            let tab = &self.tabs[index];
             let name_px = tab_width - tab_chrome(f32::from(font_size), tab.dirty);
             let name_width_bits = name_px.to_bits();
             let active = index == self.active;
@@ -1202,7 +1351,26 @@ impl Workspace {
             bar = bar.child(
                 div()
                     .id(("tab", id))
+                    .on_drag(
+                        DraggedTab {
+                            id: target,
+                            name: tab.name(),
+                            colors: c,
+                        },
+                        |drag, _, _, cx| cx.new(|_| drag.clone()),
+                    )
                     .relative()
+                    .when_some(tab.group.as_ref(), |d, g| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .bottom_0()
+                                .right_0()
+                                .h(px(2.))
+                                .bg(groups::color(g)),
+                        )
+                    })
                     .w(px(tab_width))
                     .h_full()
                     .flex_none()
@@ -1296,9 +1464,7 @@ impl Workspace {
                                     }
                                 });
                             })
-                            .font_family("Segoe MDL2 Assets")
-                            .text_size(gpui::rems(9. / 16.))
-                            .child("\u{e711}"),
+                            .child(crate::icons::icon("\u{e711}", 9.)),
                     ),
             );
         }

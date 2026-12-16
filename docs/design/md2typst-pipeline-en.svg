@@ -1,0 +1,158 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 500" width="1200" height="500" role="img" aria-labelledby="md-title-en">
+  <title id="md-title-en">Markdown → Typst / PDF Publishing Pipeline</title>
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#2563EB" />
+    </marker>
+    <style>
+      .font { font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif; }
+      .title { font-size: 20px; font-weight: 700; fill: #0F172A; }
+      .subtitle { font-size: 13px; fill: #475569; }
+      .stage-num { font-size: 11px; font-weight: 700; fill: #FFFFFF; }
+      .stage-title { font-size: 13.5px; font-weight: 700; fill: #0F172A; }
+      .item-t { font-size: 12px; font-weight: 700; fill: #1E293B; }
+      .item-p { font-size: 11px; fill: #475569; }
+    </style>
+  </defs>
+
+  <rect x="4" y="4" width="1192" height="492" rx="16" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.5" />
+  <text x="36" y="40" class="font title">Markdown → Typst / PDF Publishing Pipeline</text>
+  <text x="36" y="62" class="font subtitle">From batch queue, AST parsing, offline Mermaid rendering, and template injection to in-place PDF tab reload</text>
+
+  <!-- Stage 1 -->
+  <rect x="28" y="88" width="210" height="380" rx="12" fill="#FFFFFF" stroke="#BFDBFE" stroke-width="1.5" />
+  <rect x="28" y="88" width="210" height="42" rx="12" fill="#EFF6FF" />
+  <rect x="28" y="118" width="210" height="12" fill="#EFF6FF" />
+  <circle cx="48" cy="109" r="10" fill="#2563EB" />
+  <text x="48" y="113" text-anchor="middle" class="font stage-num">1</text>
+  <text x="66" y="114" class="font stage-title">Entry &amp; Frontmatter</text>
+
+  <rect x="42" y="144" width="182" height="92" rx="8" fill="#F8FAFC" stroke="#CBD5E1" />
+  <text x="52" y="164" class="font item-t">4 Entry Points</text>
+  <text x="52" y="184" class="font item-p">• Drag &amp; drop .md/.markdown</text>
+  <text x="52" y="202" class="font item-p">• Welcome / Document Tools</text>
+  <text x="52" y="220" class="font item-p">• Command Palette Ctrl+Shift+P</text>
+
+  <rect x="42" y="248" width="182" height="92" rx="8" fill="#F8FAFC" stroke="#CBD5E1" />
+  <text x="52" y="268" class="font item-t">Batch File Queue</text>
+  <text x="52" y="288" class="font item-p">• Counts Mermaid &amp; images</text>
+  <text x="52" y="306" class="font item-p">• Single or batch export</text>
+  <text x="52" y="324" class="font item-p">• Cancelable + diagnostic logs</text>
+
+  <rect x="42" y="352" width="182" height="102" rx="8" fill="#EFF6FF" stroke="#93C5FD" />
+  <text x="52" y="372" class="font item-t">Lossless YAML Write-Back</text>
+  <text x="52" y="392" class="font item-p">• Edit title, author, TOC depth</text>
+  <text x="52" y="410" class="font item-p">• Preserves multi-line lists,</text>
+  <text x="52" y="428" class="font item-p">  comments &amp; CRLF/LF</text>
+
+  <line x1="238" y1="278" x2="258" y2="278" stroke="#2563EB" stroke-width="2" marker-end="url(#arr)" />
+
+  <!-- Stage 2 -->
+  <rect x="262" y="88" width="210" height="380" rx="12" fill="#FFFFFF" stroke="#BFDBFE" stroke-width="1.5" />
+  <rect x="262" y="88" width="210" height="42" rx="12" fill="#EFF6FF" />
+  <rect x="262" y="118" width="210" height="12" fill="#EFF6FF" />
+  <circle cx="282" cy="109" r="10" fill="#2563EB" />
+  <text x="282" y="113" text-anchor="middle" class="font stage-num">2</text>
+  <text x="300" y="114" class="font stage-title">AST &amp; Media Pipeline</text>
+
+  <rect x="276" y="144" width="182" height="118" rx="8" fill="#F8FAFC" stroke="#CBD5E1" />
+  <text x="286" y="164" class="font item-t">comrak Rich Elements</text>
+  <text x="286" y="184" class="font item-p">• CJK-balanced multi-page tables</text>
+  <text x="286" y="202" class="font item-p">• 5 GFM Callout blocks</text>
+  <text x="286" y="220" class="font item-p">• Task lists &amp; footnotes</text>
+  <text x="286" y="238" class="font item-p">• LaTeX math translation</text>
+
+  <rect x="276" y="274" width="182" height="180" rx="8" fill="#F8FAFC" stroke="#CBD5E1" />
+  <text x="286" y="294" class="font item-t">Complete Image Pipeline</text>
+  <text x="286" y="314" class="font item-p">• Relative paths &amp; file:/// URLs</text>
+  <text x="286" y="332" class="font item-p">• Inline Base64 bitmaps &amp; SVG</text>
+  <text x="286" y="350" class="font item-p">• WinHTTP concurrent remote</text>
+  <text x="286" y="368" class="font item-p">  fetch + magic-byte cache</text>
+  <text x="286" y="388" class="font item-p">• Promotes large images cleanly</text>
+  <text x="286" y="406" class="font item-p">• Obsidian |width hint support</text>
+  <text x="286" y="424" class="font item-p">• Graceful link fallback on fail</text>
+
+  <line x1="472" y1="278" x2="492" y2="278" stroke="#2563EB" stroke-width="2" marker-end="url(#arr)" />
+
+  <!-- Stage 3 -->
+  <rect x="496" y="88" width="210" height="380" rx="12" fill="#FFFFFF" stroke="#DDD6FE" stroke-width="1.5" />
+  <rect x="496" y="88" width="210" height="42" rx="12" fill="#F5F3FF" />
+  <rect x="496" y="118" width="210" height="12" fill="#F5F3FF" />
+  <circle cx="516" cy="109" r="10" fill="#7C3AED" />
+  <text x="516" y="113" text-anchor="middle" class="font stage-num">3</text>
+  <text x="534" y="114" class="font stage-title">Mermaid &amp; Anchors</text>
+
+  <rect x="510" y="144" width="182" height="170" rx="8" fill="#F5F3FF" stroke="#C4B5FD" />
+  <text x="520" y="164" class="font item-t" fill="#5B21B6">Offline Mermaid via CDP</text>
+  <text x="520" y="186" class="font item-p">• Bundled mermaid.min.js.gz</text>
+  <text x="520" y="204" class="font item-p">• Reuses single headless Edge</text>
+  <text x="520" y="222" class="font item-p">• Crisp 2x / 3x DPI captures</text>
+  <text x="520" y="240" class="font item-p">• Aspect-ratio print fitting</text>
+  <text x="520" y="258" class="font item-p">• Read timeout &amp; cancellation</text>
+  <text x="520" y="280" class="font item-p" fill="#6D28D9">Falls back cleanly to code block</text>
+
+  <rect x="510" y="326" width="182" height="128" rx="8" fill="#F8FAFC" stroke="#CBD5E1" />
+  <text x="520" y="346" class="font item-t">In-PDF Heading Anchors</text>
+  <text x="520" y="366" class="font item-p">• Emits &lt;md-h-N&gt; Typst labels</text>
+  <text x="520" y="384" class="font item-p">• Supports #slug, %encoded,</text>
+  <text x="520" y="402" class="font item-p">  and duplicate -1/-2 suffixes</text>
+  <text x="520" y="420" class="font item-p">• Clickable PDF jumps</text>
+  <text x="520" y="438" class="font item-p">• Safe plain text for dead paths</text>
+
+  <line x1="706" y1="278" x2="726" y2="278" stroke="#2563EB" stroke-width="2" marker-end="url(#arr)" />
+
+  <!-- Stage 4 -->
+  <rect x="730" y="88" width="210" height="380" rx="12" fill="#FFFFFF" stroke="#FCD34D" stroke-width="1.5" />
+  <rect x="730" y="88" width="210" height="42" rx="12" fill="#FFFBEB" />
+  <rect x="730" y="118" width="210" height="12" fill="#FFFBEB" />
+  <circle cx="750" cy="109" r="10" fill="#D97706" />
+  <text x="750" y="113" text-anchor="middle" class="font stage-num">4</text>
+  <text x="768" y="114" class="font stage-title">Templates &amp; Typst</text>
+
+  <rect x="744" y="144" width="182" height="148" rx="8" fill="#F8FAFC" stroke="#CBD5E1" />
+  <text x="754" y="164" class="font item-t">Bilingual &amp; Custom Library</text>
+  <text x="754" y="184" class="font item-p">• Formal Spec / Manual</text>
+  <text x="754" y="202" class="font item-p">• Modern Tech Doc</text>
+  <text x="754" y="220" class="font item-p">• Brief Report / Minutes</text>
+  <text x="754" y="238" class="font item-p">• Import .typ/.zip (Zip Slip guard)</text>
+  <text x="754" y="256" class="font item-p">• Auto --font-path font loading</text>
+  <text x="754" y="274" class="font item-p">• Duplicate &amp; export .zip bundles</text>
+
+  <rect x="744" y="304" width="182" height="150" rx="8" fill="#FFFBEB" stroke="#FCD34D" />
+  <text x="754" y="324" class="font item-t" fill="#92400E">Lean Typst Discovery</text>
+  <text x="754" y="344" class="font item-p">1. PAPERSAIL_TYPST_BIN</text>
+  <text x="754" y="362" class="font item-p">2. Portable tools\ folder</text>
+  <text x="754" y="380" class="font item-p">3. %LOCALAPPDATA%\PaperSail</text>
+  <text x="754" y="398" class="font item-p">4. System PATH lookup</text>
+  <text x="754" y="422" class="font item-p" fill="#92400E">In-app WinHTTP download</text>
+  <text x="754" y="440" class="font item-p" fill="#92400E">with SHA-256 verification</text>
+
+  <line x1="940" y1="278" x2="960" y2="278" stroke="#2563EB" stroke-width="2" marker-end="url(#arr)" />
+
+  <!-- Stage 5 -->
+  <rect x="964" y="88" width="208" height="380" rx="12" fill="#FFFFFF" stroke="#6EE7B7" stroke-width="1.8" />
+  <rect x="964" y="88" width="208" height="42" rx="12" fill="#ECFDF5" />
+  <rect x="964" y="118" width="208" height="12" fill="#ECFDF5" />
+  <circle cx="984" cy="109" r="10" fill="#059669" />
+  <text x="984" y="113" text-anchor="middle" class="font stage-num">5</text>
+  <text x="1002" y="114" class="font stage-title" fill="#065F46">Output &amp; Hot Reload</text>
+
+  <rect x="978" y="144" width="180" height="96" rx="8" fill="#F8FAFC" stroke="#CBD5E1" />
+  <text x="988" y="164" class="font item-t">Output Controls</text>
+  <text x="988" y="184" class="font item-p">• Same dir or custom folder</text>
+  <text x="988" y="202" class="font item-p">• Keep .typ &amp; asset folder</text>
+  <text x="988" y="220" class="font item-p">• Ready for manual tweaking</text>
+
+  <rect x="978" y="252" width="180" height="106" rx="8" fill="#ECFDF5" stroke="#6EE7B7" />
+  <text x="988" y="272" class="font item-t" fill="#065F46">Auto-Open / In-Place Reload</text>
+  <text x="988" y="292" class="font item-p">• Opens output in PaperSail</text>
+  <text x="988" y="310" class="font item-p">• Reloads existing tab in place</text>
+  <text x="988" y="328" class="font item-p">• Preserves scroll &amp; zoom</text>
+  <text x="988" y="346" class="font item-p">• Live write-preview cycle</text>
+
+  <rect x="978" y="370" width="180" height="84" rx="8" fill="#FEF2F2" stroke="#FECACA" />
+  <text x="988" y="390" class="font item-t" fill="#991B1B">Unsaved Edit Guard</text>
+  <text x="988" y="410" class="font item-p">Blocks reload if the open</text>
+  <text x="988" y="428" class="font item-p">PDF tab has unsaved</text>
+  <text x="988" y="446" class="font item-p">annotations to prevent loss</text>
+</svg>

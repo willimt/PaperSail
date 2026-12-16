@@ -230,6 +230,17 @@ impl TemplateManager {
         };
         let mut font_dirs = Vec::new();
         if src_dir.is_dir() {
+            fs::create_dir_all(dest_root).map_err(|e| e.to_string())?;
+            if dest_root
+                .canonicalize()
+                .map_err(|e| e.to_string())?
+                .starts_with(src_dir.canonicalize().map_err(|e| e.to_string())?)
+            {
+                return Err(crate::tr_format!(
+                    "请将输出目录设在当前模板目录之外。",
+                    "Choose an output folder outside the current template folder."
+                ));
+            }
             font_dirs.push(src_dir.clone());
             copy_dir_filtered(
                 &src_dir, &src_dir, dest_root, &tpl.entry, overwrite, reserved,
@@ -584,35 +595,39 @@ pub fn apply_template(
 
 fn entry_fn_accepts_title(source: &str, fn_name: &str) -> bool {
     let pat = format!("#let {fn_name}");
-    for line in source.lines() {
-        let trimmed = line.trim_start();
-        let Some(after) = trimmed.strip_prefix(&pat) else {
-            continue;
-        };
-        let Some(open) = after.find('(') else {
-            continue;
-        };
-        let params_start = &after[open + 1..];
-        let mut depth = 1usize;
-        let mut end_idx = None;
-        for (i, ch) in params_start.char_indices() {
-            match ch {
-                '(' => depth += 1,
-                ')' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        end_idx = Some(i);
-                        break;
+    let mut offset = 0usize;
+    for line in source.split_inclusive('\n') {
+        let trimmed_len = line.len() - line.trim_start().len();
+        let trimmed = &line[trimmed_len..];
+        if let Some(after) = trimmed.strip_prefix(&pat)
+            && after.trim_start().starts_with('(')
+        {
+            let rest = &source[offset + trimmed_len + pat.len()..];
+            if let Some(open) = rest.find('(') {
+                let params_start = &rest[open + 1..];
+                let mut depth = 1usize;
+                let mut end_idx = None;
+                for (i, ch) in params_start.char_indices() {
+                    match ch {
+                        '(' => depth += 1,
+                        ')' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                end_idx = Some(i);
+                                break;
+                            }
+                        }
+                        _ => {}
                     }
                 }
-                _ => {}
+                let params = end_idx.map_or(params_start, |idx| &params_start[..idx]);
+                return params
+                    .split(',')
+                    .map(|p| p.split(':').next().unwrap_or("").trim())
+                    .any(|name| name == "title");
             }
         }
-        let params = end_idx.map_or(params_start, |idx| &params_start[..idx]);
-        return params
-            .split(',')
-            .map(|p| p.split(':').next().unwrap_or("").trim())
-            .any(|name| name == "title");
+        offset += line.len();
     }
     false
 }
@@ -669,12 +684,20 @@ fn sanitize_slug(input: &str) -> String {
             prev_dash = true;
         }
     }
-    let trimmed = out.trim_matches('-').to_string();
+    let mut trimmed: String = out
+        .trim_matches('-')
+        .chars()
+        .take(64)
+        .collect::<String>()
+        .trim_matches('-')
+        .to_string();
     if trimmed.is_empty() {
-        format!("template-{}", unique_suffix())
-    } else {
-        trimmed
+        return format!("template-{}", unique_suffix());
     }
+    if is_reserved_windows_name(&trimmed) {
+        trimmed = format!("tpl-{trimmed}");
+    }
+    trimmed
 }
 
 fn unique_suffix() -> u128 {
@@ -794,19 +817,29 @@ fn copy_dir_filtered(
         let target = dst.join(entry.file_name());
         // A bundle can include a sample PDF or Typst source. It must not
         // populate this document's destinations before the compiler runs.
-        if reserved
-            .iter()
-            .any(|p| crate::session::same_path(p, &target))
-        {
+        if reserved.iter().any(|p| super::same_output_path(p, &target)) {
             continue;
         }
         if ty.is_dir() {
+            if target.is_symlink() {
+                return Err(crate::tr_format!(
+                    "模板资源目录不能是符号链接：{}",
+                    "Template asset folder cannot be a symbolic link: {}",
+                    target.display()
+                ));
+            }
             copy_dir_filtered(root, &path, &target, skip_entry, overwrite, reserved)?;
         } else if ty.is_file() {
-            if !overwrite && target.exists() {
-                continue;
+            if overwrite {
+                fs::copy(&path, &target).map_err(|e| e.to_string())?;
+            } else if !target.exists() {
+                // Existing output folders may be shared with source assets. Avoid
+                // truncating another writer's file or following a dangling symlink.
+                let mut file = tempfile::NamedTempFile::new_in(dst).map_err(|e| e.to_string())?;
+                let mut source = fs::File::open(&path).map_err(|e| e.to_string())?;
+                std::io::copy(&mut source, &mut file).map_err(|e| e.to_string())?;
+                file.persist_noclobber(&target).map_err(|e| e.to_string())?;
             }
-            fs::copy(&path, &target).map_err(|e| e.to_string())?;
         }
     }
     Ok(())
@@ -871,6 +904,24 @@ mod tests {
 
         let compat = apply_template("#let project(title: \"\", body) = { body }", &meta, "正文");
         assert!(compat.contains("#show: project.with(\n  title: [测试 \\#标题],\n)"));
+
+        let multiline = apply_template(
+            "#let project(\n  title: \"\",\n  body,\n) = {\n  body\n}",
+            &meta,
+            "正文",
+        );
+        assert!(multiline.contains("#show: project.with(\n  title: [测试 \\#标题],\n)"));
+
+        let prefix_fn = apply_template(
+            "#let doc-header(title: none) = []\n#let doc(body) = { body }",
+            &meta,
+            "正文",
+        );
+        assert!(prefix_fn.contains("#show: doc\n"));
+        assert!(!prefix_fn.contains("doc.with("));
+
+        assert_eq!(sanitize_slug("CON"), "tpl-con");
+        assert_eq!(sanitize_slug("nul"), "tpl-nul");
     }
 
     #[test]
@@ -893,6 +944,29 @@ mod tests {
             assert!(mgr.export_template_zip(&copy.id, &internal).is_err());
             assert_eq!(fs::read(internal).unwrap(), b"existing ZIP");
         }
+    }
+
+    #[test]
+    fn copying_a_template_skips_existing_assets_and_rejects_recursive_destinations() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = TemplateManager::with_user_dir(tmp.path().join("tpls")).unwrap();
+        let template = mgr.duplicate_template("brief-report").unwrap();
+        let folder = template.dir_path.unwrap();
+        let dest = tmp.path().join("out");
+        fs::create_dir(&dest).unwrap();
+        fs::write(dest.join("logo.svg"), "original").unwrap();
+        fs::write(folder.join("logo.svg"), "sample").unwrap();
+        fs::write(folder.join("other.svg"), "additional").unwrap();
+        mgr.copy_template_assets_with_overwrite(&template.id, &dest, false, &[])
+            .unwrap();
+        assert_eq!(fs::read(dest.join("logo.svg")).unwrap(), b"original");
+        assert_eq!(fs::read(dest.join("other.svg")).unwrap(), b"additional");
+        let nested = folder.join("out");
+        assert!(
+            mgr.copy_template_assets_with_overwrite(&template.id, &nested, false, &[])
+                .is_err()
+        );
+        assert!(!nested.join("out").exists());
     }
 
     #[test]

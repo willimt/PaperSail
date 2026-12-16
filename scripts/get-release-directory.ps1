@@ -1,1 +1,1 @@
-Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'PaperSail\Releases\Current'
+[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\dist'))

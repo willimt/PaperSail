@@ -20,6 +20,8 @@ fn menu_dimensions(rem: Pixels, viewport: Size<Pixels>) -> (Pixels, Pixels) {
 pub(super) enum TabMenuAction {
     Save,
     SaveCopy,
+    Split,
+    Group,
     CopyPath,
     Reveal,
     Close,
@@ -29,9 +31,11 @@ pub(super) enum TabMenuAction {
 }
 
 impl TabMenuAction {
-    const ITEMS: [(Self, &'static str); 8] = [
+    const ITEMS: [(Self, &'static str); 10] = [
         (Self::Save, "保存到原文件"),
         (Self::SaveCopy, "另存副本…"),
+        (Self::Split, "在右侧分栏阅读"),
+        (Self::Group, "管理标签组…"),
         (Self::CopyPath, "复制文件路径"),
         (Self::Reveal, "在文件资源管理器中显示"),
         (Self::Close, "关闭此标签"),
@@ -50,7 +54,8 @@ impl TabMenuAction {
                     && !reader.saving_annotations()
                     && (self == Self::SaveCopy || reader.has_edits_to_save())
             }
-            Self::CopyPath | Self::Reveal => true,
+            Self::Group | Self::CopyPath | Self::Reveal => true,
+            Self::Split => ws.can_split(index, cx),
             Self::ReopenClosed => ws.can_reopen_tab(),
             Self::Close => !reader.saving_annotations(),
             Self::CloseOthers => {
@@ -82,7 +87,7 @@ impl Workspace {
     pub(super) fn tab_context_menu(&self) -> Option<&TabContextMenu> {
         match &self.tab_menu.as_ref()?.kind {
             TabMenuKind::Context(menu) => Some(menu),
-            TabMenuKind::List(_) => None,
+            _ => None,
         }
     }
 
@@ -194,6 +199,7 @@ impl Workspace {
             .position(|tab| tab.reader.entity_id() == menu.target)?;
         let c = self.current().read(cx).colors(window);
         let (width, row_height) = menu_dimensions(window.rem_size(), window.viewport_size());
+        let shortcuts = &self.current().read(cx).prefs.shortcuts;
         let mut popup = c
             .popup()
             .id("tab-context-menu")
@@ -235,6 +241,8 @@ impl Workspace {
                     })
                     .child(super::super::header::symbol(
                         match action {
+                            TabMenuAction::Group => "\u{e8b7}",
+                            TabMenuAction::Split => "\u{e718}",
                             TabMenuAction::Save => "\u{e74e}",
                             TabMenuAction::SaveCopy => "\u{e792}",
                             TabMenuAction::CopyPath => "\u{e8c8}",
@@ -258,20 +266,29 @@ impl Workspace {
                             .text_ellipsis()
                             .child(tr(label)),
                     )
-                    .when(
-                        (action == TabMenuAction::Close && index == self.active)
-                            || action == TabMenuAction::ReopenClosed,
-                        |d| {
+                    .when_some(
+                        if action == TabMenuAction::Close && index == self.active {
+                            Some(
+                                shortcuts
+                                    .display_primary(crate::shortcuts::ShortcutAction::CloseTab),
+                            )
+                        } else if action == TabMenuAction::ReopenClosed {
+                            Some(
+                                shortcuts.display_primary(
+                                    crate::shortcuts::ShortcutAction::ReopenClosedTab,
+                                ),
+                            )
+                        } else {
+                            None
+                        }
+                        .filter(|keys| !keys.is_empty()),
+                        |d, keys| {
                             d.child(
                                 div()
                                     .flex_none()
                                     .text_size(gpui::rems(11. / 16.))
                                     .text_color(c.muted)
-                                    .child(if action == TabMenuAction::Close {
-                                        "Ctrl+W"
-                                    } else {
-                                        "Ctrl+Shift+T"
-                                    }),
+                                    .child(keys),
                             )
                         },
                     ),

@@ -9,6 +9,7 @@ use gpui::{
     AnyElement, Context, Div, Entity, Focusable, FontWeight, PathPromptOptions, PromptButton,
     PromptLevel, SharedString, Stateful, Window, WindowAppearance, div, prelude::*, px, rgb,
 };
+pub(crate) mod ai;
 mod annotations;
 mod appearance;
 pub(crate) mod corners;
@@ -34,10 +35,11 @@ impl SettingsCategory {
     }
 }
 
-pub(crate) const SHORTCUTS_SECTION: usize = 5;
-pub(crate) const UPDATES_SECTION: usize = 6;
+pub(crate) const AI_SECTION: usize = 4;
+pub(crate) const SHORTCUTS_SECTION: usize = 6;
+pub(crate) const UPDATES_SECTION: usize = 7;
 
-const CATEGORIES: [SettingsCategory; 7] = [
+const CATEGORIES: [SettingsCategory; 8] = [
     SettingsCategory {
         label: "外观",
         icon: "\u{e771}",
@@ -46,7 +48,7 @@ const CATEGORIES: [SettingsCategory; 7] = [
     SettingsCategory {
         label: "阅读",
         icon: "\u{e736}",
-        keywords: "新文档 页面显示 默认页面布局 连续滚动 单页 双页含封面 默认缩放 75% 100% 125% 150% 增强文字对比度 正文 字体 小字 清晰度 细笔画 模糊 继续阅读 记住阅读位置 启动时恢复标签 恢复上次的文档标签 reading new documents page display default page layout continuous scroll single page two pages with cover default zoom enhance text contrast sharpness legibility small fonts resume reading remember reading position restore tabs on startup",
+        keywords: "新文档 页面显示 默认页面布局 连续滚动 单页 双页含封面 默认缩放 75% 100% 125% 150% 增强文字对比度 LCD 次像素 ClearType 正文 字体 小字 清晰度 细笔画 模糊 继续阅读 记住阅读位置 启动时恢复标签 恢复上次的文档标签 reading new documents page display default page layout continuous scroll single page two pages with cover default zoom enhance text contrast lcd subpixel cleartype sharpness legibility small fonts resume reading remember reading position restore tabs on startup",
     },
     SettingsCategory {
         label: "批注与手写签名",
@@ -57,6 +59,11 @@ const CATEGORIES: [SettingsCategory; 7] = [
         label: "词典与查词",
         icon: "\u{e82d}",
         keywords: "双击英文单词查词 右键查词 短语 术语 单词翻译 中文释义 sumatra 英汉词典 汉语词典 内置词库 重试 匹配单词原形 显示音标 自定义词表 导入词表 移除自定义词表 tsv dictionary local dictionaries word lookup phrase term right-click ctrl+shift+d look up words on double-click english–chinese definition download retry match base forms show phonetic symbols custom word list import remove",
+    },
+    SettingsCategory {
+        label: "AI 与翻译",
+        icon: "\u{e8c1}",
+        keywords: "ai 翻译 大模型 第三方 openai deepseek openrouter ollama api key 密钥 base url model 模型 prompt 提示词 划词工具条 附注 目标语言 自动互译 ocr 截图 识别 视觉 侧边栏 windows vision screenshot sidebar translation llm endpoint secret dpapi floating toolbar",
     },
     SettingsCategory {
         label: "文件与隐私",
@@ -71,14 +78,16 @@ const CATEGORIES: [SettingsCategory; 7] = [
     },
 ];
 
-fn matching_categories(
-    query: &str,
-) -> impl Iterator<Item = (usize, &'static SettingsCategory)> + '_ {
+fn matching_categories<'a>(
+    query: &'a str,
+    shortcuts: &'a crate::shortcuts::ShortcutOverrides,
+) -> impl Iterator<Item = (usize, &'static SettingsCategory)> + 'a {
     CATEGORIES
         .iter()
         .enumerate()
         .filter(move |(index, category)| {
-            category.matches(query) || (*index == SHORTCUTS_SECTION && shortcuts::has_match(query))
+            category.matches(query)
+                || (*index == SHORTCUTS_SECTION && shortcuts::has_match(query, shortcuts))
         })
 }
 
@@ -172,14 +181,15 @@ fn button(
         .into_any_element()
 }
 
-fn control_style(
+fn control_style_id(
+    id: &'static str,
     label: &'static str,
     selected: bool,
     colors: Colors,
     hover_border: u32,
 ) -> Stateful<Div> {
     div()
-        .id(label)
+        .id(id)
         .tab_index(0)
         .flex_none()
         .flex()
@@ -210,8 +220,26 @@ fn control_style(
         .child(tr(label))
 }
 
+fn control_style(
+    label: &'static str,
+    selected: bool,
+    colors: Colors,
+    hover_border: u32,
+) -> Stateful<Div> {
+    control_style_id(label, label, selected, colors, hover_border)
+}
+
 fn button_style(label: &'static str, selected: bool, colors: Colors) -> Stateful<Div> {
     control_style(label, selected, colors, colors.muted)
+}
+
+fn button_style_id(
+    id: &'static str,
+    label: &'static str,
+    selected: bool,
+    colors: Colors,
+) -> Stateful<Div> {
+    control_style_id(id, label, selected, colors, colors.muted)
 }
 
 fn choice_group(colors: Colors) -> Div {
@@ -318,6 +346,18 @@ fn toggle(
     cx: &Context<Reader>,
     change: fn(&mut Preferences, bool),
 ) -> Stateful<Div> {
+    toggle_with_detail(colors, title, tr(hint), checked, enabled, cx, change)
+}
+
+fn toggle_with_detail(
+    colors: Colors,
+    title: &'static str,
+    hint: impl Into<SharedString>,
+    checked: bool,
+    enabled: bool,
+    cx: &Context<Reader>,
+    change: fn(&mut Preferences, bool),
+) -> Stateful<Div> {
     let track = div()
         .w(px(30.))
         .h(px(16.))
@@ -333,7 +373,7 @@ fn toggle(
         } else {
             colors.muted
         })));
-    row(
+    row_with_detail(
         Colors {
             compact: false,
             ..colors
@@ -499,6 +539,14 @@ fn current_shared_fingerprint() -> SharedFilesFingerprint {
     }
 }
 
+pub(in crate::settings_ui) struct SettingsViewArgs<'a> {
+    pub filter: &'a Entity<FindInput>,
+    pub shortcut_editor: &'a Entity<shortcuts::ShortcutEditor>,
+    pub shortcut_scroll: &'a gpui::ScrollHandle,
+    pub settings_focus: &'a gpui::FocusHandle,
+    pub draft_summary: Option<(usize, u64)>,
+}
+
 impl Reader {
     pub(crate) fn refresh_shared_data(&mut self, cx: &mut Context<Self>) {
         let fp = current_shared_fingerprint();
@@ -515,8 +563,9 @@ impl Reader {
                 let changed = latest != self.prefs;
                 set_language(latest.language);
                 updates::set_automatic(latest.auto_check_updates, cx);
-                self.apply_preferences(latest, cx);
+                self.apply_preferences(latest.clone(), cx);
                 if changed {
+                    ai::sync_from_preferences(&latest, cx);
                     self.notify_settings_changed(cx);
                 }
             }
@@ -570,11 +619,11 @@ impl Reader {
         .detach();
     }
 
-    pub(crate) fn set_preference(
+    pub(crate) fn try_set_preference(
         &mut self,
         cx: &mut Context<Self>,
         change: impl FnOnce(&mut Preferences),
-    ) {
+    ) -> Result<(), String> {
         match Preferences::update(change) {
             Ok(next) => {
                 set_language(next.language);
@@ -582,23 +631,41 @@ impl Reader {
                 self.apply_preferences(next, cx);
                 self.message.clear();
                 self.notify_settings_changed(cx);
+                cx.notify();
+                Ok(())
             }
-            Err(error) => self.message = error,
+            Err(error) => {
+                self.message = error.clone();
+                cx.notify();
+                Err(error)
+            }
         }
-        cx.notify();
     }
 
-    pub(crate) fn settings_view(
+    pub(crate) fn set_preference(
+        &mut self,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut Preferences),
+    ) {
+        let _ = self.try_set_preference(cx, change);
+    }
+
+    pub(in crate::settings_ui) fn settings_view(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-        filter: &Entity<FindInput>,
-        shortcut_scroll: &gpui::ScrollHandle,
-        draft_summary: Option<(usize, u64)>,
+        args: SettingsViewArgs<'_>,
     ) -> Div {
+        let SettingsViewArgs {
+            filter,
+            shortcut_editor,
+            shortcut_scroll,
+            settings_focus,
+            draft_summary,
+        } = args;
         let colors = Colors::new(&self.prefs, window);
         let query = filter.read(cx).value().trim().to_lowercase();
-        let matches: Vec<_> = matching_categories(&query).collect();
+        let matches: Vec<_> = matching_categories(&query, &self.prefs.shortcuts).collect();
         let current = matches
             .iter()
             .find(|(i, _)| *i == self.settings_tab)
@@ -607,6 +674,7 @@ impl Reader {
         let search_focus = filter.focus_handle(cx);
         let click_focus = search_focus.clone();
         let clear_filter = filter.clone();
+        let editor_search = shortcut_editor.clone();
         let search = div()
             .id("settings-search")
             .flex()
@@ -623,7 +691,12 @@ impl Reader {
                 d.border_color(rgb(colors.accent))
             })
             .text_size(gpui::rems(13. / 16.))
-            .on_click(move |_, window, _| window.focus(&click_focus))
+            .on_click(cx.listener(move |_, _, window, cx| {
+                editor_search.update(cx, |e, cx| {
+                    e.cancel(cx);
+                });
+                window.focus(&click_focus);
+            }))
             .child(settings_icon("\u{e721}", colors.muted))
             .child(div().flex_1().min_w_0().child(filter.clone()))
             .when(!filter.read(cx).value().is_empty(), |d| {
@@ -651,7 +724,7 @@ impl Reader {
             .flex_col()
             .gap(px(2.));
         for (index, category) in matches {
-            if query.is_empty() && matches!(index, 0 | 4) {
+            if query.is_empty() && matches!(index, 0 | 5) {
                 let group = if index == 0 { "偏好设置" } else { "应用" };
                 sections = sections.child(
                     div()
@@ -666,6 +739,7 @@ impl Reader {
                 );
             }
             let selected = current == Some(index);
+            let editor_tab = shortcut_editor.clone();
             sections = sections.child(
                 div()
                     .id(("settings-tab", index))
@@ -691,6 +765,9 @@ impl Reader {
                     .on_click(cx.listener(move |reader, _, _, cx| {
                         if reader.settings_tab != index {
                             reader.message.clear();
+                            editor_tab.update(cx, |e, cx| {
+                                e.cancel(cx);
+                            });
                         }
                         reader.settings_tab = index;
                         cx.notify();
@@ -767,13 +844,22 @@ impl Reader {
                             .min_w_0()
                             .min_h_0()
                             .overflow_y_scroll()
+                            .flex()
+                            .flex_col()
                             .when(index == SHORTCUTS_SECTION, |d| {
                                 d.track_scroll(shortcut_scroll)
                             })
                             .px(pad)
                             .pb(px(28.))
                             .child(if index == SHORTCUTS_SECTION {
-                                shortcuts::page(&query, self.prefs.language, colors)
+                                shortcuts::page(
+                                    &query,
+                                    self,
+                                    shortcut_editor,
+                                    settings_focus,
+                                    colors,
+                                    cx,
+                                )
                             } else {
                                 self.settings_content(index, colors, draft_summary, window, cx)
                             }),
@@ -836,13 +922,20 @@ impl Reader {
         window: &Window,
         cx: &Context<Self>,
     ) -> Div {
-        let mut content = div().max_w(px(760.)).mx_auto().w_full().flex().flex_col();
+        let mut content = div()
+            .max_w(px(760.))
+            .mx_auto()
+            .w_full()
+            .flex_none()
+            .flex()
+            .flex_col();
         match current {
             0 => content = content.child(appearance::section(self, colors, window, cx)),
             1 => content = content.child(reading::section(self, colors, cx)),
             2 => content = content.child(annotations::section(self, colors, cx)),
             3 => content = content.child(lookup::section(colors, self, cx)),
-            4 => content = content.child(privacy::section(self, colors, draft_summary, cx)),
+            4 => content = content.child(ai::section(self, colors, window, cx)),
+            5 => content = content.child(privacy::section(self, colors, draft_summary, cx)),
             _ => {
                 content = content
                     .child(
@@ -904,7 +997,7 @@ impl Reader {
                     .child(updates::licenses(colors, cx));
             }
         }
-        if matches!(current, 0..=3) {
+        if matches!(current, 0..=4) {
             content = content.child(div().mt_5().flex().justify_end().child(button(
                 "恢复本页默认设置",
                 false,
@@ -912,6 +1005,10 @@ impl Reader {
                 cx,
                 move |r, cx| {
                     let previous_slot = r.prefs.signature_slot;
+                    if current == 4 {
+                        ai::reset_defaults(r, cx);
+                        return;
+                    }
                     r.set_preference(cx, |p| {
                         let defaults = Preferences::default();
                         match current {
@@ -966,18 +1063,14 @@ impl Reader {
 }
 
 fn settings_icon(glyph: &'static str, color: u32) -> Div {
-    div()
-        .flex_none()
-        .font_family("Segoe MDL2 Assets")
-        .font_weight(FontWeight::NORMAL)
-        .text_size(gpui::rems(13. / 16.))
-        .text_color(rgb(color))
-        .child(glyph)
+    crate::icons::icon_colored(glyph, 13., rgb(color).into())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{SHORTCUTS_SECTION, UPDATES_SECTION, compact_settings, matching_categories};
+    use super::{
+        AI_SECTION, SHORTCUTS_SECTION, UPDATES_SECTION, compact_settings, matching_categories,
+    };
 
     #[test]
     fn settings_stack_large_controls_before_squeezing_the_description() {
@@ -996,6 +1089,12 @@ mod tests {
 
     #[test]
     fn visible_setting_names_find_their_category() {
+        let shortcuts = crate::shortcuts::ShortcutOverrides::default();
+        let (reopen_chord, snap_save_chord) = if cfg!(target_os = "macos") {
+            ("cmd+shift+t", "截图 cmd+s")
+        } else {
+            ("ctrl+shift+t", "截图 ctrl+s")
+        };
         for (index, query) in [
             (0, "工作区配色"),
             (0, "english"),
@@ -1003,9 +1102,14 @@ mod tests {
             (1, "restore tabs"),
             (2, "save signature"),
             (3, "import word list"),
-            (4, "default pdf app"),
+            (AI_SECTION, "openai"),
+            (AI_SECTION, "ai 翻译"),
+            (AI_SECTION, "api key"),
+            (AI_SECTION, "ocr"),
+            (AI_SECTION, "视觉"),
+            (5, "default pdf app"),
             (SHORTCUTS_SECTION, "keyboard shortcuts"),
-            (SHORTCUTS_SECTION, "ctrl+shift+t"),
+            (SHORTCUTS_SECTION, reopen_chord),
             (UPDATES_SECTION, "view licenses"),
             (1, "双页含封面"),
             (1, "125%"),
@@ -1013,13 +1117,13 @@ mod tests {
             (2, "签名位置"),
             (2, "保存签名"),
             (3, "导入词表"),
-            (4, "默认 pdf 应用"),
+            (5, "默认 pdf 应用"),
             (SHORTCUTS_SECTION, "快捷键"),
-            (SHORTCUTS_SECTION, "截图 ctrl+s"),
+            (SHORTCUTS_SECTION, snap_save_chord),
             (UPDATES_SECTION, "查看许可"),
         ] {
             assert!(
-                matching_categories(query).any(|(category, _)| category == index),
+                matching_categories(query, &shortcuts).any(|(category, _)| category == index),
                 "missing settings search result for {query}"
             );
         }

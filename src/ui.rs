@@ -17,6 +17,7 @@ use std::{
     time::Duration,
 };
 
+mod auto_crop;
 mod commands;
 mod definition;
 mod doc_tools;
@@ -46,6 +47,7 @@ mod sidebar;
 mod snapshot;
 mod tabs;
 mod tiles;
+mod translation;
 mod unlock;
 mod welcome;
 mod window_chrome;
@@ -155,14 +157,18 @@ pub(crate) struct Reader {
     path: Option<PathBuf>,
     sizes: Vec<(f64, f64)>,
     page_sizes: page_sizes::PageSizeLoader,
+    auto_crop: auto_crop::AutoCrop,
     layout_dirty: bool,
     layout_view: Option<(Viewport, Option<f32>)>,
     layout: Layout,
     visible: Range<usize>,
     page: usize,
     page_entry: Option<page_number::PageEntry>,
+    print_offset: Option<i32>,
+    print_notice: Option<(String, Task<()>)>,
     navigation_target: Option<usize>,
     links: LinkHistory,
+    link_preview: Option<links::LinkPreview>,
     count: usize,
     zoom: Zoom,
     opening: bool,
@@ -172,6 +178,7 @@ pub(crate) struct Reader {
     page_interaction_task: Option<Task<()>>,
     cache: HashMap<usize, Raster>,
     tiles: tiles::TileCache,
+    split: Option<tabs::Split>,
     reference: Option<reference::ReferencePage>,
     reference_ratio: f32,
     reference_drag: Option<f32>,
@@ -191,6 +198,7 @@ pub(crate) struct Reader {
     wheel_anchor: Option<(Zoom, WheelAnchor)>,
     definition: Option<Definition>,
     selection: selection::Selection,
+    translation: translation::TranslationState,
     annotations: highlights::AnnotationEditor,
     notes: notes::NoteTool,
     can_annotate: bool,
@@ -260,6 +268,7 @@ impl Reader {
         };
         let focus = cx.focus_handle();
         crate::settings_ui::updates::observe(cx);
+        crate::settings_ui::ai::observe(cx);
         cx.observe(&dictionary, |reader, _, cx| {
             if reader.definition.is_none() && reader.document_tab {
                 return;
@@ -299,6 +308,7 @@ impl Reader {
             layout: Layout::default(),
             sizes: Vec::new(),
             page_sizes: Default::default(),
+            auto_crop: Default::default(),
             layout_dirty: false,
             layout_view: None,
             visible: 0..0,
@@ -306,8 +316,11 @@ impl Reader {
             path: None,
             page: 0,
             page_entry: None,
+            print_offset: None,
+            print_notice: None,
             navigation_target: None,
             links: LinkHistory::default(),
+            link_preview: None,
             count: 0,
             opening: false,
             restoring_session_tab: false,
@@ -316,6 +329,7 @@ impl Reader {
             page_interaction_task: None,
             cache: HashMap::new(),
             tiles: Default::default(),
+            split: None,
             reference: None,
             reference_ratio: 0.5,
             reference_drag: None,
@@ -324,6 +338,7 @@ impl Reader {
             failed: HashMap::new(),
             definition: None,
             selection: Default::default(),
+            translation: translation::TranslationState::new(cx),
             annotations: Default::default(),
             notes: Default::default(),
             can_annotate: false,
@@ -411,6 +426,8 @@ impl Reader {
         self.flush_position();
         self.cancel_page_interaction();
         self.cancel_bookmark_rename();
+        self.page_entry = None;
+        self.print_notice = None;
         self.message.clear();
         self.opening = true;
         self.end_snapshot();
@@ -480,9 +497,11 @@ impl Reader {
                         r.annotations = Default::default();
                         r.tools = Default::default();
                         r.notes = Default::default();
+                        r.reset_translation_for_document(cx);
                         r.clear_marks();
                         r.can_annotate = opened.can_annotate;
                         r.properties = opened.properties;
+                        r.print_offset = r.session.print_offset(&path);
                         r.path = Some(path);
                         r.count = sizes.len();
                         r.sizes = sizes;
@@ -497,6 +516,7 @@ impl Reader {
                         if r.pages_open && navigation == outline_panel::NavigationTab::Bookmarks {
                             r.show_bookmarks(cx);
                         }
+                        r.markup.reset_summary();
                         r.page = position.page.min(r.count - 1);
                         r.navigation_target = initial.map(|_| r.page);
                         r.links.back.clear();
@@ -504,6 +524,7 @@ impl Reader {
                         r.zoom = position.zoom_mode(r.prefs.default_zoom);
                         r.view_mode = position.view_mode.unwrap_or(r.prefs.default_view);
                         r.fit_page = position.fit_page;
+                        r.auto_crop.enabled = position.auto_crop;
                         r.pending_position = Some(position);
                         if let Some(view) = reopened {
                             r.zen_mode = view.zen;
@@ -619,7 +640,13 @@ impl Reader {
     }
 
     fn reading_width(&self, window: &Window) -> f32 {
-        self.document_area_width(window) - self.reference_width(window)
+        if let Some(width) = self.split_width() {
+            return width;
+        }
+        (self.document_area_width(window)
+            - self.reference_width(window)
+            - self.translation_sidebar_width(window))
+        .max(1.)
     }
 
     fn toggle_pages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -657,10 +684,8 @@ impl Reader {
                     .min(self.count.saturating_sub(1)),
             )
         {
-            available_width = available_width.min(
-                (f32::from(window.viewport_size().height) - self.chrome_height() - 44.).max(1.)
-                    * (w / h) as f32,
-            );
+            available_width =
+                available_width.min((self.split_height(window) - 44.).max(1.) * (w / h) as f32);
         }
         Viewport {
             zoom,
@@ -670,7 +695,7 @@ impl Reader {
     }
 
     pub(crate) fn apply_preferences(&mut self, prefs: Preferences, cx: &mut Context<Self>) {
-        if self.prefs.enhance_text != prefs.enhance_text {
+        if self.prefs.enhance_text != prefs.enhance_text || self.prefs.lcd_text != prefs.lcd_text {
             // Keep the visible page in place until its replacement is ready.
             self.cancel_renders(None, cx);
         }
@@ -686,20 +711,22 @@ impl Reader {
             position.page_count = Some(self.count);
             position.view_mode = Some(self.view_mode);
             position.fit_page = self.fit_page;
+            position.auto_crop = self.auto_crop.enabled;
             return Some(position.with_zoom(self.zoom));
         }
         self.view?;
         let offset = self.scroll.offset();
         let y =
             (-f32::from(offset.y)).clamp(0., (self.layout.height - self.viewport_height).max(0.));
-        let (mut page, fraction) = self.layout.anchor(y);
+        let (mut page, mut fraction) = self.layout.anchor(y);
         if self
             .layout
             .sheets
             .get(self.page)
-            .is_some_and(|s| s.top == self.layout.sheets[page].top)
+            .is_some_and(|s| s.row_top == self.layout.sheets[page].row_top)
         {
             page = self.page;
+            fraction = self.layout.sheets[page].anchor_y(y);
         }
         let max_x = (self.layout.width - self.viewport_width).max(0.);
         Some(
@@ -709,6 +736,7 @@ impl Reader {
                 viewport_page: (page != self.page).then_some(page),
                 view_mode: Some(self.view_mode),
                 fit_page: self.fit_page,
+                auto_crop: self.auto_crop.enabled,
                 y: fraction,
                 x: if max_x > 0. {
                     (-f32::from(offset.x) / max_x).clamp(0., 1.)
@@ -758,11 +786,6 @@ impl Reader {
     fn content_top(&self) -> f32 {
         self.title_bar_height()
             + self.tab_height()
-            + if self.snapshot.is_some() {
-                snapshot::BAR_HEIGHT
-            } else {
-                0.
-            }
             + if self.search.visible {
                 search::BAR_HEIGHT
             } else {
@@ -774,11 +797,12 @@ impl Reader {
         self.content_top() + if self.focus_mode { 0. } else { footer::HEIGHT }
     }
     fn prepare_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.prepare_crop(cx);
         if self.layout.mode != self.view_mode {
             self.page_wheel = Default::default();
         }
         let width = self.reading_width(window);
-        let height = (f32::from(window.viewport_size().height) - self.chrome_height()).max(1.);
+        let height = (self.split_height(window)).max(1.);
         let single = self
             .navigation_target
             .or(self.pending_position.map(|p| p.page))
@@ -789,9 +813,9 @@ impl Reader {
             .wheel_anchor
             .take()
             .filter(|(target, _)| *target == view.zoom && self.pending_position.is_none());
-        let fit_height = self.fit_page.then_some(
-            (f32::from(window.viewport_size().height) - self.chrome_height() - 44.).max(1.),
-        );
+        let fit_height = self
+            .fit_page
+            .then_some((self.split_height(window) - 44.).max(1.));
         let mut layout_view = view;
         if fit_height.is_some() {
             let mut w = (width - 44.).max(1.);
@@ -833,6 +857,7 @@ impl Reader {
                 self.view_mode,
                 single,
                 fit_height,
+                |index| self.auto_crop.margins(index),
             );
             self.layout_view = Some((layout_view, fit_height));
             self.layout_dirty = false;
@@ -903,10 +928,12 @@ impl Reader {
             self.pages_scroll
                 .scroll_to_item(current, ScrollStrategy::Top);
         }
+        self.follow_split(cx);
         self.track_position(cx);
-        self.prepare_rasters(view, layout_view, fit_height, window, cx);
-        self.prepare_tiles(view, layout_view, fit_height, window, cx);
+        self.prepare_rasters(layout_view, fit_height, window, cx);
+        self.prepare_tiles(layout_view, fit_height, window, cx);
         self.prepare_chapter_anchors(cx);
+        self.prepare_annotations_summary(cx);
         self.measure_page_sizes(cx);
     }
 
@@ -919,6 +946,10 @@ impl Reader {
     }
 
     fn scroll_to_page(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.go_to_at(index, None, cx);
+    }
+
+    pub(super) fn go_to_at(&mut self, index: usize, y: Option<f32>, cx: &mut Context<Self>) {
         if self.count == 0 || self.opening {
             return;
         }
@@ -926,7 +957,7 @@ impl Reader {
         if let Some(mut position) = self.current_position() {
             position.page = index.min(self.count - 1);
             position.viewport_page = None;
-            position.y = 0.;
+            position.y = y.map_or(0., |v| (v - 0.12).clamp(0., 0.95));
             if matches!(
                 self.view_mode,
                 viewport::ViewMode::Facing | viewport::ViewMode::Cover
@@ -989,7 +1020,11 @@ impl Reader {
             return;
         }
         // A zoom command in the main pane always overrides temporary split fitting.
-        if let Some(reference) = &mut self.reference
+        if let Some(split) = &mut self.split
+            && split.temporary_fit
+        {
+            split.temporary_fit = false;
+        } else if let Some(reference) = &mut self.reference
             && reference.fit_main
         {
             reference.fit_main = false;
@@ -1004,14 +1039,25 @@ impl Reader {
     }
 
     fn percent(&self) -> u16 {
+        self.page_percent(self.page)
+    }
+
+    fn page_percent(&self, index: usize) -> u16 {
         match self.effective_zoom() {
             Zoom::Percent(percent) => percent,
             Zoom::FitWidth { previous_percent } => self.view.map_or(previous_percent, |view| {
-                Viewport {
-                    zoom: self.effective_zoom(),
-                    ..view
-                }
-                .percent(self.sizes[self.page])
+                let (layout_view, fit_height) = self.layout_view.unwrap_or((view, None));
+                self.layout.sheets[index]
+                    .margins
+                    .page_view(
+                        self.sizes[index],
+                        Viewport {
+                            zoom: self.effective_zoom(),
+                            ..layout_view
+                        },
+                        fit_height,
+                    )
+                    .percent(self.sizes[index])
             }),
         }
     }
@@ -1027,6 +1073,11 @@ impl Reader {
         self.interaction_generation += 1;
         self.page_interaction_task = None;
         self.definition = None;
+        self.hide_selection_toolbar();
+        if matches!(self.translation.mode, translation::DisplayMode::Popup(_)) {
+            self.cancel_translation_request();
+            self.translation.mode = translation::DisplayMode::Hidden;
+        }
     }
 
     fn handle_navigation_button(
@@ -1116,7 +1167,7 @@ impl Reader {
             return;
         }
         self.page_wheel = Default::default();
-        if !event.modifiers.control || event.modifiers.alt {
+        if !crate::shortcuts::is_primary_modifier(&event.modifiers) || event.modifiers.alt {
             self.wheel_remainder = 0.;
             return;
         }
@@ -1128,8 +1179,7 @@ impl Reader {
             return;
         }
         cx.stop_propagation();
-        let Some(view) = self.view else { return };
-        if self.opening || self.layout.sheets.is_empty() {
+        if self.opening || self.view.is_none() || self.layout.sheets.is_empty() {
             return;
         }
         let origin = self.scroll.bounds().origin;
@@ -1140,15 +1190,7 @@ impl Reader {
             point(-f32::from(offset.x), -f32::from(offset.y)),
             self.viewport_width,
         );
-        let base = if self.effective_zoom().is_fit_width() {
-            Viewport {
-                zoom: self.effective_zoom(),
-                ..view
-            }
-            .percent(self.sizes[anchor.page])
-        } else {
-            self.percent()
-        };
+        let base = self.page_percent(anchor.page);
         let percent = viewport::wheel_percent(base, delta, &mut self.wheel_remainder);
         if base != percent {
             self.navigation_target = None;
@@ -1200,17 +1242,20 @@ impl Reader {
             }
             let slot = self.layout.sheets[index];
             let left = slot.screen_left(width, pan) + pan;
+            let cropped = slot.margins != viewport::Margins::default();
             let sheet = div()
                 .absolute()
-                .top(px(slot.top))
-                .left(px(left))
+                .top(px(if cropped { -slot.inset_y() } else { slot.top }))
+                .left(px(if cropped { -slot.inset_x() } else { left }))
                 .w(px(slot.width))
                 .h(px(slot.height));
-            if let Some(raster) = self.cache.get(&index) {
+            let content = if let Some(raster) = self.cache.get(&index) {
                 let page = sheet
                     .bg(rgb(0xffffff))
-                    .shadow_sm()
-                    .when(!c.dark, |d| d.border_1().border_color(c.line))
+                    .when(!cropped, |d| {
+                        d.shadow_sm()
+                            .when(!c.dark, |d| d.border_1().border_color(c.line))
+                    })
                     .id(("page-sheet", index))
                     .cursor(if self.notes.placing || self.markup_hint().is_some() {
                         CursorStyle::Crosshair
@@ -1235,39 +1280,60 @@ impl Reader {
                             && self.snapshot.is_none()
                             && !self.notes.placing
                             && self.markup_hint().is_none(),
-                        |page| page.child(links::cursor_layer(raster.links.clone())),
+                        |page| page.child(self.link_cursor_layer(index, raster.links.clone(), cx)),
                     )
                     .when(self.selection.result.is_some(), |page| {
                         page.child(self.selection_layer(index, cx))
                     });
                 let page = self.add_note_markers(page, index, raster, cx);
-                extent = extent.child(self.markup_sheet(page, index, c, cx));
+                self.markup_sheet(page, index, c, cx).into_any_element()
             } else {
                 let label = if self.failed.contains_key(&index) {
                     tr("页面无法显示")
                 } else {
                     tr("正在载入")
                 };
-                extent = extent.child(
-                    sheet
-                        .bg(c.paper)
-                        .border_1()
-                        .border_color(c.line)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_sm()
-                        .text_color(c.muted)
-                        .child(crate::tr_format!(
-                            "第 {} 页 · {label}",
-                            "Page {} · {label}",
-                            index + 1
-                        )),
-                );
-            }
+                sheet
+                    .bg(c.paper)
+                    .border_1()
+                    .border_color(c.line)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_sm()
+                    .text_color(c.muted)
+                    .child(crate::tr_format!(
+                        "第 {} 页 · {label}",
+                        "Page {} · {label}",
+                        index + 1
+                    ))
+                    .into_any_element()
+            };
+            // Clip the entire original page as a unit. All overlays and input
+            // coordinates still use the same uncropped, rotated PDF geometry.
+            extent = if cropped {
+                extent.child(
+                    div()
+                        .absolute()
+                        .top(px(slot.row_top))
+                        .left(px(left + slot.inset_x()))
+                        .w(px(slot.visible_width()))
+                        .h(px(slot.visible_height()))
+                        .overflow_hidden()
+                        .shadow_sm()
+                        .child(content),
+                )
+            } else {
+                extent.child(content)
+            };
         }
         if self.snapshot.is_some() {
             extent = extent.child(self.snapshot_overlay(c, cx));
+        }
+        if self.secondary() {
+            // Right pane is a reading surface. Keep the scrollbar and wheel,
+            // but don't edit annotations through a hidden tool or draft.
+            extent = extent.child(div().absolute().inset_0().block_mouse_except_scroll());
         }
         div()
             .relative()
@@ -1281,8 +1347,13 @@ impl Reader {
                     .size_full()
                     .overflow_scroll()
                     .track_scroll(&self.scroll)
-                    .on_mouse_down(MouseButton::Left, cx.listener(Self::selection_down))
-                    .on_mouse_down(MouseButton::Right, cx.listener(Self::selection_right_click))
+                    .when(!self.secondary(), |d| {
+                        d.on_mouse_down(MouseButton::Left, cx.listener(Self::selection_down))
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(Self::selection_right_click),
+                            )
+                    })
                     .on_scroll_wheel(cx.listener(|r, _, _, cx| {
                         if r.navigation_target.take().is_some() {
                             r.outline.clicked = None;
@@ -1291,6 +1362,8 @@ impl Reader {
                         if r.definition.is_some()
                             || r.selection.has_lookup_interaction()
                             || r.page_interaction_task.is_some()
+                            || r.translation.toolbar_at.is_some()
+                            || matches!(r.translation.mode, translation::DisplayMode::Popup(_))
                         {
                             r.cancel_page_interaction();
                             cx.notify();
@@ -1299,6 +1372,10 @@ impl Reader {
                     .child(extent),
             )
             .when_some(self.document_scrollbar(c, cx), |d, bar| d.child(bar))
+            .when_some(
+                self.snapshot.as_ref().filter(|_| !self.snapshot_dragging()),
+                |d, snapshot| d.child(self.snapshot_bar(snapshot, c, window, cx)),
+            )
             .into_any_element()
     }
 
@@ -1310,6 +1387,7 @@ impl Reader {
             outline_panel::NavigationTab::Outline => self.outline_list(c, cx),
             outline_panel::NavigationTab::Bookmarks => self.bookmark_list(c, cx),
             outline_panel::NavigationTab::Pages => self.preview_list(c, cx),
+            outline_panel::NavigationTab::Annotations => self.annotations_list(c, cx),
         };
         div()
             .w(px(width))
@@ -1332,6 +1410,13 @@ impl Reader {
 
 impl Render for Reader {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.secondary() {
+            self.focus_mode = true;
+            if self.count > 0 {
+                self.prepare_view(window, cx);
+            }
+            return self.secondary_view(window, cx);
+        }
         self.focus_mode = self.zen_mode || window.is_fullscreen();
         if self.count > 0 {
             self.scroll_selection(window, cx);
@@ -1381,9 +1466,6 @@ impl Render for Reader {
         if self.search.visible {
             root = root.child(self.search_bar(c, window, cx));
         }
-        if let Some(snapshot) = &self.snapshot {
-            root = root.child(self.snapshot_bar(snapshot, c, window, cx));
-        }
         let panel = self.sidebar_visible(window);
         if !panel
             || self.search.results_open
@@ -1397,6 +1479,13 @@ impl Render for Reader {
             div()
                 // A focusable ancestor cancels native caption mouse handling in GPUI.
                 .id("reader-content")
+                .map(|d| {
+                    if let Some(ws) = self.workspace.upgrade() {
+                        ws.read(cx).drop_target(d, self.workspace.clone(), c)
+                    } else {
+                        d
+                    }
+                })
                 .track_focus(&self.focus)
                 .relative()
                 .flex()
@@ -1410,6 +1499,12 @@ impl Render for Reader {
                 .when_some(self.reference.as_ref(), |d, reference| {
                     d.child(self.reference_panel(reference, c, window, cx))
                         .child(self.reference_divider(c, window, cx))
+                })
+                .when_some(self.split_panel(window), |d, panel| {
+                    d.child(panel).child(self.reference_divider(c, window, cx))
+                })
+                .when_some(self.translation_sidebar(c, window, cx), |d, panel| {
+                    d.child(panel)
                 })
                 .when(panel && overlay, |d| {
                     d.child(div().absolute().inset_0().occlude().on_mouse_down(
@@ -1428,6 +1523,9 @@ impl Render for Reader {
         if !self.focus_mode {
             root = root.child(self.footer_bar(c, window, cx));
         }
+        if let Some(preview) = self.link_preview_panel(c, window, cx) {
+            root = root.child(preview);
+        }
         if let Some(panel) = self.markup_panel(c, window, cx) {
             root = root.child(panel);
         }
@@ -1438,6 +1536,12 @@ impl Render for Reader {
             root = root.child(card);
         }
         if let Some(card) = self.definition_card(c, window, cx) {
+            root = root.child(card);
+        }
+        if let Some(toolbar) = self.translation_toolbar(c, cx) {
+            root = root.child(toolbar);
+        }
+        if let Some(card) = self.translation_popup(c, window, cx) {
             root = root.child(card);
         }
         if let Some(banner) = self.save_error_banner(c, window, cx) {
@@ -1451,6 +1555,9 @@ impl Render for Reader {
         }
         if let Some(menu) = self.bookmark_menu(c, cx) {
             root = root.child(menu);
+        }
+        if let Some(panel) = self.page_entry_panel(c, window, cx) {
+            root = root.child(panel);
         }
         if let Some(prompt) = self.unlock_card(c, window, cx) {
             root = root.child(prompt);

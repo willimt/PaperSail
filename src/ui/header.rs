@@ -1,17 +1,13 @@
 use super::{Colors, Reader, TabRequest, reading_modes::ViewMenu, tabs::HeaderTip, window_chrome};
 use crate::i18n::tr;
+use crate::shortcuts::ShortcutAction;
 use gpui::{prelude::*, *};
 use std::{cell::Cell, rc::Rc};
 
 pub(super) const HEIGHT: f32 = 34.;
 
 pub(super) fn symbol(glyph: &'static str, size: f32, color: Hsla) -> Div {
-    div()
-        .flex_none()
-        .font_family("Segoe MDL2 Assets")
-        .text_size(gpui::rems(size / 16.))
-        .text_color(color)
-        .child(glyph)
+    crate::icons::icon_colored(glyph, size, color)
 }
 
 fn anchored_button(bounds: Rc<Cell<Bounds<Pixels>>>, button: Stateful<Div>) -> Div {
@@ -84,12 +80,7 @@ impl Reader {
             .gap(px(5.))
             .when(label.is_none(), |d| d.w(px(28.)))
             .when(label.is_some(), |d| d.px(px(6.)))
-            .child(
-                div()
-                    .font_family("Segoe MDL2 Assets")
-                    .text_size(gpui::rems(13. / 16.))
-                    .child(glyph),
-            )
+            .child(crate::icons::icon(glyph, 13.))
             .when_some(label, |d, text| {
                 d.child(
                     div()
@@ -112,19 +103,28 @@ impl Reader {
             )
             .w(px(25.))
             .h(px(24.))
-            .font_family("Segoe MDL2 Assets")
-            .text_size(gpui::rems(10. / 16.))
-            .child(SharedString::new_static(glyph))
+            .child(crate::icons::icon(glyph, 10.))
         };
         div()
             .flex()
             .items_center()
             .flex_none()
-            .child(step("minus", "\u{e738}", tr("缩小（Ctrl+−）"), -25))
+            .child(step(
+                "minus",
+                "\u{e738}",
+                self.prefs
+                    .shortcuts
+                    .format_tip("缩小", "Zoom out", ShortcutAction::ZoomOut),
+                -25,
+            ))
             .child(
                 self.header_control(
                     "zoom-percent",
-                    tr("恢复 100%（Ctrl+0）"),
+                    self.prefs.shortcuts.format_tip(
+                        "恢复 100%",
+                        "Reset to 100%",
+                        ShortcutAction::ResetZoom,
+                    ),
                     false,
                     c,
                     |r, _, cx| r.reset_zoom(cx),
@@ -150,11 +150,16 @@ impl Reader {
                 )
                 .w(px(20.))
                 .h(px(24.))
-                .font_family("Segoe MDL2 Assets")
-                .text_size(rems(9. / 16.))
-                .child("\u{e70e}"),
+                .child(crate::icons::icon("\u{e70e}", 9.)),
             ))
-            .child(step("plus", "\u{e710}", tr("放大（Ctrl+＋）"), 25))
+            .child(step(
+                "plus",
+                "\u{e710}",
+                self.prefs
+                    .shortcuts
+                    .format_tip("放大", "Zoom in", ShortcutAction::ZoomIn),
+                25,
+            ))
     }
 
     pub(super) fn sidebar_header(
@@ -181,9 +186,17 @@ impl Reader {
                     "pages",
                     "\u{e8a0}",
                     if open {
-                        tr("收起侧栏（F12）")
+                        self.prefs.shortcuts.format_tip(
+                            "收起侧栏",
+                            "Hide sidebar",
+                            ShortcutAction::ToggleSidebar,
+                        )
                     } else {
-                        tr("展开文档导航侧栏（F12）")
+                        self.prefs.shortcuts.format_tip(
+                            "展开文档导航侧栏",
+                            "Show sidebar",
+                            ShortcutAction::ToggleSidebar,
+                        )
                     },
                 ),
                 None,
@@ -209,7 +222,11 @@ impl Reader {
                             (
                                 "search-chapters",
                                 "\u{e721}",
-                                tr("搜索目录（Ctrl+Shift+O）"),
+                                self.prefs.shortcuts.format_tip(
+                                    "搜索目录",
+                                    "Search outline",
+                                    ShortcutAction::SearchOutline,
+                                ),
                             ),
                             None,
                             self.palette.mode == Some(super::commands::Mode::Chapters),
@@ -236,9 +253,10 @@ impl Reader {
             .size(px(28.))
             .rounded(px(7.))
             .when(!open, |d| d.bg(c.muted.opacity(0.08)).text_color(c.ink))
-            .font_family("Segoe MDL2 Assets")
-            .text_size(rems(10. / 16.))
-            .child(if open { "\u{e70e}" } else { "\u{e70d}" }),
+            .child(crate::icons::icon(
+                if open { "\u{e70e}" } else { "\u{e70d}" },
+                10.,
+            )),
         )
     }
 
@@ -250,10 +268,22 @@ impl Reader {
             .items_center()
             .gap(px(2.))
             .pl(px(5.))
+            .when_some(
+                window_chrome::macos_traffic_light_spacer(window),
+                |bar, spacer| bar.child(spacer),
+            )
             .child(anchored_button(
                 self.anchors.palette.clone(),
                 self.header_button(
-                    ("workspace-menu", "\u{e700}", tr("命令面板（Ctrl+Shift+P）")),
+                    (
+                        "workspace-menu",
+                        "\u{e700}",
+                        self.prefs.shortcuts.format_tip(
+                            "命令面板",
+                            "Command palette",
+                            ShortcutAction::ToggleCommandPalette,
+                        ),
+                    ),
                     None,
                     self.palette.mode == Some(super::commands::Mode::Commands),
                     c,
@@ -264,7 +294,15 @@ impl Reader {
             .child(img(self.icon.clone()).size(px(15.)).mx(px(6.)).flex_none())
             .child(divider(c))
             .child(self.header_button(
-                ("open", "\u{e8e5}", tr("打开 PDF（Ctrl+O）")),
+                (
+                    "open",
+                    "\u{e8e5}",
+                    self.prefs.shortcuts.format_tip(
+                        "打开 PDF",
+                        "Open PDF",
+                        ShortcutAction::OpenPdf,
+                    ),
+                ),
                 labels.then(|| tr("打开 PDF")),
                 false,
                 c,
@@ -275,7 +313,15 @@ impl Reader {
             left = left.child(anchored_button(
                 self.anchors.recent.clone(),
                 self.header_button(
-                    ("recent", "\u{e81c}", tr("快速打开文档（Ctrl+K）")),
+                    (
+                        "recent",
+                        "\u{e81c}",
+                        self.prefs.shortcuts.format_tip(
+                            "快速打开文档",
+                            "Quick open",
+                            ShortcutAction::QuickOpen,
+                        ),
+                    ),
                     None,
                     self.palette.mode == Some(super::commands::Mode::Files),
                     c,
@@ -307,14 +353,16 @@ impl Reader {
                     (
                         "pin-reference",
                         "\u{e718}",
-                        if self.reference.is_some() {
+                        if self.split.is_some() {
+                            tr("关闭文档分栏")
+                        } else if self.reference.is_some() {
                             tr("关闭参考页")
                         } else {
                             tr("固定当前页为参考页")
                         },
                     ),
                     None,
-                    self.reference.is_some(),
+                    self.reference.is_some() || self.split.is_some(),
                     c,
                     Self::toggle_reference,
                     cx,
@@ -332,7 +380,15 @@ impl Reader {
                     ),
                 ))
                 .child(self.header_button(
-                    ("add-note", "\u{e70b}", tr("添加便签（Ctrl+Shift+N）")),
+                    (
+                        "add-note",
+                        "\u{e70b}",
+                        self.prefs.shortcuts.format_tip(
+                            "添加便签",
+                            "Add a note",
+                            ShortcutAction::ToggleNoteMode,
+                        ),
+                    ),
                     None,
                     self.notes.placing,
                     c,
@@ -341,19 +397,44 @@ impl Reader {
                 ))
                 .child(divider(c))
                 .child(self.header_button(
-                    ("find", "\u{e721}", tr("查找（Ctrl+F）")),
-                    labels.then(|| tr("查找")),
-                    self.search.visible,
+                    (
+                        "snapshot",
+                        "\u{e722}",
+                        self.prefs.shortcuts.format_tip(
+                            "区域截图与 OCR 翻译",
+                            "Capture region, OCR & AI translate",
+                            ShortcutAction::ToggleSnapshot,
+                        ),
+                    ),
+                    None,
+                    self.snapshot.is_some(),
                     c,
-                    |r, w, cx| {
-                        if r.search.visible {
-                            r.close_search(w, cx);
-                        } else {
-                            r.show_search(w, cx);
-                        }
-                    },
+                    Self::toggle_snapshot,
                     cx,
                 ))
+                .child(divider(c))
+                .child(
+                    self.header_button(
+                        (
+                            "find",
+                            "\u{e721}",
+                            self.prefs
+                                .shortcuts
+                                .format_tip("查找", "Find", ShortcutAction::Find),
+                        ),
+                        None,
+                        self.search.visible,
+                        c,
+                        |r, w, cx| {
+                            if r.search.visible {
+                                r.close_search(w, cx);
+                            } else {
+                                r.show_search(w, cx);
+                            }
+                        },
+                        cx,
+                    ),
+                )
                 .child(anchored_button(
                     self.anchors.tools.clone(),
                     self.header_button(
@@ -367,14 +448,23 @@ impl Reader {
                 ))
                 .child(divider(c));
         }
-        actions = actions.child(self.header_button(
-            ("settings", "\u{e713}", tr("设置（Ctrl+,）")),
-            None,
-            false,
-            c,
-            |r, _, cx| r.open_settings(None, cx),
-            cx,
-        ));
+        actions =
+            actions.child(self.header_button(
+                (
+                    "settings",
+                    "\u{e713}",
+                    self.prefs.shortcuts.format_tip(
+                        "设置",
+                        "Settings",
+                        ShortcutAction::OpenSettings,
+                    ),
+                ),
+                None,
+                false,
+                c,
+                |r, _, cx| r.open_settings(None, cx),
+                cx,
+            ));
         div()
             .w_full()
             .h(px(HEIGHT))

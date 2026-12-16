@@ -18,7 +18,7 @@ impl CloseTarget {
 
 impl Workspace {
     /// A native window close proceeds only when there is no pending work.
-    pub(super) fn request_close(
+    pub(in crate::ui) fn request_close(
         &mut self,
         target: Option<EntityId>,
         window: &mut Window,
@@ -318,6 +318,8 @@ impl Workspace {
                             path: tab.path.clone(),
                             identity: tab.identity.clone(),
                             view: ClosedView::capture(reader),
+                            group: tab.group.clone(),
+                            batch: None,
                         })
                     });
                 self.recently_closed.remember(closed);

@@ -11,17 +11,23 @@ pub type Vertex = [f32; 2];
 pub struct Listing {
     pub page: usize,
     pub index: usize,
+    pub y: Option<f32>,
     pub label: &'static str,
     pub text: String,
 }
 
 pub(crate) fn draft_key_for_path(path: &std::path::Path) -> Option<String> {
-    use std::os::windows::fs::OpenOptionsExt;
-    let file = std::fs::File::options()
-        .read(true)
-        .share_mode(0x1 | 0x4)
-        .open(path)
-        .ok()?;
+    #[cfg(windows)]
+    let file = {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::File::options()
+            .read(true)
+            .share_mode(0x1 | 0x4)
+            .open(path)
+            .ok()?
+    };
+    #[cfg(not(windows))]
+    let file = std::fs::File::open(path).ok()?;
     draft_key_from_file(path, &file, None)
 }
 
@@ -32,32 +38,46 @@ pub(super) fn draft_key_from_file(
 ) -> Option<String> {
     use sha2::{Digest, Sha256};
     use std::io::{Read, Seek, SeekFrom};
-    use std::os::windows::{ffi::OsStrExt, io::AsRawHandle};
-    use windows::Win32::{
-        Foundation::HANDLE,
-        Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle},
-    };
-    let mut info = BY_HANDLE_FILE_INFORMATION::default();
-    unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }.ok()?;
     let mut hash = Sha256::new();
-    for c in path
-        .canonicalize()
-        .unwrap_or_else(|_| path.to_path_buf())
-        .as_os_str()
-        .encode_wide()
+    let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    #[cfg(windows)]
     {
-        hash.update(c.to_le_bytes());
+        use std::os::windows::{ffi::OsStrExt, io::AsRawHandle};
+        use windows::Win32::{
+            Foundation::HANDLE,
+            Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle},
+        };
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }.ok()?;
+        for c in canonical.as_os_str().encode_wide() {
+            hash.update(c.to_le_bytes());
+        }
+        for value in [
+            info.dwVolumeSerialNumber,
+            info.nFileIndexHigh,
+            info.nFileIndexLow,
+            info.nFileSizeHigh,
+            info.nFileSizeLow,
+            info.ftLastWriteTime.dwHighDateTime,
+            info.ftLastWriteTime.dwLowDateTime,
+        ] {
+            hash.update(value.to_le_bytes());
+        }
     }
-    for value in [
-        info.dwVolumeSerialNumber,
-        info.nFileIndexHigh,
-        info.nFileIndexLow,
-        info.nFileSizeHigh,
-        info.nFileSizeLow,
-        info.ftLastWriteTime.dwHighDateTime,
-        info.ftLastWriteTime.dwLowDateTime,
-    ] {
-        hash.update(value.to_le_bytes());
+    #[cfg(unix)]
+    {
+        use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
+        let meta = file.metadata().ok()?;
+        hash.update(canonical.as_os_str().as_bytes());
+        for value in [
+            meta.dev(),
+            meta.ino(),
+            meta.size(),
+            meta.mtime() as u64,
+            meta.mtime_nsec() as u64,
+        ] {
+            hash.update(value.to_le_bytes());
+        }
     }
     if let Some(bytes) = mapped {
         hash.update(&bytes[..bytes.len().min(65536)]);
@@ -102,6 +122,10 @@ impl super::PdfDocument {
                 raw,
                 close: api.FPDFPage_CloseAnnot,
             };
+            let flags = unsafe { (api.FPDFAnnot_GetFlags)(a.raw) };
+            if flags < 0 || flags & (2 | 32) != 0 {
+                continue;
+            }
             let label = match unsafe { (api.FPDFAnnot_GetSubtype)(a.raw) } {
                 1 => "便签",
                 3 => "文本框",
@@ -120,15 +144,41 @@ impl super::PdfDocument {
             };
             let text =
                 super::notes::string_value(api, a.raw, c"Contents", 32_768).unwrap_or_default();
+            let y = annotation_top(api, p.raw, a.raw);
             rows.push(Listing {
                 page: index,
                 index: i as usize,
+                y,
                 label,
                 text,
             });
         }
         Ok(rows)
     }
+}
+
+fn annotation_top(api: &Api, page: Raw, annot: Raw) -> Option<f32> {
+    let mut bounds = [0.; 4];
+    if unsafe { (api.FPDFAnnot_GetRect)(annot, &mut bounds) } == 0 {
+        return None;
+    }
+    let [x1, y1, x2, y2] = bounds;
+    let (x1, y1, x2, y2) = (x1.min(x2), y1.max(y2), x1.max(x2), y1.min(y2));
+    let flags = unsafe { (api.FPDFAnnot_GetFlags)(annot) };
+    let (x2, y2) = if flags & 16 != 0 {
+        let (dx, dy) = (x2 - x1, y2 - y1);
+        match unsafe { (api.FPDFPage_GetRotation)(page) } {
+            1 => (x1 - dy, y1 + dx),
+            2 => (x1 - dx, y1 - dy),
+            3 => (x1 + dy, y1 - dx),
+            _ => (x2, y2),
+        }
+    } else {
+        (x2, y2)
+    };
+    let [_, dy1] = super::links::project(api, page, x1, y1)?;
+    let [_, dy2] = super::links::project(api, page, x2, y2)?;
+    Some(dy1.min(dy2).clamp(0., 1.))
 }
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub enum Kind {
@@ -526,7 +576,9 @@ pub(super) fn check_export(engine: &super::PdfEngine, doc: &super::PdfDocument) 
         let clean = doc.render(page, 500).unwrap();
         let render = output.render(page, 500).unwrap();
         let size = (render.width, render.height);
-        let untouched = output.render_for_screen(page, size, false, &[]).unwrap();
+        let untouched = output
+            .render_for_screen(page, size, false, false, &[])
+            .unwrap();
         assert_eq!(
             untouched.text_boxes.len(),
             2,
@@ -540,10 +592,12 @@ pub(super) fn check_export(engine: &super::PdfEngine, doc: &super::PdfDocument) 
         let mut edited = untouched.text_boxes.into_iter().next().unwrap();
         let source_index = edited.source_index;
         let mask = [source_index.unwrap()];
-        let screen = output.render_for_screen(page, size, false, &mask).unwrap();
+        let screen = output
+            .render_for_screen(page, size, false, false, &mask)
+            .unwrap();
         let second = screen.text_boxes[1].source_index.unwrap();
         let both = output
-            .render_for_screen(page, size, false, &[mask[0], second])
+            .render_for_screen(page, size, false, false, &[mask[0], second])
             .unwrap();
         assert!(
             both.bgra != screen.bgra,
@@ -552,17 +606,17 @@ pub(super) fn check_export(engine: &super::PdfEngine, doc: &super::PdfDocument) 
         let stamp = rows.iter().find(|r| r.label == "图章").unwrap().index;
         assert!(
             output
-                .render_for_screen(page, size, false, &[mask[0], stamp])
+                .render_for_screen(page, size, false, false, &[mask[0], stamp])
                 .is_err()
         );
         assert!(
             output
-                .render_for_screen(page, size, false, &[usize::MAX])
+                .render_for_screen(page, size, false, false, &[usize::MAX])
                 .is_err()
         );
         let duplicate_mask = [mask[0], mask[0]];
         let guarded = output
-            .render_for_screen(page, size, false, &duplicate_mask)
+            .render_for_screen(page, size, false, false, &duplicate_mask)
             .unwrap();
         assert!(
             guarded.bgra == screen.bgra,
@@ -604,7 +658,7 @@ pub(super) fn check_export(engine: &super::PdfEngine, doc: &super::PdfDocument) 
             .unwrap();
         assert!(native.bgra != render.bgra);
         let reread = reopened
-            .render_for_screen(page, size, false, &mask)
+            .render_for_screen(page, size, false, false, &mask)
             .unwrap();
         assert!(
             reread.bgra == screen.bgra,
@@ -650,7 +704,9 @@ pub(super) fn check_export(engine: &super::PdfEngine, doc: &super::PdfDocument) 
             )
             .unwrap();
         let edge_doc = engine.open(&edge_file, None).unwrap();
-        let edge_screen = edge_doc.render_for_screen(page, size, false, &[]).unwrap();
+        let edge_screen = edge_doc
+            .render_for_screen(page, size, false, false, &[])
+            .unwrap();
         assert!(
             edge_screen
                 .text_boxes
@@ -666,8 +722,18 @@ pub(super) fn check_export(engine: &super::PdfEngine, doc: &super::PdfDocument) 
             width: render.width,
             height: render.height,
         };
-        assert!(reopened.render_tile(page, region, false, &mask).unwrap() == reread.bgra);
-        assert!(reopened.render_tile(page, region, false, &[]).unwrap() == native.bgra);
+        assert!(
+            reopened
+                .render_tile(page, region, false, false, &mask)
+                .unwrap()
+                == reread.bgra
+        );
+        assert!(
+            reopened
+                .render_tile(page, region, false, false, &[])
+                .unwrap()
+                == native.bgra
+        );
         let api = &reopened.runtime.api;
         let pdf_page = reopened.page(page).unwrap();
         let index = source_index.unwrap();
@@ -710,7 +776,7 @@ pub(super) fn check_export(engine: &super::PdfEngine, doc: &super::PdfDocument) 
         .unwrap();
         let roundtrip = engine.open(&old_copy, None).unwrap();
         let screen = roundtrip
-            .render_for_screen(page, size, false, &mask)
+            .render_for_screen(page, size, false, false, &mask)
             .unwrap();
         let edited = screen
             .text_boxes

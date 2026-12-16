@@ -18,8 +18,10 @@ struct Pending {
     session_epoch: u64,
 }
 
+#[derive(Default)]
 struct PersistenceQueue {
     state: Mutex<Pending>,
+    apply_lock: Mutex<()>,
     ready: Condvar,
     alive: AtomicBool,
     session_epoch: AtomicU64,
@@ -30,10 +32,8 @@ impl PersistenceQueue {
         static QUEUE: OnceLock<PersistenceQueue> = OnceLock::new();
         QUEUE.get_or_init(|| {
             let queue = Self {
-                state: Mutex::new(Pending::default()),
-                ready: Condvar::new(),
                 alive: AtomicBool::new(true),
-                session_epoch: AtomicU64::new(0),
+                ..Self::default()
             };
             if thread::Builder::new()
                 .name("state-persistence".into())
@@ -44,6 +44,42 @@ impl PersistenceQueue {
             }
             queue
         })
+    }
+
+    fn take_batch(&self, pending: &mut Pending) -> Pending {
+        let mut batch = std::mem::take(pending);
+        batch.session_epoch = self.session_epoch.load(Ordering::Acquire);
+        batch
+    }
+
+    fn save_position(&self, path: PathBuf, position: ReadingPosition) {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = guard
+            .positions
+            .iter_mut()
+            .find(|(existing, _)| same_path(existing, &path))
+        {
+            entry.1 = position;
+        } else {
+            guard.positions.push((path, position));
+        }
+        self.ready.notify_one();
+    }
+
+    fn save_tabs(&self, tabs: TabSession) {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.tabs = Some(tabs);
+        self.ready.notify_one();
+    }
+
+    fn clear_pending_session(&self) {
+        {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            guard.positions.clear();
+            guard.tabs = None;
+            self.session_epoch.fetch_add(1, Ordering::AcqRel);
+        }
+        let _apply_guard = self.apply_lock.lock().unwrap_or_else(|e| e.into_inner());
     }
 }
 
@@ -73,15 +109,14 @@ fn worker_loop() {
             {
                 guard = queue.ready.wait(guard).unwrap_or_else(|e| e.into_inner());
             }
-            let mut taken = std::mem::take(&mut *guard);
-            taken.session_epoch = queue.session_epoch.load(Ordering::Acquire);
-            taken
+            queue.take_batch(&mut guard)
         };
         apply_batch(queue, batch);
     }
 }
 
 fn apply_batch(queue: &PersistenceQueue, batch: Pending) {
+    let _guard = queue.apply_lock.lock().unwrap_or_else(|e| e.into_inner());
     // Session::edit reads the latest state under the file lock. Use the same
     // guarded transaction for position-only and tab-only batches.
     if let Err(error) =
@@ -102,33 +137,15 @@ fn apply_batch(queue: &PersistenceQueue, batch: Pending) {
 }
 
 pub(crate) fn save_position(path: PathBuf, position: ReadingPosition) {
-    let queue = PersistenceQueue::start();
-    let mut guard = queue.state.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(entry) = guard
-        .positions
-        .iter_mut()
-        .find(|(existing, _)| same_path(existing, &path))
-    {
-        entry.1 = position;
-    } else {
-        guard.positions.push((path, position));
-    }
-    queue.ready.notify_one();
+    PersistenceQueue::start().save_position(path, position);
 }
 
 pub(crate) fn save_tabs(tabs: TabSession) {
-    let queue = PersistenceQueue::start();
-    let mut guard = queue.state.lock().unwrap_or_else(|e| e.into_inner());
-    guard.tabs = Some(tabs);
-    queue.ready.notify_one();
+    PersistenceQueue::start().save_tabs(tabs);
 }
 
 pub(crate) fn clear_pending_session() {
-    let queue = PersistenceQueue::start();
-    let mut guard = queue.state.lock().unwrap_or_else(|e| e.into_inner());
-    guard.positions.clear();
-    guard.tabs = None;
-    queue.session_epoch.fetch_add(1, Ordering::AcqRel);
+    PersistenceQueue::start().clear_pending_session();
 }
 
 pub(crate) fn save_window_state(state: WindowState) {
@@ -141,6 +158,12 @@ pub(crate) fn save_window_state(state: WindowState) {
 pub(crate) fn flush_blocking() {
     let queue = PersistenceQueue::start();
     if !queue.alive.load(Ordering::Acquire) {
+        // A failed worker startup must not silently lose the last session.
+        let batch = {
+            let mut guard = queue.state.lock().unwrap_or_else(|e| e.into_inner());
+            queue.take_batch(&mut guard)
+        };
+        apply_batch(queue, batch);
         return;
     }
     let (tx, rx) = mpsc::sync_channel(1);
@@ -161,63 +184,63 @@ pub(crate) fn flush_blocking() {
 mod tests {
     use super::*;
 
+    // Exercise the production queue methods without starting the global
+    // worker, racing other tests or publishing fixtures to the user's profile.
     #[test]
-    fn coalesces_positions_and_tabs_and_completes_flush() {
-        let queue = PersistenceQueue::start();
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("doc.pdf");
-        let p1 = ReadingPosition {
-            page: 1,
-            ..ReadingPosition::default()
+    fn coalesces_positions_and_tabs() {
+        let queue = PersistenceQueue::default();
+        let first = PathBuf::from("doc.pdf");
+        let second = PathBuf::from("notes.pdf");
+        let position = |page| ReadingPosition {
+            page,
+            ..Default::default()
         };
-        let p2 = ReadingPosition {
-            page: 5,
-            ..ReadingPosition::default()
-        };
-        {
-            let mut guard = queue.state.lock().unwrap();
-            if let Some(entry) = guard
-                .positions
-                .iter_mut()
-                .find(|(existing, _)| same_path(existing, &file))
-            {
-                entry.1 = p1;
-            } else {
-                guard.positions.push((file.clone(), p1));
-            }
-            if let Some(entry) = guard
-                .positions
-                .iter_mut()
-                .find(|(existing, _)| same_path(existing, &file))
-            {
-                entry.1 = p2;
-            }
-            let count = guard
-                .positions
-                .iter()
-                .filter(|(existing, _)| same_path(existing, &file))
-                .count();
-            assert_eq!(count, 1);
-            assert_eq!(
-                guard
-                    .positions
-                    .iter()
-                    .find(|(existing, _)| same_path(existing, &file))
-                    .unwrap()
-                    .1
-                    .page,
-                5
-            );
-            guard.tabs = Some(TabSession {
-                paths: vec![file.clone()],
-                active: 0,
+        queue.save_position(first.clone(), position(1));
+        queue.save_position(second.clone(), position(3));
+        queue.save_position(first.clone(), position(5));
+        for active in [0, 1] {
+            queue.save_tabs(TabSession {
+                paths: vec![first.clone(), second.clone()],
+                active,
+                ..Default::default()
             });
-            drop(guard);
-            clear_pending_session();
-            let guard = queue.state.lock().unwrap();
-            assert!(!guard.positions.iter().any(|(p, _)| same_path(p, &file)));
-            assert!(guard.tabs.is_none());
         }
-        flush_blocking();
+        let mut pending = queue.state.lock().unwrap();
+        let batch = queue.take_batch(&mut pending);
+        assert_eq!(
+            batch.positions,
+            vec![(first, position(5)), (second, position(3))]
+        );
+        assert_eq!(batch.tabs.unwrap().active, 1);
+        assert!(pending.positions.is_empty() && pending.tabs.is_none());
+    }
+
+    #[test]
+    fn clearing_history_invalidates_taken_updates_and_keeps_flush_requests() {
+        let queue = PersistenceQueue::default();
+        let file = PathBuf::from("doc.pdf");
+        queue.save_tabs(TabSession {
+            paths: vec![file.clone()],
+            ..Default::default()
+        });
+        let taken = queue.take_batch(&mut queue.state.lock().unwrap());
+        assert_eq!(
+            taken.session_epoch,
+            queue.session_epoch.load(Ordering::Acquire)
+        );
+        queue.save_position(file, ReadingPosition::default());
+        queue.save_tabs(TabSession::default());
+        let (tx, rx) = mpsc::sync_channel(1);
+        queue.state.lock().unwrap().flushes.push(tx);
+        queue.clear_pending_session();
+        let after = queue.take_batch(&mut queue.state.lock().unwrap());
+        assert_ne!(taken.session_epoch, after.session_epoch);
+        assert_eq!(
+            after.session_epoch,
+            queue.session_epoch.load(Ordering::Acquire)
+        );
+        assert!(after.positions.is_empty() && after.tabs.is_none());
+        apply_batch(&queue, after);
+        assert_eq!(rx.try_recv(), Ok(()));
     }
 }

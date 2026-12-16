@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+#[cfg(windows)]
 use zip::ZipArchive;
 
 #[cfg(windows)]
@@ -14,10 +15,62 @@ use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+#[cfg(windows)]
+const TYPST_BIN_NAME: &str = "typst.exe";
+#[cfg(not(windows))]
+const TYPST_BIN_NAME: &str = "typst";
+
+#[cfg(windows)]
 pub const TYPST_DOWNLOAD_URL: &str =
     "https://github.com/typst/typst/releases/download/v0.14.2/typst-x86_64-pc-windows-msvc.zip";
+#[cfg(windows)]
 pub const TYPST_EXE_SHA256: &str =
     "1bfcabe2756657587c5f879041b55265c2a954c2ba8125ada842d2a33b371695";
+
+#[cfg(not(windows))]
+fn typst_archive_spec() -> Option<(&'static str, &'static str)> {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        Some((
+            "https://github.com/typst/typst/releases/download/v0.14.2/typst-aarch64-apple-darwin.tar.xz",
+            "470aa49a2298d20b65c119a10e4ff8808550453e0cb4d85625b89caf0cedf048",
+        ))
+    }
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    {
+        Some((
+            "https://github.com/typst/typst/releases/download/v0.14.2/typst-x86_64-apple-darwin.tar.xz",
+            "4e91d8e1e33ab164f949c5762e01ee3faa585c8615a2a6bd5e3677fa8506b249",
+        ))
+    }
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        Some((
+            "https://github.com/typst/typst/releases/download/v0.14.2/typst-x86_64-unknown-linux-musl.tar.xz",
+            "a6044cbad2a954deb921167e257e120ac0a16b20339ec01121194ff9d394996d",
+        ))
+    }
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    {
+        Some((
+            "https://github.com/typst/typst/releases/download/v0.14.2/typst-aarch64-unknown-linux-musl.tar.xz",
+            "491b101aa40a3a7ea82a3f8a6232cabb4e6a7e233810082e5ac812d43fdcd47a",
+        ))
+    }
+    #[cfg(not(any(
+        all(
+            target_os = "macos",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ),
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+    )))]
+    {
+        None
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct TypstCompileResult {
@@ -38,13 +91,13 @@ pub fn data_tools_dir() -> Result<PathBuf, String> {
 }
 
 pub fn data_typst_path() -> Result<PathBuf, String> {
-    Ok(data_tools_dir()?.join("typst.exe"))
+    Ok(data_tools_dir()?.join(TYPST_BIN_NAME))
 }
 
 fn find_in_path() -> Option<PathBuf> {
     let path_var = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&path_var) {
-        let candidate = dir.join("typst.exe");
+        let candidate = dir.join(TYPST_BIN_NAME);
         if candidate.is_file() {
             return Some(candidate);
         }
@@ -71,13 +124,13 @@ pub fn resolve_typst_binary(configured_path: &str) -> (Option<PathBuf>, TypstSou
     if let Ok(exe) = std::env::current_exe()
         && let Some(exe_dir) = exe.parent()
     {
-        let beside = exe_dir.join("tools").join("typst.exe");
+        let beside = exe_dir.join("tools").join(TYPST_BIN_NAME);
         if beside.is_file() {
             return (Some(beside), TypstSource::PortableTools);
         }
         let root_tools = crate::update::install_root(exe_dir)
             .join("tools")
-            .join("typst.exe");
+            .join(TYPST_BIN_NAME);
         if root_tools.is_file() {
             return (Some(root_tools), TypstSource::PortableTools);
         }
@@ -104,9 +157,15 @@ pub fn check_typst_version(configured_path: &str) -> TypstStatus {
             path: String::new(),
             version: String::new(),
             source: TypstSource::None,
+            #[cfg(windows)]
             error: Some(crate::tr_format!(
                 "未找到 Typst（typst.exe），可点击「自动下载」或手动指定路径。",
                 "typst.exe not found. Click Download Typst or Browse to locate it."
+            )),
+            #[cfg(not(windows))]
+            error: Some(crate::tr_format!(
+                "未找到 Typst（typst），可点击「自动下载」或手动指定路径。",
+                "typst not found. Click Download Typst or Browse to locate it."
             )),
         };
     };
@@ -230,6 +289,7 @@ pub fn compile_typst(
     let Some(bin_path) = bin else {
         return TypstCompileResult {
             success: false,
+            #[cfg(windows)]
             diagnostics: vec![DiagnosticItem {
                 severity: DiagnosticSeverity::Error,
                 message: crate::tr_format!(
@@ -242,6 +302,21 @@ pub fn compile_typst(
                 hint: Some(crate::tr_format!(
                     "请点击「自动下载 Typst」或在设置中指定 typst.exe 路径。",
                     "Click Download Typst or Browse to select typst.exe."
+                )),
+            }],
+            #[cfg(not(windows))]
+            diagnostics: vec![DiagnosticItem {
+                severity: DiagnosticSeverity::Error,
+                message: crate::tr_format!(
+                    "未找到 Typst 可执行文件（typst）",
+                    "Typst executable (typst) not found"
+                ),
+                file: None,
+                line: None,
+                column: None,
+                hint: Some(crate::tr_format!(
+                    "请点击「自动下载 Typst」或在设置中指定 typst 路径。",
+                    "Click Download Typst or Browse to select typst."
                 )),
             }],
         };
@@ -430,16 +505,80 @@ pub fn verify_sha256_file(path: &Path, expected_hex: &str) -> Result<(), String>
     Ok(())
 }
 
-#[cfg(windows)]
+fn check_download_cancel(cancel: &AtomicBool) -> Result<(), String> {
+    if cancel.load(Ordering::Relaxed) {
+        Err(crate::tr_format!("已取消下载。", "Download cancelled."))
+    } else {
+        Ok(())
+    }
+}
+
+// Preserve the previous installation on cancellation, checksum errors, and short writes.
+// Two overlapping converter windows must never share a staging path.
+fn install_entry(
+    mut entry: impl Read,
+    tools_dir: &Path,
+    executable_digest: Option<&str>,
+    cancel: &AtomicBool,
+) -> Result<PathBuf, String> {
+    let mut out = tempfile::NamedTempFile::new_in(tools_dir).map_err(|e| e.to_string())?;
+    let mut bytes = 0;
+    let mut buf = [0; 32768];
+    loop {
+        check_download_cancel(cancel)?;
+        let n = entry.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        bytes += n;
+        if bytes > 256 * 1024 * 1024 {
+            return Err(crate::tr_format!(
+                "解压后的 Typst 可执行文件过大。",
+                "Extracted Typst executable is too large."
+            ));
+        }
+        out.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+    }
+    if bytes == 0 {
+        return Err(crate::tr_format!(
+            "Typst 可执行文件为空。",
+            "Empty Typst executable."
+        ));
+    }
+    out.flush().map_err(|e| e.to_string())?;
+    if let Some(digest) = executable_digest {
+        verify_sha256_file(out.path(), digest)?;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        out.as_file()
+            .set_permissions(fs::Permissions::from_mode(0o755))
+            .map_err(|e| e.to_string())?;
+    }
+    check_download_cancel(cancel)?;
+    let dest = tools_dir.join(TYPST_BIN_NAME);
+    out.persist(&dest).map_err(|e| e.to_string())?;
+    Ok(dest)
+}
+
 pub fn download_typst(
     cancel: &AtomicBool,
     on_progress: &(dyn Fn(u64, Option<u64>) + Send + Sync),
 ) -> Result<PathBuf, String> {
+    #[cfg(windows)]
+    let url = TYPST_DOWNLOAD_URL;
+    #[cfg(not(windows))]
+    let Some((url, archive_sha256)) = typst_archive_spec() else {
+        return Err(crate::tr_format!(
+            "当前平台架构暂不支持自动下载 Typst，请手动安装 typst 并指定路径。",
+            "Automatic Typst download is unavailable for this architecture. Please install typst and select its path."
+        ));
+    };
+    check_download_cancel(cancel)?;
     let tools_dir = data_tools_dir()?;
     fs::create_dir_all(&tools_dir).map_err(|e| e.to_string())?;
-    // Closing and reopening a converter can leave the first download winding
-    // down. Never share staging names between two downloads in one process.
-    let mut zip = tempfile::tempfile_in(&tools_dir).map_err(|e| e.to_string())?;
+    let mut archive = tempfile::NamedTempFile::new_in(&tools_dir).map_err(|e| e.to_string())?;
     let http_opts = super::http::HttpRequestOptions {
         user_agent: "PaperSail",
         accept: None,
@@ -448,14 +587,19 @@ pub fn download_typst(
         bypass_proxy_for_loopback: false,
         disallow_private_targets: false,
     };
-    super::http::download_to_writer(
-        TYPST_DOWNLOAD_URL,
-        &http_opts,
-        cancel,
-        on_progress,
-        &mut zip,
-    )?;
-    install_typst_archive(zip, &tools_dir, TYPST_EXE_SHA256, cancel)
+    super::http::download_to_writer(url, &http_opts, cancel, on_progress, &mut archive)?;
+    check_download_cancel(cancel)?;
+    #[cfg(windows)]
+    {
+        install_typst_archive(archive, &tools_dir, TYPST_EXE_SHA256, cancel)
+    }
+    #[cfg(not(windows))]
+    {
+        // macOS/Linux digests cover the compressed archive, not the executable.
+        verify_sha256_file(archive.path(), archive_sha256)?;
+        std::io::Seek::rewind(&mut archive).map_err(|e| e.to_string())?;
+        install_typst_archive(archive, &tools_dir, cancel)
+    }
 }
 
 #[cfg(windows)]
@@ -466,44 +610,13 @@ fn install_typst_archive(
     cancel: &AtomicBool,
 ) -> Result<PathBuf, String> {
     let mut archive = ZipArchive::new(zip).map_err(|e| e.to_string())?;
-    let check_cancel = || {
-        if cancel.load(Ordering::Relaxed) {
-            Err(crate::tr_format!("已取消下载。", "Download cancelled."))
-        } else {
-            Ok(())
-        }
-    };
     for i in 0..archive.len() {
-        check_cancel()?;
-        let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
+        check_download_cancel(cancel)?;
+        let entry = archive.by_index(i).map_err(|e| e.to_string())?;
         let name = entry.name().replace('\\', "/");
-        if entry.is_dir() || !(name == "typst.exe" || name.ends_with("/typst.exe")) {
-            continue;
+        if !entry.is_dir() && (name == "typst.exe" || name.ends_with("/typst.exe")) {
+            return install_entry(entry, tools_dir, Some(digest), cancel);
         }
-        let mut out = tempfile::NamedTempFile::new_in(tools_dir).map_err(|e| e.to_string())?;
-        let mut bytes = 0;
-        let mut buf = [0; 32768];
-        loop {
-            check_cancel()?;
-            let n = entry.read(&mut buf).map_err(|e| e.to_string())?;
-            if n == 0 {
-                break;
-            }
-            bytes += n;
-            if bytes > 256 * 1024 * 1024 {
-                return Err(crate::tr_format!(
-                    "解压后的 typst.exe 过大。",
-                    "Extracted typst.exe is too large."
-                ));
-            }
-            out.write_all(&buf[..n]).map_err(|e| e.to_string())?;
-        }
-        out.flush().map_err(|e| e.to_string())?;
-        verify_sha256_file(out.path(), digest)?;
-        check_cancel()?;
-        let dest = tools_dir.join("typst.exe");
-        out.persist(&dest).map_err(|e| e.to_string())?;
-        return Ok(dest);
     }
     Err(crate::tr_format!(
         "下载包中未找到 typst.exe。",
@@ -512,13 +625,25 @@ fn install_typst_archive(
 }
 
 #[cfg(not(windows))]
-pub fn download_typst(
-    _cancel: &AtomicBool,
-    _on_progress: &(dyn Fn(u64, Option<u64>) + Send + Sync),
+fn install_typst_archive(
+    archive: impl Read,
+    tools_dir: &Path,
+    cancel: &AtomicBool,
 ) -> Result<PathBuf, String> {
+    let mut tar = tar::Archive::new(xz2::read::XzDecoder::new(archive));
+    for item in tar.entries().map_err(|e| e.to_string())? {
+        check_download_cancel(cancel)?;
+        let entry = item.map_err(|e| e.to_string())?;
+        if entry.header().entry_type().is_file()
+            && entry.path().map_err(|e| e.to_string())?.file_name()
+                == Some(std::ffi::OsStr::new(TYPST_BIN_NAME))
+        {
+            return install_entry(entry, tools_dir, None, cancel);
+        }
+    }
     Err(crate::tr_format!(
-        "仅支持在 Windows 自动下载 Typst。",
-        "Automatic Typst download is only supported on Windows."
+        "下载包中未找到 typst。",
+        "typst was not found in the downloaded archive."
     ))
 }
 
@@ -584,6 +709,45 @@ error: unknown variable: foo
         assert_eq!(saved, dest);
         assert_eq!(fs::read(&dest).unwrap(), b"updated");
         assert_eq!(fs::read_dir(dir).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn interrupted_or_empty_typst_entry_does_not_replace_a_working_binary() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join(TYPST_BIN_NAME);
+        fs::write(&dest, b"old").unwrap();
+        let cancel = AtomicBool::new(true);
+        assert!(install_entry(&b"new"[..], tmp.path(), None, &cancel).is_err());
+        cancel.store(false, Ordering::Relaxed);
+        assert!(install_entry(&b""[..], tmp.path(), None, &cancel).is_err());
+        assert!(install_entry(&b"new"[..], tmp.path(), Some("wrong"), &cancel).is_err());
+        assert_eq!(fs::read(&dest).unwrap(), b"old");
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn installs_the_unix_executable_from_a_nested_tar_entry() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let mut builder = tar::Builder::new(xz2::write::XzEncoder::new(Vec::new(), 1));
+        let mut header = tar::Header::new_gnu();
+        header.set_mode(0o755);
+        header.set_size(3);
+        header.set_cksum();
+        builder
+            .append_data(&mut header, "release/typst", &b"new"[..])
+            .unwrap();
+        let bytes = builder.into_inner().unwrap().finish().unwrap();
+        let installed =
+            install_typst_archive(bytes.as_slice(), tmp.path(), &AtomicBool::new(false)).unwrap();
+        assert_eq!(installed, tmp.path().join("typst"));
+        assert_eq!(fs::read(&installed).unwrap(), b"new");
+        assert_ne!(
+            installed.metadata().unwrap().permissions().mode() & 0o100,
+            0
+        );
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
     }
 
     #[test]

@@ -17,10 +17,13 @@ pub(crate) mod snapshot;
 pub(crate) use snapshot::snapshot_region;
 pub(crate) mod selection;
 
-use std::ffi::{CString, c_char, c_int, c_void};
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::fs::File;
+#[cfg(windows)]
 use std::os::windows::ffi::OsStrExt;
+#[cfg(windows)]
 use std::os::windows::fs::OpenOptionsExt;
+#[cfg(windows)]
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::ptr::{self, NonNull};
@@ -56,6 +59,7 @@ impl PageSize {
     }
 }
 
+#[cfg(windows)]
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn LoadLibraryExW(name: *const u16, reserved: Raw, flags: u32) -> Raw;
@@ -74,29 +78,91 @@ unsafe extern "system" {
     fn CloseHandle(handle: Raw) -> i32;
 }
 
-struct Module(NonNull<c_void>);
+pub(super) struct Module(NonNull<c_void>);
 
-impl Drop for Module {
-    fn drop(&mut self) {
+impl Module {
+    #[cfg(windows)]
+    fn open(path: &Path) -> Result<Self, String> {
+        let wide: Vec<_> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        // LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32
+        let raw = unsafe { LoadLibraryExW(wide.as_ptr(), ptr::null_mut(), 0x100 | 0x800) };
+        NonNull::new(raw).map(Self).ok_or_else(|| {
+            crate::tr_format!(
+                "无法加载 {}：{}",
+                "Could not load {}: {}",
+                path.display(),
+                std::io::Error::last_os_error()
+            )
+        })
+    }
+
+    #[cfg(unix)]
+    fn open(path: &Path) -> Result<Self, String> {
+        use std::os::unix::ffi::OsStrExt;
+        let cpath = CString::new(path.as_os_str().as_bytes()).map_err(|_| {
+            crate::tr_format!(
+                "无法加载 {}：路径包含空字节",
+                "Could not load {}: path contains interior NUL",
+                path.display()
+            )
+        })?;
+        let raw = unsafe { libc::dlopen(cpath.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
+        NonNull::new(raw).map(Self).ok_or_else(|| {
+            let err = unsafe {
+                let ptr = libc::dlerror();
+                if ptr.is_null() {
+                    "dlopen failed".to_owned()
+                } else {
+                    CStr::from_ptr(ptr).to_string_lossy().into_owned()
+                }
+            };
+            crate::tr_format!(
+                "无法加载 {}：{}",
+                "Could not load {}: {}",
+                path.display(),
+                err
+            )
+        })
+    }
+
+    pub(super) fn symbol(&self, name: &CStr) -> Raw {
+        #[cfg(windows)]
         unsafe {
-            FreeLibrary(self.0.as_ptr());
+            GetProcAddress(self.0.as_ptr(), name.as_ptr())
+        }
+        #[cfg(unix)]
+        unsafe {
+            libc::dlsym(self.0.as_ptr(), name.as_ptr())
         }
     }
 }
 
-// The symbol names and Windows x64 ABI match PDFium's public/fpdf{view,_text}.h.
+impl Drop for Module {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        unsafe {
+            FreeLibrary(self.0.as_ptr());
+        }
+        #[cfg(unix)]
+        unsafe {
+            libc::dlclose(self.0.as_ptr());
+        }
+    }
+}
+
+// The symbol names and C ABI match PDFium's public/fpdf{view,_text}.h.
 macro_rules! pdf_symbols {
     ($($name:ident : fn($($arg:ty),*) $(-> $ret:ty)?),+ $(,)?) => {
-        #[allow(non_snake_case)]
+        #[allow(non_snake_case, dead_code)]
         struct Api { $($name: unsafe extern "system" fn($($arg),*) $(-> $ret)?),+ }
 
         impl Api {
             fn load(module: &Module) -> Result<Self, String> {
                 Ok(Self {
                     $($name: {
-                        let proc = unsafe { GetProcAddress(
-                            module.0.as_ptr(), concat!(stringify!($name), "\0").as_ptr().cast()
-                        ) };
+                        let sym = CStr::from_bytes_with_nul(concat!(stringify!($name), "\0").as_bytes())
+                            .expect("symbol name");
+                        let proc = module.symbol(sym);
                         if proc.is_null() { return Err(crate::tr_format!("PDFium 缺少接口 {}", "PDFium is missing the {} interface", stringify!($name))); }
                         unsafe { std::mem::transmute::<Raw, unsafe extern "system" fn($($arg),*) $(-> $ret)?>(proc) }
                     }),+
@@ -241,52 +307,86 @@ impl Drop for Runtime {
 
 pub struct PdfEngine(Rc<Runtime>);
 
+fn pdfium_library_name() -> &'static str {
+    if cfg!(windows) {
+        "pdfium.dll"
+    } else if cfg!(target_os = "macos") {
+        "libpdfium.dylib"
+    } else {
+        "libpdfium.so"
+    }
+}
+
 fn library_path() -> Result<PathBuf, String> {
-    if let Some(value) = std::env::var_os("PAPERSAIL_PDFIUM_DLL")
+    if let Some(value) = std::env::var_os("PAPERSAIL_PDFIUM_LIB")
+        .or_else(|| std::env::var_os("PAPERSAIL_PDFIUM_DLL"))
         .or_else(|| std::env::var_os("FOLIOFERRY_PDFIUM_DLL"))
         .or_else(|| std::env::var_os("PAPERRIPPLE_PDFIUM_DLL"))
     {
         let path = PathBuf::from(value);
         if !path.is_absolute() {
-            return Err(tr("PAPERSAIL_PDFIUM_DLL 必须是 DLL 的绝对路径").into());
+            return Err(tr("PAPERSAIL_PDFIUM_LIB 必须是动态库的绝对路径").into());
         }
         return Ok(path);
     }
-    let mut path = std::env::current_exe().map_err(|e| e.to_string())?;
-    path.set_file_name("pdfium.dll");
+    let lib_name = pdfium_library_name();
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut path = exe.clone();
+    path.set_file_name(lib_name);
     if path.is_file() {
         return Ok(path);
+    }
+    #[cfg(unix)]
+    if let Some(exe_dir) = exe.parent()
+        && let Some(parent) = exe_dir.parent()
+    {
+        #[cfg(target_os = "macos")]
+        {
+            let frameworks = parent.join("Frameworks").join(lib_name);
+            if frameworks.is_file() {
+                return Ok(frameworks);
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let lib_dir = parent.join("lib").join(lib_name);
+            if lib_dir.is_file() {
+                return Ok(lib_dir);
+            }
+        }
     }
     if cfg!(any(debug_assertions, test))
         && let Some(root) = option_env!("CARGO_MANIFEST_DIR")
     {
-        let vendor = Path::new(root).join("vendor/pdfium/pdfium.dll");
-        if vendor.is_file() {
-            return Ok(vendor);
+        for candidate in [
+            Path::new(root).join("vendor/pdfium").join(lib_name),
+            Path::new(root).join("vendor/pdfium/lib").join(lib_name),
+        ] {
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
         }
     }
-    Err(tr("找不到 PDF 引擎，请将 x64 pdfium.dll 放在 PaperSail.exe 旁边。").into())
+    Err(crate::tr_format!(
+        "找不到 PDF 引擎（{lib_name}），请将其放在应用程序旁边。",
+        "PDF engine ({lib_name}) not found. Place it next to the application."
+    ))
 }
 
 pub(crate) const PASSWORD_REQUIRED: &str = "请输入此 PDF 的打开密码";
 
 impl PdfEngine {
     pub fn load() -> Result<Self, String> {
+        // The optional Typst fixture verification and the PDF integration
+        // suite run in parallel in the Rust test harness. PDFium is process-global.
+        #[cfg(test)]
+        let owner = ENGINE_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        #[cfg(not(test))]
         let owner = ENGINE_LOCK
             .try_lock()
             .map_err(|_| tr("PDF 引擎已被另一个工作线程占用"))?;
         let path = library_path()?;
-        let wide: Vec<_> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-        // LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32
-        let raw = unsafe { LoadLibraryExW(wide.as_ptr(), ptr::null_mut(), 0x100 | 0x800) };
-        let module = Module(NonNull::new(raw).ok_or_else(|| {
-            crate::tr_format!(
-                "无法加载 {}：{}",
-                "Could not load {}: {}",
-                path.display(),
-                std::io::Error::last_os_error()
-            )
-        })?);
+        let module = Module::open(&path)?;
         let api = Api::load(&module)?;
         let screen_text = screen_text::TextApi::load(&module);
         unsafe {
@@ -306,6 +406,7 @@ impl PdfEngine {
         }
     }
 
+    #[cfg(windows)]
     pub(crate) fn load_or_reuse(
         slot: &mut Option<Self>,
         path: &Path,
@@ -380,9 +481,25 @@ struct FileView {
     len: usize,
     // Retain the file's share mode while PDFium may read lazily from the mapping.
     _file: File,
+    #[cfg(unix)]
+    version: original::FileVersion,
 }
 
 impl FileView {
+    #[cfg(unix)]
+    fn check_contents(&self) -> Result<(), String> {
+        let current = original::FileVersion::read(&self._file).map_err(|e| e.to_string())?;
+        if self.version.same_contents(current) {
+            Ok(())
+        } else {
+            Err(crate::tr_format!(
+                "原文件已被其他程序修改，请重新打开后重试。",
+                "Another application modified the source file. Reopen it and try again."
+            ))
+        }
+    }
+
+    #[cfg(windows)]
     fn open(path: &Path) -> Result<Self, String> {
         // Permit rename/replace; prevent concurrent writes to the mapped bytes.
         let file = File::options()
@@ -422,12 +539,50 @@ impl FileView {
             _file: file,
         })
     }
+
+    #[cfg(unix)]
+    fn open(path: &Path) -> Result<Self, String> {
+        use std::os::unix::io::AsRawFd;
+        let file = File::open(path).map_err(|e| {
+            crate::tr_format!("无法读取 {}：{e}", "Could not read {}: {e}", path.display())
+        })?;
+        let version = original::FileVersion::read(&file).map_err(|e| e.to_string())?;
+        let len = usize::try_from(version.len).map_err(|_| tr("文件超出进程地址空间"))?;
+        if len == 0 {
+            return Err(tr("PDF 文件为空").into());
+        }
+        let raw = unsafe {
+            libc::mmap(
+                ptr::null_mut(),
+                len,
+                libc::PROT_READ,
+                libc::MAP_PRIVATE,
+                file.as_raw_fd(),
+                0,
+            )
+        };
+        if raw == libc::MAP_FAILED {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        let start = NonNull::new(raw).ok_or_else(|| tr("无法映射 PDF 文件").to_owned())?;
+        Ok(Self {
+            start,
+            len,
+            _file: file,
+            version,
+        })
+    }
 }
 
 impl Drop for FileView {
     fn drop(&mut self) {
+        #[cfg(windows)]
         unsafe {
             UnmapViewOfFile(self.start.as_ptr());
+        }
+        #[cfg(unix)]
+        unsafe {
+            libc::munmap(self.start.as_ptr(), self.len);
         }
     }
 }
@@ -510,10 +665,15 @@ fn page_point(api: &Api, page: Raw, x: f64, y: f64) -> Result<(f64, f64), String
     Ok((px, py))
 }
 
+const FPDF_ANNOT: i32 = 0x01;
+const FPDF_LCD_TEXT: i32 = 0x02;
+
 impl PdfDocument {
     /// Give an export its own mutable PDFium document, backed by exactly
     /// the immutable bytes the reader has open even after a file rename.
     fn working_copy(&self) -> Result<Self, String> {
+        #[cfg(unix)]
+        self._memory.check_contents()?;
         PdfEngine(self.runtime.clone()).open_mapped(
             &self.path,
             self.password.clone(),
@@ -571,7 +731,7 @@ impl PdfDocument {
     pub fn render(&self, index: usize, width: u32) -> Result<RenderedPage, String> {
         let (pw, ph) = self.page_size(index)?;
         let height = (width as f64 * ph / pw).round().max(1.) as u32;
-        self.render_for_screen(index, (width, height), false, &[])
+        self.render_for_screen(index, (width, height), false, false, &[])
     }
 
     pub(crate) fn render_for_screen(
@@ -579,6 +739,7 @@ impl PdfDocument {
         index: usize,
         size: (u32, u32),
         enhanced_text: bool,
+        lcd_text: bool,
         hidden: &[usize],
     ) -> Result<RenderedPage, String> {
         let page = self.page(index)?;
@@ -586,7 +747,13 @@ impl PdfDocument {
         let marks = self.page_marks(page.raw);
         let _hidden =
             self.hide_requested_annotations(page.raw, index, hidden, Some((&boxes, &marks)))?;
-        let mut rendered = self.render_page(index, page.raw, size, 1, enhanced_text)?;
+        let flags = if lcd_text {
+            FPDF_ANNOT | FPDF_LCD_TEXT
+        } else {
+            FPDF_ANNOT
+        };
+        let mut rendered =
+            self.render_page(index, page.raw, size, flags, enhanced_text && !lcd_text)?;
         rendered.label = self.page_label(index);
         rendered.links = self.page_links(page.raw);
         rendered.notes = self.page_notes(page.raw);
@@ -604,6 +771,7 @@ impl PdfDocument {
         self.render_page(index, page.raw, size, 1, false)
     }
 
+    #[cfg(windows)]
     fn render_with_flags(
         &self,
         index: usize,
@@ -663,11 +831,17 @@ impl PdfDocument {
         index: usize,
         area: RasterRegion,
         enhanced_text: bool,
+        lcd_text: bool,
         hidden: &[usize],
     ) -> Result<Vec<u8>, String> {
         let page = self.page(index)?;
         let _hidden = self.hide_requested_annotations(page.raw, index, hidden, None)?;
-        self.paint_region(page.raw, index, area, 1, enhanced_text)
+        let flags = if lcd_text {
+            FPDF_ANNOT | FPDF_LCD_TEXT
+        } else {
+            FPDF_ANNOT
+        };
+        self.paint_region(page.raw, index, area, flags, enhanced_text && !lcd_text)
     }
 
     fn paint_region(
@@ -842,7 +1016,7 @@ mod tests {
         let cmap = "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /SampleUnicode def\n/CMapType 2 def\n1 begincodespacerange\n<00> <FF>\nendcodespacerange\n3 beginbfchar\n<58> <6CE5>\n<59> <6C99>\n<5A> <D83DDE80>\nendbfchar\nendcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n";
         let page = "/Type /Page /Parent 2 0 R /MediaBox [-10 -10 215 125] /CropBox [10 20 210 120] /Resources << /Font << /F1 5 0 R /F2 7 0 R >> >> /Contents 6 0 R";
         let objects = [
-            "<< /Type /Catalog /Pages 2 0 R /Outlines 9 0 R /Names << /Dests << /Names [(section) [4 0 R /XYZ 80 90 null]] >> >> >>".into(),
+            "<< /Type /Catalog /Pages 2 0 R /Outlines 9 0 R /PageLabels << /Nums [0 << /S /r /St 4 >> 1 << /S /D /P (A-) /St 12 >>] >> /Names << /Dests << /Names [(section) [4 0 R /XYZ 80 90 null]] >> >> >>".into(),
             "<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>".into(),
             format!("<< {page} /Annots [13 0 R 14 0 R 15 0 R 17 0 R 19 0 R 20 0 R 21 0 R] >>"),
             format!("<< {page} /Rotate 90 /Annots [16 0 R 22 0 R] >>"),
@@ -952,7 +1126,7 @@ mod tests {
                 (401, 801)
             };
             let full = document
-                .render_for_screen(page_index, size, false, &[])
+                .render_for_screen(page_index, size, false, false, &[])
                 .unwrap();
             assert_eq!((full.width, full.height), size);
             let area = super::RasterRegion {
@@ -963,7 +1137,9 @@ mod tests {
                 width: full.width * 3 / 4,
                 height: full.height * 3 / 4,
             };
-            let tile = document.render_tile(page_index, area, false, &[]).unwrap();
+            let tile = document
+                .render_tile(page_index, area, false, false, &[])
+                .unwrap();
             let mut differing = 0;
             let mut ink = 0;
             for (row, actual) in tile.chunks_exact(area.width as usize * 4).enumerate() {
@@ -983,6 +1159,10 @@ mod tests {
             );
         }
         super::snapshot::check_fixture(&document);
+        let lcd = document
+            .render_for_screen(0, (400, 200), false, true, &[])
+            .unwrap();
+        assert_eq!(lcd.bgra.len(), 400 * 200 * 4);
         super::links::check_fixture_links(&document);
         super::screen_text::check_rendering(&engine, &document);
         super::selection::check_fixture_selection(&document);
@@ -1021,6 +1201,7 @@ mod tests {
             .unwrap();
         assert!(whole_page.x.is_none() && whole_page.y.is_none());
         drop(engine); // The document owns the runtime and keeps its mapped bytes valid.
+        #[cfg(windows)]
         assert!(std::fs::File::options().write(true).open(&file.0).is_err());
         assert_eq!(document.page_count(), 2);
         assert_eq!(document.page_size(0).unwrap(), (200.0, 100.0));

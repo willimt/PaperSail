@@ -14,6 +14,7 @@ impl Reader {
         anchor: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
+        self.hide_selection_toolbar();
         self.dictionary
             .update(cx, |state, cx| state.ensure_loaded(cx));
         self.definition = Some(Definition {

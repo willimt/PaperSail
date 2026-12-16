@@ -71,6 +71,7 @@ impl PdfDocument {
             Ok(())
         }
     }
+    #[cfg(windows)]
     fn safe_bitmap_width(&self, page: usize, long_edge: u32) -> Result<u32, String> {
         let (w, h) = self.page_size(page)?;
         Ok((long_edge as f64 * (w / h).min(1.)).round().max(1.) as u32)
@@ -83,6 +84,8 @@ impl PdfDocument {
         open: impl Iterator<Item = &'a PdfDocument>,
         canceled: impl Fn() -> bool,
     ) -> Result<String, String> {
+        #[cfg(unix)]
+        self._memory.check_contents()?;
         let engine = PdfEngine(self.runtime.clone());
         let source = match snapshot {
             Some(path) => Some(engine.open(path, self.password_str())?),
@@ -461,6 +464,7 @@ pub(super) fn check_workflows(engine: &PdfEngine, source: &PdfDocument) {
         );
         assert!(forms::fields(&shared, page).unwrap()[0].1.value.is_empty());
     }
+    #[cfg(windows)]
     if std::env::var_os("PAPERSAIL_TEST_PRINT").is_some() {
         let output = tmp.path().join("virtual-printer.pdf");
         print::check_virtual(&filled, &output);

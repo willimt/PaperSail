@@ -12,7 +12,9 @@ pub(super) struct MenuReference {
 enum Action {
     Reference(ReferenceTarget),
     Lookup,
+    Translate,
     Copy,
+    SmartCopy,
     Mark(TextStyle),
     Color,
     Bookmark,
@@ -21,7 +23,9 @@ enum Action {
 
 const SELECTION: &[Action] = &[
     Action::Lookup,
+    Action::Translate,
     Action::Copy,
+    Action::SmartCopy,
     Action::Mark(TextStyle::Highlight),
     Action::Mark(TextStyle::Underline),
     Action::Mark(TextStyle::Squiggly),
@@ -45,8 +49,9 @@ impl Action {
         let selection = reader.selection.result.as_ref();
         match self {
             Self::Reference(_) => true,
-            Self::Lookup | Self::Bookmark => selection.is_some(),
+            Self::Lookup | Self::Translate | Self::Bookmark => selection.is_some(),
             Self::Copy => selection.is_some_and(|s| s.can_copy),
+            Self::SmartCopy => reader.can_smart_copy(),
             Self::Color | Self::Remove if reader.selected_mark_color().is_some() => {
                 reader.selected_mark_editable() && !reader.saving_annotations()
             }
@@ -63,7 +68,12 @@ impl Action {
         match self {
             Self::Reference(target) => reader.open_reference_target(target, w, cx),
             Self::Lookup => reader.define_selection(cx),
+            Self::Translate => {
+                let anchor = reader.selection.menu_at.take();
+                reader.translate_selection_at(anchor, cx);
+            }
             Self::Copy => reader.copy_selection(cx),
+            Self::SmartCopy => reader.smart_copy_selection(cx),
             Self::Mark(style) => reader.mark_selection_with(style, cx),
             Self::Bookmark => reader.bookmark_selection(cx),
             Self::Remove => reader.remove_selected_mark(cx),
@@ -143,6 +153,7 @@ impl Reader {
         if self.opening || self.markup_active() || self.notes.placing {
             return;
         }
+        self.hide_selection_toolbar();
         let point = self.text_point(event.position, false);
         let link = point.and_then(|p| {
             let hit = links::hit(&self.cache.get(&p.page)?.links, p.x as f32, p.y as f32)?;
@@ -193,18 +204,30 @@ impl Reader {
         }
         let items = self.mark_menu_items();
         self.selection.menu_selected = self.selection.menu_selected.min(items.len() - 1);
+        if self.selected_mark_color().is_some()
+            && self.prefs.shortcuts.matches(
+                crate::shortcuts::ShortcutAction::DeleteSelectedMarkup,
+                &event.keystroke,
+            )
+        {
+            Action::Remove.run(self, window, cx);
+            window.prevent_default();
+            cx.stop_propagation();
+            cx.notify();
+            return true;
+        }
+        let modified = event.keystroke.modifiers.modified();
         match event.keystroke.key.as_str() {
-            "escape" => self.selection.menu_at = None,
-            "enter" | "space" => items[self.selection.menu_selected].run(self, window, cx),
-            "delete" if self.selected_mark_color().is_some() => {
-                Action::Remove.run(self, window, cx)
+            "escape" if !modified => self.selection.menu_at = None,
+            "enter" | "space" if !modified => {
+                items[self.selection.menu_selected].run(self, window, cx)
             }
             key @ ("left" | "right")
-                if matches!(items[self.selection.menu_selected], Action::Color) =>
+                if !modified && matches!(items[self.selection.menu_selected], Action::Color) =>
             {
                 self.cycle_mark_color(if key == "right" { 1 } else { -1 }, cx)
             }
-            key @ ("up" | "down") => {
+            key @ ("up" | "down") if !modified => {
                 let step = if key == "down" { 1 } else { items.len() - 1 };
                 for _ in 0..items.len() {
                     self.selection.menu_selected =
@@ -319,19 +342,27 @@ impl Reader {
             let label = match action {
                 Action::Reference(_) => "在参考页打开",
                 Action::Lookup => "查词",
+                Action::Translate => "AI 翻译",
                 Action::Copy => "复制选区",
+                Action::SmartCopy => "智能复制",
                 Action::Mark(style) => style.label(),
                 Action::Bookmark => "新建书签",
                 Action::Remove => "移除标记",
                 Action::Color => unreachable!(),
             };
             let shortcut = match action {
-                Action::Lookup => Some("Ctrl+Shift+D"),
-                Action::Copy => Some("Ctrl+C"),
-                Action::Mark(TextStyle::Highlight) => Some("Ctrl+Shift+H"),
-                Action::Remove => Some("Delete"),
+                Action::Lookup => Some(crate::shortcuts::ShortcutAction::LookupSelection),
+                Action::Translate => Some(crate::shortcuts::ShortcutAction::TranslateSelection),
+                Action::Copy => Some(crate::shortcuts::ShortcutAction::CopySelection),
+                Action::SmartCopy => Some(crate::shortcuts::ShortcutAction::SmartCopySelection),
+                Action::Mark(TextStyle::Highlight) => {
+                    Some(crate::shortcuts::ShortcutAction::HighlightSelection)
+                }
+                Action::Remove => Some(crate::shortcuts::ShortcutAction::DeleteSelectedMarkup),
                 _ => None,
-            };
+            }
+            .map(|act| self.prefs.shortcuts.display_primary(act))
+            .filter(|keys| !keys.is_empty());
             let enabled = action.enabled(self);
             menu = menu.child(
                 div()

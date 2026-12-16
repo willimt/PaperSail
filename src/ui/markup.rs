@@ -13,9 +13,27 @@ use super::highlights::TextBoxId;
 use text_box::PageTextEditor;
 mod tools;
 
+#[derive(Clone)]
+pub(super) struct SummaryRow {
+    pub(super) page: usize,
+    pub(super) y: Option<f32>,
+    pub(super) group: u8,
+    pub(super) label: &'static str,
+    pub(super) text: String,
+}
+
+impl SummaryRow {
+    pub(super) fn export_text(&self) -> String {
+        if self.text.is_empty() || self.text == self.label {
+            tr(self.label).to_owned()
+        } else {
+            format!("{}  {}", tr(self.label), self.text)
+        }
+    }
+}
+
 type SummaryCacheKey = (u64, usize, usize, u8, crate::i18n::Language);
-type SummaryRows = Rc<[(usize, String)]>;
-type SummaryCacheEntry = (SummaryCacheKey, SummaryRows);
+type SummaryCacheEntry = (SummaryCacheKey, Vec<SummaryRow>);
 type VectorCacheKey = (
     usize,
     usize,
@@ -53,13 +71,18 @@ pub(in crate::ui) struct MarkupTool {
     summary_cache: std::cell::RefCell<Option<SummaryCacheEntry>>,
     vector_cache: std::cell::RefCell<Vec<(VectorCacheKey, Arc<Vec<CachedMesh>>)>>,
     text_editor: Option<PageTextEditor>,
-    summary: bool,
     original_rows: Vec<crate::pdf::graphics::Listing>,
     scanned: usize,
     loading: bool,
     summary_error: Option<String>,
     filter: u8,
-    summary_page: usize,
+    summary_scroll: UniformListScrollHandle,
+}
+
+impl MarkupTool {
+    pub(in crate::ui) fn has_active_text_editor(&self) -> bool {
+        self.text_editor.is_some()
+    }
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -79,9 +102,16 @@ impl Reader {
     }
 }
 impl MarkupTool {
+    pub(in crate::ui) fn reset_summary(&mut self) {
+        self.original_rows.clear();
+        self.scanned = 0;
+        self.loading = false;
+        self.summary_error = None;
+        *self.summary_cache.borrow_mut() = None;
+    }
+
     pub(in crate::ui) fn close_panel(&mut self) {
         self.panel = false;
-        self.summary = false;
         self.pad = false;
         self.drawing_pad = false;
     }
@@ -272,10 +302,10 @@ impl Reader {
         let cursor = pos - self.scroll.bounds().origin;
         let pan = self.scroll.offset();
         let left = sheet.screen_left(self.viewport_width, -f32::from(pan.x));
-        Some([
-            ((f32::from(cursor.x) - left) / sheet.width).clamp(0., 1.),
-            ((f32::from(cursor.y - pan.y) - sheet.top) / sheet.height).clamp(0., 1.),
-        ])
+        Some(sheet.clamp_point(
+            (f32::from(cursor.x) - left) / sheet.width,
+            (f32::from(cursor.y - pan.y) - sheet.top) / sheet.height,
+        ))
     }
 
     pub(super) fn markup_move(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) -> bool {

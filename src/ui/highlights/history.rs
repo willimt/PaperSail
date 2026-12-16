@@ -260,7 +260,7 @@ impl AnnotationEditor {
         self.highlights_on_page(page).next().is_some()
     }
 
-    pub(super) fn highlights_on_page(
+    pub(in crate::ui) fn highlights_on_page(
         &self,
         page: usize,
     ) -> impl DoubleEndedIterator<Item = (&Highlight, usize, MarkId)> {

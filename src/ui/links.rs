@@ -27,31 +27,8 @@ pub(super) fn hit(links: &[PageLink], x: f32, y: f32) -> Option<&PageLink> {
     links.iter().rev().find(|link| link.contains(x, y))
 }
 
-pub(super) fn cursor_layer(links: Rc<[PageLink]>) -> impl IntoElement {
-    canvas(
-        |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
-        move |bounds, hitbox, window, _| {
-            let on_link = move |point| {
-                page_point(bounds, point).is_some_and(|(x, y)| hit(&links, x, y).is_some())
-            };
-            let pointer = on_link(window.mouse_position());
-            if pointer {
-                window.set_cursor_style(CursorStyle::PointingHand, &hitbox);
-            }
-            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
-                if phase == DispatchPhase::Bubble
-                    && hitbox.is_hovered(window)
-                    && pointer != on_link(event.position)
-                {
-                    window.refresh();
-                }
-            });
-        },
-    )
-    .absolute()
-    .inset_0()
-    .size_full()
-}
+mod preview;
+pub(super) use preview::LinkPreview;
 
 impl LinkHistory {
     fn record(&mut self, origin: LinkOrigin) {
@@ -127,13 +104,9 @@ impl Reader {
     fn link_position(&self, location: LinkLocation) -> Option<ReadingPosition> {
         let mut position = self.current_position()?;
         let sheet = self.layout.sheets.get(location.page)?;
-        let y = self.layout.offset(location.page, 0.)
-            + location.y.unwrap_or(0.).clamp(0., 1.) * sheet.height;
+        let y = sheet.scroll_to_page_y(location.y.unwrap_or(0.));
         let anchor = if self.view_mode == viewport::ViewMode::Single {
-            (
-                location.page,
-                location.y.unwrap_or(0.).clamp(0., 1.) * sheet.height / (sheet.height + 16.),
-            )
+            (location.page, sheet.anchor_y(y))
         } else {
             self.layout
                 .anchor(y.min((self.layout.height - self.viewport_height).max(0.)))
@@ -149,7 +122,7 @@ impl Reader {
             position.x = self.layout.destination_x(
                 *sheet,
                 self.viewport_width,
-                sheet.left + x * sheet.width,
+                sheet.left + (x - sheet.margins.left) * sheet.width,
             );
         }
         Some(position)
@@ -166,6 +139,7 @@ impl Reader {
         self.zoom = zoom;
         self.view_mode = position.view_mode.unwrap_or(self.view_mode);
         self.fit_page = position.fit_page;
+        self.auto_crop.enabled = position.auto_crop;
         self.pending_position = Some(position);
         self.page = position.page;
         self.outline.clicked = chapter;

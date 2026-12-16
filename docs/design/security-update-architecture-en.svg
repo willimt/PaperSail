@@ -1,0 +1,90 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 480" width="1200" height="480" role="img" aria-labelledby="sec-title-en">
+  <title id="sec-title-en">Offline Privacy Boundary, DPAPI Encryption &amp; Verified Delta Updates</title>
+  <defs>
+    <style>
+      .font { font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif; }
+      .title { font-size: 20px; font-weight: 700; fill: #0F172A; }
+      .subtitle { font-size: 13px; fill: #475569; }
+      .col-t { font-size: 14.5px; font-weight: 700; }
+      .card-t { font-size: 12.5px; font-weight: 700; fill: #0F172A; }
+      .card-p { font-size: 11.5px; fill: #334155; }
+    </style>
+  </defs>
+
+  <rect x="4" y="4" width="1192" height="472" rx="16" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.5" />
+  <text x="36" y="40" class="font title">Offline Privacy Boundary, DPAPI Encryption &amp; Verified Delta Updates</text>
+  <text x="36" y="62" class="font subtitle">Zero telemetry and zero silent background traffic; core reading, markup, and credentials remain strictly under local control</text>
+
+  <!-- Box 1 -->
+  <rect x="32" y="88" width="360" height="360" rx="12" fill="#FFFFFF" stroke="#6EE7B7" stroke-width="1.5" />
+  <rect x="32" y="88" width="360" height="42" rx="12" fill="#ECFDF5" />
+  <rect x="32" y="118" width="360" height="12" fill="#ECFDF5" />
+  <line x1="32" y1="130" x2="392" y2="130" stroke="#A7F3D0" stroke-width="1" />
+  <text x="50" y="115" class="font col-t" fill="#065F46">100% Local Offline Core (Zero Telemetry)</text>
+
+  <rect x="48" y="144" width="328" height="66" rx="8" fill="#F8FAFC" stroke="#CBD5E1" />
+  <text x="62" y="166" class="font card-t">PDF Parsing, Rendering, Search &amp; Markup</text>
+  <text x="62" y="186" class="font card-p">PDFium / lopdf run locally; documents stay on disk</text>
+  <text x="62" y="202" class="font card-p">Password unlock, page tools, forms &amp; write-back</text>
+
+  <rect x="48" y="220" width="328" height="66" rx="8" fill="#F8FAFC" stroke="#CBD5E1" />
+  <text x="62" y="242" class="font card-t">Offline Dictionary &amp; Windows Local OCR</text>
+  <text x="62" y="262" class="font card-p">Bundled SumatraDict pack + custom UTF-8 TSV lists</text>
+  <text x="62" y="278" class="font card-p">Windows WinRT local OCR extracts text offline</text>
+
+  <rect x="48" y="296" width="328" height="66" rx="8" fill="#F8FAFC" stroke="#CBD5E1" />
+  <text x="62" y="318" class="font card-t">Local Markdown &amp; Mermaid Typesetting</text>
+  <text x="62" y="338" class="font card-p">Bundled mermaid.min.js.gz + local Edge CDP</text>
+  <text x="62" y="354" class="font card-p">Local typst.exe builds publication-ready PDFs</text>
+
+  <rect x="48" y="372" width="328" height="60" rx="8" fill="#ECFDF5" stroke="#A7F3D0" />
+  <text x="62" y="394" class="font card-t" fill="#065F46">Configurable Local Storage</text>
+  <text x="62" y="414" class="font card-p">%LOCALAPPDATA%\PaperSail (or PAPERSAIL_DATA_DIR)</text>
+
+  <!-- Box 2 -->
+  <rect x="416" y="88" width="360" height="360" rx="12" fill="#FFFFFF" stroke="#BFDBFE" stroke-width="1.5" />
+  <rect x="416" y="88" width="360" height="42" rx="12" fill="#EFF6FF" />
+  <rect x="416" y="118" width="360" height="12" fill="#EFF6FF" />
+  <line x1="416" y1="130" x2="776" y2="130" stroke="#BFDBFE" stroke-width="1" />
+  <text x="434" y="115" class="font col-t" fill="#1E3A8A">Windows DPAPI Local Vault</text>
+
+  <rect x="432" y="144" width="328" height="90" rx="8" fill="#EFF6FF" stroke="#93C5FD" />
+  <text x="446" y="168" class="font card-t" fill="#1E3A8A">Encrypted Annotation Drafts (drafts/)</text>
+  <text x="446" y="190" class="font card-p">• Encrypted per user via CryptProtectData</text>
+  <text x="446" y="208" class="font card-p">• Restores unsaved edits cleanly across restarts</text>
+  <text x="446" y="224" class="font card-p">• Auto-prunes drafts older than 90 days on launch</text>
+
+  <rect x="432" y="246" width="328" height="90" rx="8" fill="#EFF6FF" stroke="#93C5FD" />
+  <text x="446" y="270" class="font card-t" fill="#1E3A8A">Encrypted AI API Keys (ai-secret.bin)</text>
+  <text x="446" y="292" class="font card-p">• Never stored in plaintext in preferences.json</text>
+  <text x="446" y="310" class="font card-p">• Dedicated entropy: papersail-ai-api-key-v1</text>
+  <text x="446" y="326" class="font card-p">• Toggle visibility, test, or clear in Settings</text>
+
+  <rect x="432" y="348" width="328" height="84" rx="8" fill="#F8FAFC" stroke="#CBD5E1" />
+  <text x="446" y="370" class="font card-t">Atomic Persistence &amp; Portable Isolation</text>
+  <text x="446" y="392" class="font card-p">• Same-directory temp write + atomic rename</text>
+  <text x="446" y="410" class="font card-p">• Portable SID isolation under PaperSailData\</text>
+
+  <!-- Box 3 -->
+  <rect x="800" y="88" width="368" height="360" rx="12" fill="#FFFFFF" stroke="#DDD6FE" stroke-width="1.5" />
+  <rect x="800" y="88" width="368" height="42" rx="12" fill="#F5F3FF" />
+  <rect x="800" y="118" width="368" height="12" fill="#F5F3FF" />
+  <line x1="800" y1="130" x2="1168" y2="130" stroke="#DDD6FE" stroke-width="1" />
+  <text x="818" y="115" class="font col-t" fill="#5B21B6">On-Demand Network &amp; Verified Updates</text>
+
+  <rect x="816" y="144" width="336" height="114" rx="8" fill="#F8FAFC" stroke="#CBD5E1" />
+  <text x="830" y="166" class="font card-t">Only 4 Explicit Network Triggers</text>
+  <text x="830" y="186" class="font card-p">1. Manual or scheduled update checks (toggleable)</text>
+  <text x="830" y="204" class="font card-p">2. Clicking one-click Typst download in converter</text>
+  <text x="830" y="222" class="font card-p">3. Fetching remote http(s):// Markdown images</text>
+  <text x="830" y="240" class="font card-p">4. User-triggered AI translation or Vision OCR</text>
+
+  <rect x="816" y="270" width="336" height="162" rx="8" fill="#F5F3FF" stroke="#C4B5FD" />
+  <text x="830" y="292" class="font card-t" fill="#5B21B6">Verified Delta Updates &amp; Relaunch</text>
+  <text x="830" y="314" class="font card-p">• Concurrent chunked updates (setup &amp; portable)</text>
+  <text x="830" y="334" class="font card-p">• Reuses local verified blocks + SHA-256 check</text>
+  <text x="830" y="354" class="font card-p">• Windows CNG ECDSA P-256 manifest signature</text>
+  <text x="830" y="372" class="font card-p">  when compiled with PAPERSAIL_UPDATE_PUBKEY</text>
+  <text x="830" y="392" class="font card-p">• One-click Restart now in Settings after staging</text>
+  <text x="830" y="412" class="font card-p">• Unified AppUserModelID + root launcher redirect</text>
+</svg>

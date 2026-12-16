@@ -4,17 +4,29 @@ use crate::{
     ui::Reader,
 };
 use gpui::{prelude::*, *};
+#[cfg(windows)]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+#[cfg(windows)]
 use windows::Win32::{
-    Foundation::{COLORREF, GetLastError, HWND, SetLastError, WIN32_ERROR},
-    UI::WindowsAndMessaging::{
-        GWL_EXSTYLE, GWLP_HWNDPARENT, GetWindowLongW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-        SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos,
-        WINDOW_LONG_PTR_INDEX, WS_EX_APPWINDOW,
+    Foundation::{GetLastError, HWND, SetLastError, WIN32_ERROR},
+    UI::{
+        Input::KeyboardAndMouse::EnableWindow,
+        WindowsAndMessaging::{
+            GWL_EXSTYLE, GWLP_HWNDPARENT, GetWindowLongW, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+            SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW,
+            SetWindowPos, WINDOW_LONG_PTR_INDEX, WS_EX_APPWINDOW,
+        },
     },
 };
 
-pub(crate) fn native_handle(window: &Window) -> Result<HWND> {
+#[cfg(windows)]
+pub(crate) type NativeOwner = HWND;
+#[cfg(not(windows))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct NativeOwner;
+
+#[cfg(windows)]
+pub(crate) fn native_handle(window: &Window) -> Result<NativeOwner> {
     let handle = HasWindowHandle::window_handle(window)
         .map_err(|error| std::io::Error::other(error.to_string()))?;
     match handle.as_raw() {
@@ -23,6 +35,12 @@ pub(crate) fn native_handle(window: &Window) -> Result<HWND> {
     }
 }
 
+#[cfg(not(windows))]
+pub(crate) fn native_handle(_window: &Window) -> Result<NativeOwner> {
+    Ok(NativeOwner)
+}
+
+#[cfg(windows)]
 fn set_window_value(hwnd: HWND, index: WINDOW_LONG_PTR_INDEX, value: isize) -> Result<()> {
     // A zero previous value is valid for a window with no previous owner.
     unsafe {
@@ -37,7 +55,8 @@ fn set_window_value(hwnd: HWND, index: WINDOW_LONG_PTR_INDEX, value: isize) -> R
     Ok(())
 }
 
-pub(crate) fn attach_to_owner(window: &Window, owner: HWND) -> Result<HWND> {
+#[cfg(windows)]
+pub(crate) fn attach_to_owner(window: &Window, owner: NativeOwner) -> Result<NativeOwner> {
     let hwnd = native_handle(window)?;
     set_window_value(hwnd, GWLP_HWNDPARENT, owner.0 as isize)?;
     // GPUI gives floating windows WS_EX_APPWINDOW. An owned window without
@@ -63,12 +82,35 @@ pub(crate) fn attach_to_owner(window: &Window, owner: HWND) -> Result<HWND> {
     Ok(hwnd)
 }
 
+#[cfg(not(windows))]
+pub(crate) fn attach_to_owner(_window: &Window, _owner: NativeOwner) -> Result<NativeOwner> {
+    Ok(NativeOwner)
+}
+
+#[cfg(windows)]
+pub(crate) fn set_owner_enabled(owner: NativeOwner, enabled: bool) {
+    unsafe {
+        let _ = EnableWindow(owner, enabled);
+    }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn set_owner_enabled(_owner: NativeOwner, _enabled: bool) {}
+
+pub(crate) fn macos_traffic_light_position() -> Option<Point<Pixels>> {
+    if cfg!(target_os = "macos") {
+        Some(point(px(12.), px(10.)))
+    } else {
+        None
+    }
+}
+
 pub(crate) struct SettingsWindow {
     pub(super) reader: Entity<Reader>,
-    // The chooser owns the 16 Windows custom swatches until it returns.
-    pub(super) picker_swatches: Option<[COLORREF; 16]>,
+    pub(super) picking_color: bool,
     draft_summary: Option<(usize, u64)>,
     filter: Entity<FindInput>,
+    shortcut_editor: Entity<super::shortcuts::ShortcutEditor>,
     shortcut_scroll: ScrollHandle,
     owner: AnyWindowHandle,
     focus: FocusHandle,
@@ -86,6 +128,7 @@ impl SettingsWindow {
     ) -> Result<WindowHandle<Self>> {
         let display = owner.display(cx);
         let available = display.as_ref().map_or(owner.bounds(), |d| d.bounds());
+        super::ai::ensure_ocr_languages(cx);
         let width = px(880.).min(available.size.width);
         let height = px(620.).min(available.size.height);
         let center = owner.bounds().center();
@@ -95,8 +138,8 @@ impl SettingsWindow {
         );
         let options = WindowOptions {
             kind: WindowKind::Floating,
-            show: false,
-            focus: false,
+            show: !cfg!(windows),
+            focus: !cfg!(windows),
             display_id: display.map(|d| d.id()),
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                 origin,
@@ -106,14 +149,16 @@ impl SettingsWindow {
             titlebar: Some(TitlebarOptions {
                 title: Some(tr("PaperSail 设置").into()),
                 appears_transparent: true,
-                ..Default::default()
+                traffic_light_position: macos_traffic_light_position(),
             }),
             ..Default::default()
         };
         let native_owner = native_handle(owner)?;
         let owner = owner.window_handle();
+        let reader_close = reader.clone();
         let handle = cx.open_window(options, move |window, cx| {
             window.on_window_should_close(cx, move |_, cx| {
+                super::ai::flush_on_close(&reader_close, cx);
                 cx.defer(move |cx| {
                     let _ = owner.update(cx, |_, w, _| w.activate_window());
                 });
@@ -121,12 +166,17 @@ impl SettingsWindow {
             });
             cx.new(|cx: &mut Context<Self>| {
                 let filter = cx.new(|cx| FindInput::with_hint("搜索设置", cx));
+                let shortcut_editor = cx.new(|_| super::shortcuts::ShortcutEditor::default());
                 let subscriptions = vec![
                     cx.observe(&reader, |_, _, cx| cx.notify()),
+                    cx.observe(&shortcut_editor, |_, _, cx| cx.notify()),
                     // Conditional actions such as removing a saved signature can remove their own tab stop.
                     cx.on_focus_lost(window, |this, window, _| window.focus(&this.focus)),
                     cx.subscribe(&filter, |this, _, _: &QueryChanged, cx| {
                         this.shortcut_scroll.set_offset(Point::default());
+                        this.shortcut_editor.update(cx, |e, cx| {
+                            e.cancel(cx);
+                        });
                         if !this.reader.read(cx).message.is_empty() {
                             this.reader.update(cx, |r, cx| {
                                 r.message.clear();
@@ -139,6 +189,10 @@ impl SettingsWindow {
                     cx.observe_window_activation(window, |this, w, cx| {
                         if w.is_window_active() {
                             this.reader.update(cx, |r, cx| r.refresh_shared_data(cx));
+                        } else {
+                            this.shortcut_editor.update(cx, |e, cx| {
+                                e.cancel(cx);
+                            });
                         }
                         cx.notify();
                     }),
@@ -146,9 +200,10 @@ impl SettingsWindow {
                 Self {
                     reader,
                     filter,
+                    shortcut_editor,
                     shortcut_scroll: ScrollHandle::new(),
                     owner,
-                    picker_swatches: Some([COLORREF(0xffffff); 16]),
+                    picking_color: false,
                     draft_summary: None,
                     focus: cx.focus_handle(),
                     _subscriptions: subscriptions,
@@ -186,6 +241,15 @@ impl SettingsWindow {
         .detach();
     }
 
+    pub(crate) fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        super::ai::flush_on_close(&self.reader, cx);
+        window.remove_window();
+        let owner = self.owner;
+        App::defer(cx, move |cx| {
+            let _ = owner.update(cx, |_, w, _| w.activate_window());
+        });
+    }
+
     pub(crate) fn reveal(
         &mut self,
         section: Option<usize>,
@@ -199,6 +263,9 @@ impl SettingsWindow {
             }
             r.refresh_shared_data(cx);
         });
+        self.shortcut_editor.update(cx, |e, cx| {
+            e.cancel(cx);
+        });
         self.refresh_draft_summary(cx);
         if section.is_some() && !self.filter.read(cx).value().is_empty() {
             self.filter.update(cx, |f, cx| f.clear(cx));
@@ -208,23 +275,92 @@ impl SettingsWindow {
         cx.notify();
     }
 
+    fn capture_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(action) = self.shortcut_editor.read(cx).recording else {
+            return;
+        };
+        window.prevent_default();
+        cx.stop_propagation();
+        if event.is_held {
+            return;
+        }
+        match crate::shortcuts::KeyChord::from_keystroke(&event.keystroke) {
+            Ok(chord) => {
+                let pending = vec![chord];
+                let conflicts = self
+                    .reader
+                    .read(cx)
+                    .prefs
+                    .shortcuts
+                    .find_conflicts(action, &pending);
+                if conflicts.is_empty() {
+                    self.reader.update(cx, |r, cx| {
+                        r.set_preference(cx, |p| p.shortcuts.set_bindings(action, pending));
+                    });
+                    self.shortcut_editor.update(cx, |e, cx| {
+                        e.cancel(cx);
+                    });
+                } else {
+                    self.shortcut_editor.update(cx, |e, cx| {
+                        e.set_conflict(
+                            super::shortcuts::ConflictPrompt {
+                                action,
+                                pending,
+                                conflicts,
+                            },
+                            cx,
+                        );
+                    });
+                }
+            }
+            Err(crate::shortcuts::CaptureError::Cancelled) => {
+                self.shortcut_editor.update(cx, |e, cx| {
+                    e.cancel(cx);
+                });
+            }
+            Err(crate::shortcuts::CaptureError::ModifierOnly) => {}
+            Err(err) => {
+                self.shortcut_editor.update(cx, |e, cx| {
+                    e.set_notice(action, err.message(), cx);
+                });
+            }
+        }
+    }
+
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
         let m = key.modifiers;
+        let primary = if cfg!(target_os = "macos") {
+            m.platform
+        } else {
+            m.control
+        };
         let searching = self.filter.focus_handle(cx).is_focused(window);
         if m.alt
-            || m.platform
+            || (if cfg!(target_os = "macos") {
+                m.control
+            } else {
+                m.platform
+            })
             || (searching && self.filter.read(cx).is_composing())
             || super::updates::is_composing(window, cx)
+            || super::ai::is_composing(window, cx)
         {
             return;
         }
-        match (m.control, m.shift, key.key.as_str()) {
+        if super::ai::is_input_focused(window, cx) && !primary && !m.shift && key.key == "escape" {
+            window.focus(&self.focus);
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
+        match (primary, m.shift, key.key.as_str()) {
             (false, false, "up" | "down" | "enter") if searching => {
                 let query = self.filter.read(cx).value().trim().to_lowercase();
-                let matches: Vec<_> = super::matching_categories(&query)
-                    .map(|(index, _)| index)
-                    .collect();
+                let matches: Vec<_> =
+                    super::matching_categories(&query, &self.reader.read(cx).prefs.shortcuts)
+                        .map(|(index, _)| index)
+                        .collect();
                 if !matches.is_empty() {
                     let selected = self.reader.read(cx).settings_tab;
                     let current = matches
@@ -236,6 +372,11 @@ impl SettingsWindow {
                         "down" => (current + 1).min(matches.len() - 1),
                         _ => current,
                     };
+                    if selected != matches[next] {
+                        self.shortcut_editor.update(cx, |e, cx| {
+                            e.cancel(cx);
+                        });
+                    }
                     self.reader.update(cx, |r, cx| {
                         if r.settings_tab != matches[next] {
                             r.message.clear();
@@ -252,17 +393,18 @@ impl SettingsWindow {
                 }
             }
             (false, false, "enter") if super::updates::check_from_input(window, cx) => {}
+            (false, false, "escape") if self.shortcut_editor.read(cx).has_conflict() => {
+                self.shortcut_editor.update(cx, |e, cx| {
+                    e.cancel(cx);
+                });
+            }
             (false, false, "escape") if !self.filter.read(cx).value().is_empty() => {
                 self.filter.update(cx, |field, cx| field.clear(cx));
                 window.focus(&self.filter.focus_handle(cx));
             }
             (false, false, "escape") | (true, false, "w") => {
                 if !event.is_held {
-                    window.remove_window();
-                    let owner = self.owner;
-                    App::defer(cx, move |cx| {
-                        let _ = owner.update(cx, |_, w, _| w.activate_window());
-                    });
+                    self.close_window(window, cx);
                 }
             }
             (true, false, "f" | ",") => {
@@ -294,15 +436,20 @@ impl Render for SettingsWindow {
                 r.settings_view(
                     window,
                     cx,
-                    &self.filter,
-                    &self.shortcut_scroll,
-                    self.draft_summary,
+                    super::SettingsViewArgs {
+                        filter: &self.filter,
+                        shortcut_editor: &self.shortcut_editor,
+                        shortcut_scroll: &self.shortcut_scroll,
+                        settings_focus: &self.focus,
+                        draft_summary: self.draft_summary,
+                    },
                 ),
                 windowed_border.then(|| rgb(super::Colors::new(&r.prefs, window).line)),
             )
         });
         div()
             .id("settings-window")
+            .capture_key_down(cx.listener(Self::capture_key))
             .on_key_down(cx.listener(Self::key))
             .font_family(family)
             .size_full()

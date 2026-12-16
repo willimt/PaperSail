@@ -291,7 +291,13 @@ pub(super) fn check_slanted_highlight(
         project(api, page.raw, 81., 77.).unwrap()
     );
     let clean = doc
-        .render_for_screen(0, (marked.width, marked.height), false, &[edit.index])
+        .render_for_screen(
+            0,
+            (marked.width, marked.height),
+            false,
+            false,
+            &[edit.index],
+        )
         .unwrap();
     for (xy, painted) in [([113., 81.], true), ([86., 92.], false)] {
         let [x, y] = project(api, page.raw, xy[0], xy[1]).unwrap();

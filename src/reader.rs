@@ -111,6 +111,7 @@ impl Viewport {
 pub struct Page {
     pub bitmap: RenderedPage,
     pub enhanced_text: bool,
+    pub lcd_text: bool,
 }
 
 pub struct OpenedDocument {
@@ -125,6 +126,29 @@ type Documents = HashMap<u64, (u64, PdfDocument)>;
 type Reply<T> = Sender<Result<T, String>>;
 type PageSizeResults = Vec<Option<(f64, f64)>>;
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum LabelMatch {
+    Exact(usize),
+    Folded(usize),
+}
+
+fn match_page_label(
+    wanted: &str,
+    pages: impl Iterator<Item = (usize, String)>,
+) -> Option<LabelMatch> {
+    let mut fallback = None;
+    for (page, label) in pages {
+        let label = label.trim();
+        if label == wanted {
+            return Some(LabelMatch::Exact(page));
+        }
+        if fallback.is_none() && label.eq_ignore_ascii_case(wanted) {
+            fallback = Some(LabelMatch::Folded(page));
+        }
+    }
+    fallback
+}
+
 #[derive(Default)]
 pub struct MarkupBatch {
     pub highlights: Vec<Highlight>,
@@ -137,6 +161,7 @@ pub struct MarkupBatch {
 enum RenderTarget {
     Reader {
         enhance_text: bool,
+        lcd_text: bool,
         hidden: Vec<usize>,
         prefetch: bool,
     },
@@ -264,14 +289,22 @@ enum Command {
     ),
     Render(u64, usize, Viewport, RenderTarget, Reply<Page>),
     Measure(u64, std::ops::Range<usize>, bool, Reply<PageSizeResults>),
+    FindPageLabel(
+        u64,
+        std::ops::Range<usize>,
+        Arc<str>,
+        Reply<Option<LabelMatch>>,
+    ),
     RenderTile(
         u64,
         usize,
         crate::pdf::RasterRegion,
         bool,
+        bool,
         Vec<usize>,
         Reply<Vec<u8>>,
     ),
+    #[cfg(windows)]
     RenderPrintPage(
         u64,
         Option<PathBuf>,
@@ -281,7 +314,8 @@ enum Command {
             Result<crate::pdf::doc_tools::print::RenderedPrintPage, String>,
         >,
     ),
-    EndPrint,
+    #[cfg(windows)]
+    EndPrint(std::sync::mpsc::SyncSender<()>),
     SelectText(u64, SelectionQuery, Reply<TextSelection>),
     Snapshot(
         u64,
@@ -331,15 +365,16 @@ impl Command {
             | Self::SearchPage(..)
             | Self::SearchBatch(..)
             | Self::Measure(_, _, false, _) => Priority::Low,
-            Self::Outline(..)
+            Self::FindPageLabel(..)
+            | Self::Outline(..)
             | Self::ResolveChapters(..)
             | Self::AnnotationListing(..)
             | Self::Snapshot(..)
             | Self::ExportAnnotations(..)
             | Self::DocumentTool(..)
-            | Self::RenderPrintPage(..)
-            | Self::EndPrint
             | Self::Measure(_, _, true, _) => Priority::Normal,
+            #[cfg(windows)]
+            Self::RenderPrintPage(..) | Self::EndPrint(..) => Priority::Normal,
         }
     }
 }
@@ -355,6 +390,7 @@ impl PdfService {
         thread::spawn(move || {
             let mut engine = None;
             let mut documents = Documents::new();
+            #[cfg(windows)]
             let mut print_snapshot: Option<(u64, u64, PathBuf, PdfDocument)> = None;
             for (tab, command) in rx {
                 let current = |id| {
@@ -372,6 +408,13 @@ impl PdfService {
                         });
                         match result {
                             Ok(doc) => {
+                                #[cfg(windows)]
+                                if print_snapshot
+                                    .as_ref()
+                                    .is_some_and(|(t, _, _, _)| *t == tab)
+                                {
+                                    print_snapshot = None;
+                                }
                                 let details = (doc.draft_key(), doc.properties());
                                 documents.insert(tab, (new_id, doc));
                                 let _ = reply.send(Ok(details));
@@ -432,6 +475,13 @@ impl PdfService {
                                     can_annotate: new_doc.can_annotate(),
                                 };
                                 if reply.send(Ok(opened)).is_ok() {
+                                    #[cfg(windows)]
+                                    if print_snapshot
+                                        .as_ref()
+                                        .is_some_and(|(t, _, _, _)| *t == tab)
+                                    {
+                                        print_snapshot = None;
+                                    }
                                     documents.insert(tab, (id, new_doc));
                                 }
                             }
@@ -439,6 +489,16 @@ impl PdfService {
                                 let _ = reply.send(Err(error));
                             }
                         }
+                    }
+                    Command::FindPageLabel(id, range, wanted, reply) if !reply.is_canceled() => {
+                        let result = current(id).map(|doc| {
+                            let count = doc.page_count();
+                            let pages = range
+                                .take_while(|i| *i < count && !reply.is_canceled())
+                                .map(|i| (i, doc.page_label(i)));
+                            match_page_label(&wanted, pages)
+                        });
+                        let _ = reply.send(result);
                     }
                     Command::Measure(id, range, _, reply) if !reply.is_canceled() => {
                         let sizes = current(id).map(|doc| {
@@ -453,14 +513,20 @@ impl PdfService {
                         let _ = reply
                             .send(current(id).and_then(|doc| render(doc, index, viewport, target)));
                     }
-                    Command::RenderTile(id, index, region, enhance_text, hidden, reply)
-                        if !reply.is_canceled() =>
-                    {
-                        let _ =
-                            reply.send(current(id).and_then(|doc| {
-                                doc.render_tile(index, region, enhance_text, &hidden)
-                            }));
+                    Command::RenderTile(
+                        id,
+                        index,
+                        region,
+                        enhance_text,
+                        lcd_text,
+                        hidden,
+                        reply,
+                    ) if !reply.is_canceled() => {
+                        let _ = reply.send(current(id).and_then(|doc| {
+                            doc.render_tile(index, region, enhance_text, lcd_text, &hidden)
+                        }));
                     }
+                    #[cfg(windows)]
                     Command::RenderPrintPage(id, snapshot, page, annotations, reply) => {
                         let result = current(id).and_then(|doc| {
                             if let Some(path) = snapshot {
@@ -491,13 +557,15 @@ impl PdfService {
                         });
                         let _ = reply.send(result);
                     }
-                    Command::EndPrint => {
+                    #[cfg(windows)]
+                    Command::EndPrint(done) => {
                         if print_snapshot
                             .as_ref()
                             .is_some_and(|(t, _, _, _)| *t == tab)
                         {
                             print_snapshot = None;
                         }
+                        let _ = done.send(());
                     }
                     Command::SelectText(id, query, reply) if !reply.is_canceled() => {
                         let result = current(id)
@@ -560,6 +628,7 @@ impl PdfService {
                         let _ = reply.send(result);
                     }
                     Command::Close => {
+                        #[cfg(windows)]
                         if print_snapshot
                             .as_ref()
                             .is_some_and(|(t, _, _, _)| *t == tab)
@@ -663,6 +732,15 @@ impl PdfWorker {
         })
     }
 
+    pub(crate) fn find_page_label(
+        &self,
+        id: u64,
+        range: std::ops::Range<usize>,
+        wanted: Arc<str>,
+    ) -> Receiver<Result<Option<LabelMatch>, String>> {
+        self.request(|reply| Command::FindPageLabel(id, range, wanted, reply))
+    }
+
     pub fn measure(
         &self,
         id: u64,
@@ -672,6 +750,7 @@ impl PdfWorker {
         self.request(|reply| Command::Measure(id, range, urgent, reply))
     }
 
+    #[cfg(windows)]
     pub fn print_handle(&self) -> PrintSender {
         PrintSender {
             tab: self.tab,
@@ -679,12 +758,14 @@ impl PdfWorker {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn render(
         &self,
         id: u64,
         index: usize,
         view: Viewport,
         enhance_text: bool,
+        lcd_text: bool,
         hidden: Vec<usize>,
         prefetch: bool,
     ) -> Receiver<Result<Page, String>> {
@@ -695,6 +776,7 @@ impl PdfWorker {
                 view,
                 RenderTarget::Reader {
                     enhance_text,
+                    lcd_text,
                     hidden,
                     prefetch,
                 },
@@ -718,9 +800,12 @@ impl PdfWorker {
         index: usize,
         region: crate::pdf::RasterRegion,
         enhance_text: bool,
+        lcd_text: bool,
         hidden: Vec<usize>,
     ) -> Receiver<Result<Vec<u8>, String>> {
-        self.request(|reply| Command::RenderTile(id, index, region, enhance_text, hidden, reply))
+        self.request(|reply| {
+            Command::RenderTile(id, index, region, enhance_text, lcd_text, hidden, reply)
+        })
     }
 
     pub fn snapshot(
@@ -828,12 +913,14 @@ impl PdfWorker {
     }
 }
 
+#[cfg(windows)]
 #[derive(Clone)]
 pub struct PrintSender {
     tab: u64,
     tx: PrioritySender<(u64, Command)>,
 }
 
+#[cfg(windows)]
 impl PrintSender {
     pub fn render_page_blocking(
         &self,
@@ -853,9 +940,11 @@ impl PrintSender {
         rx.recv().map_err(|_| tr("PDF 工作线程已停止").to_owned())?
     }
 
-    pub fn end_print(&self) {
+    pub fn end_print_blocking(&self) {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
         self.tx
-            .send(Priority::Normal, (self.tab, Command::EndPrint));
+            .send(Priority::Normal, (self.tab, Command::EndPrint(tx)));
+        let _ = rx.recv();
     }
 }
 
@@ -866,26 +955,41 @@ fn render(
     target: RenderTarget,
 ) -> Result<Page, String> {
     let size = viewport.raster_size(doc.page_size(index)?);
-    let (bitmap, enhanced_text) = match target {
+    let (bitmap, enhanced_text, lcd_text) = match target {
         RenderTarget::Reader {
             enhance_text,
+            lcd_text,
             hidden,
             ..
         } => (
-            doc.render_for_screen(index, size, enhance_text, &hidden)?,
+            doc.render_for_screen(index, size, enhance_text, lcd_text, &hidden)?,
             enhance_text,
+            lcd_text,
         ),
-        RenderTarget::Thumbnail => (doc.render_thumbnail(index, size)?, false),
+        RenderTarget::Thumbnail => (doc.render_thumbnail(index, size)?, false, false),
     };
     Ok(Page {
         bitmap,
         enhanced_text,
+        lcd_text,
     })
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn printed_labels_prefer_exact_case_and_use_the_first_mapped_page() {
+        let pages = ["iv", "IV", "IV", "A-12", "附录一", " 11 "];
+        let find = |query| match_page_label(query, pages.iter().map(|p| p.to_string()).enumerate());
+        assert_eq!(find("IV"), Some(LabelMatch::Exact(1)));
+        assert_eq!(find("iV"), Some(LabelMatch::Folded(0)));
+        assert_eq!(find("a-12"), Some(LabelMatch::Folded(3)));
+        assert_eq!(find("附录一"), Some(LabelMatch::Exact(4)));
+        assert_eq!(find("11"), Some(LabelMatch::Exact(5)));
+        assert_eq!(find("A-1"), None);
+    }
 
     pub(super) fn receive<T>(mut rx: Receiver<Result<T, String>>) -> Result<T, String> {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -917,6 +1021,46 @@ pub(crate) mod tests {
         assert!(first_doc.can_annotate);
         assert_eq!(first_doc.sizes.len(), 2);
         assert_eq!(receive(b).unwrap().sizes.len(), 2);
+        assert_eq!(
+            receive(first.find_page_label(1, 0..2, "iv".into())).unwrap(),
+            Some(LabelMatch::Exact(0))
+        );
+        assert_eq!(
+            receive(first.find_page_label(1, 0..2, "A-12".into())).unwrap(),
+            Some(LabelMatch::Exact(1))
+        );
+        assert_eq!(
+            receive(first.find_page_label(1, 0..1, "A-12".into())).unwrap(),
+            None
+        );
+        assert!(receive(first.find_page_label(2, 0..2, "iv".into())).is_err());
+        let view = Viewport {
+            zoom: Zoom::FitWidth {
+                previous_percent: 100,
+            },
+            available_width: 400.,
+            scale: 1.,
+        };
+        let source = receive(first.render(1, 0, view, false, false, vec![], false))
+            .unwrap()
+            .bitmap;
+        assert_eq!(source.label, "iv");
+        let destination = source
+            .links
+            .iter()
+            .filter_map(|link| match link.target {
+                crate::pdf::links::LinkAction::Internal(target) => {
+                    Some(receive(first.resolve_link(1, target)).unwrap())
+                }
+                _ => None,
+            })
+            .find(|l| l.page == 1 && l.y.is_some())
+            .unwrap();
+        let preview = receive(first.render_thumbnail(1, destination.page, view))
+            .unwrap()
+            .bitmap;
+        assert_eq!((preview.width, preview.height), (400, 800));
+        assert_eq!(preview.bgra.len(), 400 * 800 * 4);
         let marks = vec![Highlight {
             style: Default::default(),
             pages: vec![(
@@ -972,6 +1116,7 @@ pub(crate) mod tests {
         let writable =
             |path: &std::path::Path| std::fs::File::options().write(true).open(path).is_ok();
         assert!(writable(first_path));
+        #[cfg(windows)]
         assert!(!writable(&second_path));
         drop(second);
         // A reply on the same thread ensures it has processed both close requests.

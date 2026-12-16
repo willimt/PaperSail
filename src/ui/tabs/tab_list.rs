@@ -96,7 +96,10 @@ impl Workspace {
                             .line_clamp(1)
                             .text_ellipsis()
                             .text_size(rems(13. / 16.))
-                            .child(tab.name()),
+                            .child(tab.group.as_ref().map_or_else(
+                                || tab.name(),
+                                |g| format!("[{}]  {}", g.name, tab.name()),
+                            )),
                     )
                     .children(crate::ui::welcome::directory_line(&tab.path, c)),
             )

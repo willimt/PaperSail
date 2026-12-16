@@ -219,6 +219,8 @@ impl PdfDocument {
                 && graphics.is_empty()
                 && mark_edits.is_empty()
             {
+                #[cfg(unix)]
+                self._memory.check_contents()?;
                 let source = unsafe {
                     std::slice::from_raw_parts(
                         self._memory.start.as_ptr().cast::<u8>(),
@@ -687,7 +689,7 @@ pub(super) fn check_export(engine: &super::PdfEngine, doc: &PdfDocument, source:
     assert_eq!(marks[1].color, [30, 200, 100]);
     let ids = [marks[0].index, marks[1].index];
     let hidden = two
-        .render_for_screen(0, (combined.width, combined.height), false, &ids)
+        .render_for_screen(0, (combined.width, combined.height), false, false, &ids)
         .unwrap();
     assert_eq!(hidden.marks.len(), 2);
     assert!(hidden.bgra == doc.render(0, 200).unwrap().bgra);

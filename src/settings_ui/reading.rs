@@ -42,6 +42,15 @@ pub(super) fn section(reader: &Reader, colors: Colors, cx: &Context<Reader>) -> 
             cx,
             |p, value| p.enhance_text = value,
         ))
+        .child(toggle(
+            colors,
+            "LCD 次像素文字渲染",
+            "启用 ClearType 风格次像素抗锯齿，提升低分屏下小字清晰度（开启时替代灰度文字增强）。",
+            reader.prefs.lcd_text,
+            false,
+            cx,
+            |p, value| p.lcd_text = value,
+        ))
         .child(section_label("继续阅读", colors))
         .child(toggle(
             colors,

@@ -195,6 +195,13 @@ impl Dictionary {
             if local.is_file() {
                 return Ok(local);
             }
+            #[cfg(target_os = "macos")]
+            {
+                let resources = dir.join("../Resources/dictionaries/sumatra-text-v1.pack.gz");
+                if resources.is_file() {
+                    return Ok(resources);
+                }
+            }
             let root =
                 crate::update::install_root(dir).join("dictionaries/sumatra-text-v1.pack.gz");
             if root.is_file() {
@@ -210,7 +217,7 @@ impl Dictionary {
             }
         }
         Err(
-            tr("找不到内置词典文件，请确认 dictionaries\\sumatra-text-v1.pack.gz 位于程序目录中。")
+            tr("找不到内置词典文件，请确认 dictionaries/sumatra-text-v1.pack.gz 位于程序目录中。")
                 .into(),
         )
     }

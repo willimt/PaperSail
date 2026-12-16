@@ -20,6 +20,8 @@ pub(crate) struct ReadingPosition {
     pub viewport_page: Option<usize>,
     pub view_mode: Option<crate::preferences::ViewMode>,
     pub fit_page: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub auto_crop: bool,
     /// Reading line position within the page and its following gutter, normalized to 0..1.
     pub y: f32,
     /// Fraction of the available horizontal scroll distance.
@@ -78,6 +80,10 @@ pub(crate) struct RecentFile {
     pub path: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub position: Option<ReadingPosition>,
+    /// User calibration, independent of the current position and of PDF metadata.
+    /// Printed page = physical page + offset. Zero explicitly overrides a PDF label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    print_offset: Option<i32>,
     #[serde(default)]
     skip_auto: bool,
 }
@@ -95,7 +101,17 @@ pub(crate) struct Session {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct TabGroup {
+    pub name: String,
+    pub color: u8,
+    pub collapsed: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct TabSession {
+    // Parallel to paths, so missing files never shift membership during restore.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<Option<TabGroup>>,
     pub paths: Vec<PathBuf>,
     pub active: usize,
 }
@@ -262,6 +278,40 @@ impl Session {
             .position
     }
 
+    pub(crate) fn print_offset(&self, path: &Path) -> Option<i32> {
+        let path = absolute(path).ok()?;
+        self.recent
+            .iter()
+            .chain(&self.open_outside_recent)
+            .find(|e| same_path(&e.path, &path))?
+            .print_offset
+    }
+
+    /// Never recreate a record that was removed by a history clear in another window.
+    pub(crate) fn set_print_offset(
+        &mut self,
+        path: &Path,
+        offset: Option<i32>,
+    ) -> Result<bool, String> {
+        let path = absolute(path)?;
+        let mut remembered = false;
+        self.edit(|s| {
+            let Some(file) = s
+                .recent
+                .iter_mut()
+                .chain(&mut s.open_outside_recent)
+                .find(|e| same_path(&e.path, &path))
+            else {
+                return Ok(false);
+            };
+            remembered = true;
+            let changed = file.print_offset != offset;
+            file.print_offset = offset;
+            Ok(changed)
+        })?;
+        Ok(remembered)
+    }
+
     pub fn reopen_path(&self) -> Option<PathBuf> {
         self.recent
             .iter()
@@ -293,6 +343,7 @@ impl Session {
             session.open_outside_recent.push(RecentFile {
                 path,
                 position: None,
+                print_offset: None,
                 skip_auto: false,
             });
             Ok(true)
@@ -340,6 +391,7 @@ impl Session {
                 0,
                 RecentFile {
                     path,
+                    print_offset: previous.as_ref().and_then(|entry| entry.print_offset),
                     position: previous.and_then(|entry| entry.position),
                     skip_auto: false,
                 },
@@ -375,6 +427,7 @@ impl Session {
                     .map(|path| absolute(path))
                     .collect::<Result<_, _>>()?,
                 active: t.active,
+                groups: t.groups.clone(),
             }),
             None => None,
         };
@@ -516,6 +569,48 @@ mod tests {
     }
 
     #[test]
+    fn auto_crop_round_trips_per_document_and_is_off_for_legacy_positions() {
+        let mut position: ReadingPosition =
+            serde_json::from_str(r#"{"page":3,"fit_page":true}"#).unwrap();
+        assert!(!position.auto_crop);
+        assert!(
+            !serde_json::to_string(&position)
+                .unwrap()
+                .contains("auto_crop")
+        );
+        position.auto_crop = true;
+        assert_eq!(
+            serde_json::from_slice::<ReadingPosition>(&serde_json::to_vec(&position).unwrap())
+                .unwrap(),
+            position,
+        );
+    }
+
+    #[test]
+    fn print_calibration_survives_progress_saves_and_does_not_restore_cleared_history() {
+        let dir = Fixture::new();
+        let first = dir.pdf("first.pdf");
+        let second = dir.pdf("second.pdf");
+        let mut a = dir.load();
+        a.opened(&first).unwrap();
+        let mut b = dir.load();
+        assert!(a.set_print_offset(&first, Some(-8)).unwrap());
+        b.update_position(&first, mid_page()).unwrap();
+        b.opened(&second).unwrap();
+        b.opened(&first).unwrap();
+        assert_eq!(dir.load().print_offset(&first), Some(-8));
+        assert_eq!(dir.load().print_offset(&second), None);
+        assert!(a.set_print_offset(&first, Some(0)).unwrap());
+        assert_eq!(dir.load().print_offset(&first), Some(0));
+        assert!(a.set_print_offset(&first, None).unwrap());
+        assert_eq!(dir.load().print_offset(&first), None);
+        assert_eq!(dir.load().position(&first), Some(mid_page()));
+        b.clear().unwrap();
+        assert!(!a.set_print_offset(&first, Some(9)).unwrap());
+        assert!(dir.load().recent.is_empty());
+    }
+
+    #[test]
     fn short_page_progress_keeps_the_selected_page_and_the_viewport_anchor() {
         let mut p: ReadingPosition = serde_json::from_str(r#"{"page":2,"y":0.25}"#).unwrap();
         assert_eq!(p.viewport_page, None);
@@ -646,6 +741,7 @@ mod tests {
             .save_tabs(&TabSession {
                 paths: vec![a.clone(), b.clone()],
                 active: 0,
+                groups: vec![],
             })
             .unwrap();
         let mut stale = fixture.load();
@@ -670,6 +766,7 @@ mod tests {
             .save_tabs(&TabSession {
                 paths: vec![pdf.clone()],
                 active: 0,
+                groups: vec![],
             })
             .unwrap();
         session.restored(&pdf).unwrap();
@@ -708,6 +805,7 @@ mod tests {
         let snapshot = TabSession {
             paths: vec![path.clone()],
             active: 0,
+            groups: vec![],
         };
         let mut writer = fixture.load();
         writer.opened(&path).unwrap();
@@ -794,6 +892,7 @@ mod tests {
         let mut tabs = TabSession {
             paths: paths.clone(),
             active: 0,
+            groups: vec![],
         };
         let mut session = fixture.load();
         for (page, path) in paths.iter().enumerate() {

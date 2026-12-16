@@ -106,12 +106,10 @@ pub(crate) fn output_pdf_path(
         }
         MarkdownOutputMode::CustomDir => Path::new(custom_dir.trim()),
     };
-    let stem = source
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .filter(|s| !s.is_empty())
-        .unwrap_or("document");
-    Ok(dir.join(format!("{stem}.pdf")))
+    let name = source
+        .file_name()
+        .ok_or(crate::i18n::tr("目标文件路径无效"))?;
+    Ok(dir.join(name).with_extension("pdf"))
 }
 
 pub fn run_conversion_pipeline_with_mermaid(
@@ -250,11 +248,8 @@ pub fn run_conversion_pipeline_with_mermaid(
     );
 
     static NONCE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    let nonce = format!(
-        "N{:X}_{}",
-        std::process::id(),
-        NONCE_SEQ.fetch_add(1, Ordering::Relaxed)
-    );
+    let seq = NONCE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let nonce = format!("N{:X}_{seq}", std::process::id());
     let compiled = compile_markdown_to_typst_with_nonce(
         &markdown_text,
         &CompileMdOptions {
