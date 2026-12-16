@@ -700,10 +700,20 @@ fn copy_if_absent(source: &Path, dest: &Path) -> io::Result<()> {
 
 /// Same-directory temporary files keep each replacement on one filesystem.
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_atomic_checked(path, bytes, || Ok(()))
+}
+
+pub(crate) fn write_atomic_checked(
+    path: &Path,
+    bytes: &[u8],
+    before_replace: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
     let (mut file, temp) = new_temp(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
     let write_result = file.write_all(bytes).and_then(|_| file.sync_all());
     drop(file);
-    let result = write_result.and_then(|_| fs::rename(&temp, path));
+    let result = write_result
+        .and_then(|_| before_replace())
+        .and_then(|_| fs::rename(&temp, path));
     if result.is_err() {
         let _ = fs::remove_file(&temp);
     }

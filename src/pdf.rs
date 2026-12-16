@@ -8,6 +8,8 @@ pub(crate) mod highlights;
 pub(crate) mod links;
 pub(crate) mod notes;
 mod original;
+mod output;
+pub(crate) use output::OutputTarget;
 pub(crate) mod outline;
 pub(crate) mod properties;
 mod screen_text;
@@ -316,11 +318,20 @@ impl PdfEngine {
     }
 
     pub fn open(&self, path: &Path, password: Option<&str>) -> Result<PdfDocument, String> {
-        let memory = FileView::open(path)?;
+        let memory = Rc::new(FileView::open(path)?);
         let password = password
             .map(CString::new)
             .transpose()
             .map_err(|_| tr("密码含有无效字符"))?;
+        self.open_mapped(path, password, memory)
+    }
+
+    fn open_mapped(
+        &self,
+        path: &Path,
+        password: Option<CString>,
+        memory: Rc<FileView>,
+    ) -> Result<PdfDocument, String> {
         let api = &self.0.api;
         let raw = unsafe {
             (api.FPDF_LoadMemDocument64)(
@@ -444,7 +455,7 @@ pub struct PdfDocument {
     handle: OwnedHandle,
     path: PathBuf,
     password: Option<CString>,
-    _memory: FileView,
+    _memory: Rc<FileView>,
     runtime: Rc<Runtime>,
     count: usize,
 }
@@ -500,6 +511,16 @@ fn page_point(api: &Api, page: Raw, x: f64, y: f64) -> Result<(f64, f64), String
 }
 
 impl PdfDocument {
+    /// Give an export its own mutable PDFium document, backed by exactly
+    /// the immutable bytes the reader has open even after a file rename.
+    fn working_copy(&self) -> Result<Self, String> {
+        PdfEngine(self.runtime.clone()).open_mapped(
+            &self.path,
+            self.password.clone(),
+            self._memory.clone(),
+        )
+    }
+
     pub(crate) fn password_str(&self) -> Option<&str> {
         self.password.as_ref().and_then(|p| p.to_str().ok())
     }

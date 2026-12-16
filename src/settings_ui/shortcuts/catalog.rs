@@ -30,7 +30,23 @@ pub(super) static GROUPS: &[Group] = &[
         english: "Files and workspace",
         entries: &[
             entry("打开 PDF", "Open PDF", "Ctrl+O"),
+            entry(
+                "搜索标签页与最近文档",
+                "Search tabs and recent documents",
+                "Ctrl+K",
+            ),
+            entry("搜索文档目录", "Search document outline", "Ctrl+Shift+O"),
+            entry(
+                "在参考页打开选中的目录搜索结果",
+                "Open the selected outline result in the reference pane",
+                "Shift+Enter",
+            ),
             entry("关闭当前标签", "Close current tab", "Ctrl+W"),
+            entry(
+                "用鼠标中键关闭标签",
+                "Close the tab under the pointer",
+                "Middle click",
+            ),
             entry("恢复刚关闭的标签", "Reopen closed tab", "Ctrl+Shift+T"),
             entry("切换到下一个标签", "Switch to next tab", "Ctrl+Tab"),
             entry(
@@ -52,8 +68,8 @@ pub(super) static GROUPS: &[Group] = &[
             ),
             entry("打开设置", "Open settings", "Ctrl+,"),
             entry(
-                "打开或关闭命令面板",
-                "Toggle command palette",
+                "打开命令面板，可输入页码或缩放比例",
+                "Open command palette, enter a page number or zoom percentage",
                 "Ctrl+Shift+P",
             ),
         ],
@@ -161,12 +177,12 @@ pub(super) static GROUPS: &[Group] = &[
             entry(
                 "查找框内跳到下一处匹配",
                 "Next match in the search field",
-                "Enter",
+                "Enter / ↓",
             ),
             entry(
                 "查找框内跳到上一处匹配",
                 "Previous match in the search field",
-                "Shift+Enter",
+                "Shift+Enter / ↑",
             ),
             entry(
                 "查找栏打开时跳到下一处匹配",
@@ -278,14 +294,24 @@ pub(super) static GROUPS: &[Group] = &[
                 "Tab / Shift+Tab",
             ),
             entry(
-                "选择最近文档列表或标签菜单中的第一项",
-                "Select first item in recent documents or the tab menu",
+                "选择标签菜单中的第一项",
+                "Select the first item in the tab menu",
                 "Home",
             ),
             entry(
-                "选择最近文档列表或标签菜单中的最后一项",
-                "Select last item in recent documents or the tab menu",
+                "选择标签菜单中的最后一项",
+                "Select the last item in the tab menu",
                 "End",
+            ),
+            entry(
+                "选择命令、文档或章节列表的首项或末项",
+                "Select first or last command, document or chapter",
+                "Ctrl+Home / Ctrl+End",
+            ),
+            entry(
+                "在命令、文档或章节列表中翻页",
+                "Page through commands, documents or chapters",
+                "Page Up / Page Down",
             ),
             entry(
                 "在选区菜单的颜色行切换到上一种颜色",
@@ -299,6 +325,21 @@ pub(super) static GROUPS: &[Group] = &[
             ),
             entry("移至下一个控件", "Focus next control", "Tab"),
             entry("移至上一个控件", "Focus previous control", "Shift+Tab"),
+        ],
+    },
+    Group {
+        title: "Markdown 转 PDF 窗口",
+        english: "Markdown to PDF window",
+        entries: &[
+            entry("添加 Markdown 文件", "Add Markdown files", "Ctrl+O"),
+            entry("转换当前文件", "Convert current file", "Ctrl+Enter"),
+            entry("转换全部文件", "Convert all files", "Ctrl+Shift+Enter"),
+            entry(
+                "停止当前任务，空闲时关闭窗口",
+                "Stop the task or close the window when idle",
+                "Esc",
+            ),
+            entry("关闭转换窗口", "Close conversion window", "Ctrl+W"),
         ],
     },
     Group {

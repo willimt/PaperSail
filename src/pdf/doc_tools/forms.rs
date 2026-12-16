@@ -371,7 +371,7 @@ pub(super) fn check_duplicate_choice_labels(engine: &PdfEngine) {
         Some(&source),
         Job::Fill {
             updates: restored.updates(),
-            path: output.clone(),
+            output: OutputTarget::capture(&output).unwrap(),
         },
         std::iter::once(&doc),
         || false,

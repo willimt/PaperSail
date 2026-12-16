@@ -11,6 +11,11 @@ const TOOLBAR_ROW: f32 = 28.;
 const ROW_GAP: f32 = 4.;
 const TOOLBAR_PADDING: f32 = 5.;
 
+fn split_width(available: f32, ratio: f32) -> f32 {
+    let min = 240_f32.min(available / 2.);
+    (available * ratio).round().clamp(min, available - min)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum ToolbarLayout {
     Inline,
@@ -59,13 +64,16 @@ pub(super) enum ReferenceTarget {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct ReferenceSnapshot {
     page: usize,
+    fit_main: bool,
     zoom: Zoom,
     offset: Point<Pixels>,
     destination: Option<LinkLocation>,
+    ratio: f32,
 }
 
 pub(super) struct ReferencePage {
     pub(super) page: usize,
+    pub(super) fit_main: bool,
     zoom: Zoom,
     scroll: ScrollHandle,
     pub(super) tiles: tiles::TileCache,
@@ -132,33 +140,89 @@ impl Geometry {
     }
 }
 
+impl ReferenceSnapshot {
+    fn initial(page: usize, ratio: f32) -> Self {
+        Self {
+            page,
+            fit_main: false,
+            zoom: Zoom::FitWidth {
+                previous_percent: 100,
+            },
+            offset: Point::default(),
+            destination: None,
+            ratio,
+        }
+    }
+
+    fn capture(reference: &ReferencePage, ratio: f32) -> Self {
+        Self {
+            page: reference.page,
+            fit_main: reference.fit_main,
+            zoom: reference.zoom,
+            offset: reference.scroll.offset(),
+            destination: reference.destination,
+            ratio,
+        }
+    }
+
+    fn restore(self, count: usize) -> (ReferencePage, f32) {
+        let scroll = ScrollHandle::new();
+        let page_exists = self.page < count;
+        if page_exists {
+            scroll.set_offset(self.offset);
+        }
+        let reference = ReferencePage {
+            page: self.page.min(count - 1),
+            fit_main: self.fit_main,
+            zoom: self.zoom,
+            scroll,
+            tiles: Default::default(),
+            destination: page_exists.then_some(self.destination).flatten(),
+            hit_rects: Vec::new(),
+        };
+        (reference, self.ratio)
+    }
+}
+
+// When splitting would cut off a previously visible sheet, fit it for the
+// duration of the split. Preserve deliberate close-up views.
+fn fit_on_split(page_width: f32, before: f32, after: f32) -> bool {
+    page_width <= before + 1. && page_width > after + 1.
+}
+
 impl Reader {
+    pub(super) fn effective_zoom(&self) -> Zoom {
+        match self.zoom {
+            Zoom::Percent(_) if self.reference.as_ref().is_some_and(|p| p.fit_main) => {
+                self.zoom.toggle_fit_width()
+            }
+            zoom => zoom,
+        }
+    }
+
+    fn start_reference(&mut self, page: usize, window: &Window) {
+        let before = self.viewport(self.zoom, window);
+        self.restore_reference(Some(ReferenceSnapshot::initial(page, self.reference_ratio)));
+        let after = self.viewport(self.zoom, window);
+        if let Some(reference) = &mut self.reference
+            && !self.zoom.is_fit_width()
+        {
+            let width = before.display_size(self.sizes[self.page]).0;
+            reference.fit_main = fit_on_split(width, before.available_width, after.available_width);
+        }
+    }
+
     pub(super) fn reference_snapshot(&self) -> Option<ReferenceSnapshot> {
-        self.reference.as_ref().map(|r| ReferenceSnapshot {
-            page: r.page,
-            zoom: r.zoom,
-            offset: r.scroll.offset(),
-            destination: r.destination,
-        })
+        self.reference
+            .as_ref()
+            .map(|r| ReferenceSnapshot::capture(r, self.reference_ratio))
     }
 
     pub(super) fn restore_reference(&mut self, snapshot: Option<ReferenceSnapshot>) {
         self.reference = snapshot.filter(|_| self.count > 0).map(|snapshot| {
-            let scroll = ScrollHandle::new();
-            let clamped = snapshot.page < self.count;
-            scroll.set_offset(if clamped {
-                snapshot.offset
-            } else {
-                Point::default()
-            });
-            ReferencePage {
-                page: snapshot.page.min(self.count - 1),
-                zoom: snapshot.zoom,
-                scroll,
-                tiles: Default::default(),
-                destination: clamped.then_some(snapshot.destination).flatten(),
-                hit_rects: Vec::new(),
-            }
+            let (reference, ratio) = snapshot.restore(self.count);
+            self.reference_ratio = ratio;
+            reference
         });
     }
 
@@ -215,14 +279,7 @@ impl Reader {
             self.wheel_anchor = None;
             self.pending_position = self.current_position();
             self.navigation_target = self.pending_position.map(|p| p.page);
-            self.restore_reference(Some(ReferenceSnapshot {
-                page: location.page,
-                zoom: Zoom::FitWidth {
-                    previous_percent: 100,
-                },
-                offset: Point::default(),
-                destination: None,
-            }));
+            self.start_reference(location.page, w);
         }
         let reference = self.reference.as_mut().unwrap();
         reference.page = location.page;
@@ -266,21 +323,14 @@ impl Reader {
             return;
         }
         self.dismiss_doc_tools();
-        self.palette.open = false;
+        self.palette.mode = None;
         self.wheel_anchor = None;
         self.pending_position = self.current_position();
         self.navigation_target = Some(self.page);
         if let Some(mut reference) = self.reference.take() {
             reference.tiles.clear(Some(w), cx);
         } else {
-            self.restore_reference(Some(ReferenceSnapshot {
-                page: self.page,
-                zoom: Zoom::FitWidth {
-                    previous_percent: 100,
-                },
-                offset: Point::default(),
-                destination: None,
-            }));
+            self.start_reference(self.page, w);
         }
         w.focus(&self.focus);
         cx.notify();
@@ -288,7 +338,75 @@ impl Reader {
 
     pub(super) fn reference_width(&self, window: &Window) -> f32 {
         if self.reference.is_some() {
-            (self.document_area_width(window) / 2.).floor()
+            split_width(self.document_area_width(window), self.reference_ratio)
+        } else {
+            0.
+        }
+    }
+
+    pub(super) fn reference_divider(
+        &self,
+        c: Colors,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let width = self.reference_width(window);
+        div()
+            .id("reference-divider")
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .right(px(width - 4.))
+            .w(px(8.))
+            .occlude()
+            .cursor(CursorStyle::ResizeLeftRight)
+            .group("reference-divider")
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .w(px(2.))
+                    .h_full()
+                    .when(self.reference_drag.is_some(), |d| d.bg(c.accent))
+                    .group_hover("reference-divider", |d| d.bg(c.accent)),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |r, e: &MouseDownEvent, w, cx| {
+                    r.cancel_page_interaction();
+                    if e.click_count == 2 {
+                        r.reference_ratio = 0.5;
+                    } else {
+                        r.reference_drag =
+                            Some(f32::from(w.viewport_size().width - e.position.x) - width);
+                    }
+                    w.prevent_default();
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+    }
+
+    pub(super) fn resize_reference(&mut self, x: Pixels, window: &Window, cx: &mut Context<Self>) {
+        if let Some(offset) = self.reference_drag {
+            let available = self.document_area_width(window);
+            let width = f32::from(window.viewport_size().width - x) - offset;
+            self.reference_ratio = split_width(available, width / available) / available;
+            cx.notify();
+        }
+    }
+
+    fn reference_toolbar(&self, window: &Window) -> ToolbarLayout {
+        ToolbarLayout::for_width(
+            self.reference_width(window) - 1.,
+            f32::from(window.rem_size()),
+            self.count,
+        )
+    }
+
+    pub(super) fn reference_toolbar_height(&self, window: &Window) -> f32 {
+        if self.reference.is_some() {
+            self.reference_toolbar(window).height()
         } else {
             0.
         }
@@ -302,7 +420,7 @@ impl Reader {
             window.scale_factor(),
             reference.zoom,
             self.sizes[reference.page],
-            ToolbarLayout::for_width(width - 1., f32::from(window.rem_size()), self.count),
+            self.reference_toolbar(window),
         )
     }
 
@@ -630,6 +748,38 @@ impl Reader {
 #[cfg(test)]
 mod tests {
     use super::{Geometry, LinkLocation, MARGIN, Point, ToolbarLayout, Zoom, point, px};
+
+    #[test]
+    fn split_fits_the_main_page_only_if_opening_the_pane_would_crop_it() {
+        assert!(super::fit_on_split(680., 812., 384.));
+        assert!(!super::fit_on_split(280., 812., 384.));
+        assert!(!super::fit_on_split(1200., 812., 384.));
+        let (mut page, _) = super::ReferenceSnapshot::initial(0, 0.5).restore(4);
+        page.fit_main = true;
+        let snapshot = super::ReferenceSnapshot::capture(&page, 0.5);
+        assert!(snapshot.restore(4).0.fit_main);
+    }
+
+    #[test]
+    fn reopening_keeps_the_adjusted_split_even_in_a_different_window_size() {
+        use super::{ReferenceSnapshot, split_width};
+        let (page, _) = ReferenceSnapshot::initial(2, 0.5).restore(4);
+        let saved = ReferenceSnapshot::capture(&page, 0.36);
+        let (restored, ratio) = saved.restore(4);
+        assert_eq!(restored.page, 2);
+        assert_eq!(split_width(1000., ratio), 360.);
+        assert_eq!(split_width(550., ratio), 240.);
+        assert_eq!(split_width(1200., ratio), 432.);
+    }
+
+    #[test]
+    fn split_preserves_readable_panes_and_follows_window_width() {
+        assert_eq!(super::split_width(840., 0.5), 420.);
+        assert_eq!(super::split_width(1000., 0.36), 360.);
+        assert_eq!(super::split_width(550., 0.1), 240.);
+        assert_eq!(super::split_width(550., 1.2), 310.);
+        assert_eq!(super::split_width(400., 0.8), 200.);
+    }
 
     #[test]
     fn reference_toolbar_reserves_canvas_space_for_each_control_row() {

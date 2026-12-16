@@ -1,4 +1,4 @@
-use super::{Colors, Reader, tabs::HeaderTip, window_chrome};
+use super::{Colors, Reader, TabRequest, reading_modes::ViewMenu, tabs::HeaderTip, window_chrome};
 use crate::i18n::tr;
 use gpui::{prelude::*, *};
 use std::{cell::Cell, rc::Rc};
@@ -130,49 +130,120 @@ impl Reader {
                     |r, _, cx| r.reset_zoom(cx),
                     cx,
                 )
-                .w(px(44.))
+                .min_w(px(44.))
+                .px(px(2.))
                 .h(px(24.))
+                .whitespace_nowrap()
                 .text_size(gpui::rems(12. / 16.))
                 .text_color(c.ink)
                 .child(format!("{}%", self.percent())),
             )
+            .child(anchored_button(
+                self.anchors.zoom.clone(),
+                self.header_control(
+                    "zoom-menu",
+                    tr("缩放选项"),
+                    self.menu_open(ViewMenu::Zoom),
+                    c,
+                    |r, w, cx| r.toggle_view_menu(ViewMenu::Zoom, w, cx),
+                    cx,
+                )
+                .w(px(20.))
+                .h(px(24.))
+                .font_family("Segoe MDL2 Assets")
+                .text_size(rems(9. / 16.))
+                .child("\u{e70e}"),
+            ))
             .child(step("plus", "\u{e710}", tr("放大（Ctrl+＋）"), 25))
     }
 
-    pub(super) fn sidebar_header_width(&self, window: &Window) -> f32 {
-        let width = f32::from(window.viewport_size().width);
-        if width >= 820. && (self.pages_open || self.search.results_open) {
-            self.sidebar_width(window)
-        } else {
-            0.
-        }
-    }
-
-    pub(super) fn sidebar_header(&self, c: Colors, width: f32) -> Div {
-        if width <= 0. {
-            return div().flex_none();
-        }
+    pub(super) fn sidebar_header(
+        &self,
+        c: Colors,
+        width: f32,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
+        let open = self.sidebar_visible(window);
         div()
             .flex()
             .flex_none()
             .w(px(width))
             .h_full()
             .items_center()
-            .pl(px(12.))
+            .px(px(4.))
+            .gap(px(6.))
             .border_r_1()
             .border_b_1()
             .border_color(c.line)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(gpui::rems(12. / 16.))
-                    .text_color(c.muted)
-                    .child(tr("文档导航")),
+            .child(self.header_button(
+                (
+                    "pages",
+                    "\u{e8a0}",
+                    if open {
+                        tr("收起侧栏（F12）")
+                    } else {
+                        tr("展开文档导航侧栏（F12）")
+                    },
+                ),
+                None,
+                open,
+                c,
+                Self::toggle_pages,
+                cx,
+            ))
+            .when(width > 36., |d| {
+                d.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(gpui::rems(12. / 16.))
+                        .text_color(c.muted)
+                        .child(tr("文档导航")),
+                )
+                .when(width >= 200., |d| {
+                    d.child(anchored_button(
+                        self.anchors.chapters.clone(),
+                        self.header_button(
+                            (
+                                "search-chapters",
+                                "\u{e721}",
+                                tr("搜索目录（Ctrl+Shift+O）"),
+                            ),
+                            None,
+                            self.palette.mode == Some(super::commands::Mode::Chapters),
+                            c,
+                            Self::chapter_picker,
+                            cx,
+                        ),
+                    ))
+                })
+            })
+    }
+
+    pub(super) fn tab_list_button(&self, open: bool, c: Colors, cx: &Context<Self>) -> Div {
+        anchored_button(
+            self.anchors.tab_list.clone(),
+            self.header_control(
+                "tab-list",
+                tr("查看所有标签页"),
+                open,
+                c,
+                |_, _, cx| cx.emit(TabRequest::ToggleTabList),
+                cx,
             )
+            .size(px(28.))
+            .rounded(px(7.))
+            .when(!open, |d| d.bg(c.muted.opacity(0.08)).text_color(c.ink))
+            .font_family("Segoe MDL2 Assets")
+            .text_size(rems(10. / 16.))
+            .child(if open { "\u{e70e}" } else { "\u{e70d}" }),
+        )
     }
 
     pub(super) fn title_bar(&self, c: Colors, window: &Window, cx: &Context<Self>) -> Div {
+        let labels = window.viewport_size().width >= px(640.) + window.rem_size() * 14.;
         let mut left = div()
             .flex()
             .flex_none()
@@ -184,7 +255,7 @@ impl Reader {
                 self.header_button(
                     ("workspace-menu", "\u{e700}", tr("命令面板（Ctrl+Shift+P）")),
                     None,
-                    self.palette.open,
+                    self.palette.mode == Some(super::commands::Mode::Commands),
                     c,
                     Self::open_palette,
                     cx,
@@ -194,21 +265,21 @@ impl Reader {
             .child(divider(c))
             .child(self.header_button(
                 ("open", "\u{e8e5}", tr("打开 PDF（Ctrl+O）")),
-                None,
+                labels.then(|| tr("打开 PDF")),
                 false,
                 c,
                 |r, w, cx| r.pick(w, cx),
                 cx,
             ));
-        if !self.session.recent.is_empty() {
+        if self.document_tab || !self.session.recent.is_empty() {
             left = left.child(anchored_button(
                 self.anchors.recent.clone(),
                 self.header_button(
-                    ("recent", "\u{e81c}", tr("最近打开的文档")),
+                    ("recent", "\u{e81c}", tr("快速打开文档（Ctrl+K）")),
                     None,
-                    self.recent_open,
+                    self.palette.mode == Some(super::commands::Mode::Files),
                     c,
-                    Self::toggle_recent,
+                    Self::quick_open,
                     cx,
                 ),
             ));
@@ -226,9 +297,9 @@ impl Reader {
                     self.header_button(
                         ("reading-modes", "\u{e8f1}", tr("阅读模式")),
                         None,
-                        self.reading_mode_cursor.is_some(),
+                        self.menu_open(ViewMenu::Reading),
                         c,
-                        Self::toggle_reading_modes,
+                        |r, w, cx| r.toggle_view_menu(ViewMenu::Reading, w, cx),
                         cx,
                     ),
                 ))
@@ -248,11 +319,12 @@ impl Reader {
                     Self::toggle_reference,
                     cx,
                 ))
+                .child(divider(c))
                 .child(anchored_button(
                     self.anchors.markup.clone(),
                     self.header_button(
                         ("annotation-tools", "\u{e70f}", tr("批注工具与签名")),
-                        None,
+                        labels.then(|| tr("批注")),
                         self.markup_active(),
                         c,
                         |r, _, cx| r.toggle_markup(cx),
@@ -267,9 +339,10 @@ impl Reader {
                     Self::toggle_note_tool,
                     cx,
                 ))
+                .child(divider(c))
                 .child(self.header_button(
                     ("find", "\u{e721}", tr("查找（Ctrl+F）")),
-                    None,
+                    labels.then(|| tr("查找")),
                     self.search.visible,
                     c,
                     |r, w, cx| {
@@ -285,7 +358,7 @@ impl Reader {
                     self.anchors.tools.clone(),
                     self.header_button(
                         ("doc-tools", "\u{e90f}", tr("文档工具与属性")),
-                        None,
+                        labels.then(|| tr("文档工具")),
                         self.doc_tools_visible(),
                         c,
                         Self::toggle_doc_tools,

@@ -1,7 +1,10 @@
 use super::{MarkdownWindow, ThemeColors, open_with_system_path, ui_button};
 use crate::i18n::tr;
 use crate::md2typst::templates::TemplateManager;
-use gpui::{Context, Div, FontWeight, PathPromptOptions, SharedString, div, prelude::*, px, rgb};
+use gpui::{
+    Context, Div, FontWeight, PathPromptOptions, PromptButton, PromptLevel, SharedString, div,
+    prelude::*, px, rgb,
+};
 use std::path::Path;
 
 pub(super) fn render(win: &MarkdownWindow, c: ThemeColors, cx: &Context<MarkdownWindow>) -> Div {
@@ -226,11 +229,30 @@ pub(super) fn render(win: &MarkdownWindow, c: ThemeColors, cx: &Context<Markdown
                 )),
             );
         }
-        if !tpl.builtin {
+        if !tpl.builtin && win.batch.is_none() {
+            let question = crate::tr_format!(
+                "删除模板「{}」？",
+                "Delete template “{}”?",
+                tpl.display_name()
+            );
             actions = actions.child(ui_button(("tpl-del", idx), tr("删除"), false, c).on_click(
-                cx.listener(move |_, _, _, cx| {
+                cx.listener(move |_, _, window, cx| {
+                    let answer = window.prompt(
+                        PromptLevel::Warning,
+                        &question,
+                        Some(tr("同时删除模板目录中的所有文件，此操作无法撤销。")),
+                        &[
+                            PromptButton::cancel(tr("取消")),
+                            PromptButton::ok(tr("删除")),
+                        ],
+                        cx,
+                    );
                     let id = id_del.clone();
                     cx.spawn(async move |this, cx| {
+                        if answer.await.ok() != Some(1) {
+                            return;
+                        }
+                        let removed_id = id.clone();
                         let deleted = cx
                             .background_executor()
                             .spawn(async move {
@@ -240,7 +262,11 @@ pub(super) fn render(win: &MarkdownWindow, c: ThemeColors, cx: &Context<Markdown
                         let _ = this.update(cx, |win, cx| {
                             match deleted {
                                 Ok(()) => {
+                                    let active = win.selected_template_id == removed_id;
                                     win.refresh_templates();
+                                    if active {
+                                        win.select_template(win.selected_template_id.clone(), cx);
+                                    }
                                     win.status_message = tr("已删除自定义模板。").into();
                                 }
                                 Err(e) => win.status_message = e,

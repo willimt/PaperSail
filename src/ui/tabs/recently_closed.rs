@@ -71,6 +71,7 @@ mod tests {
             view: ClosedView {
                 position: Some(ReadingPosition {
                     page: index + 2,
+                    page_count: Some(index + 8),
                     viewport_page: Some(index + 1),
                     x: 0.35,
                     y: 0.75,

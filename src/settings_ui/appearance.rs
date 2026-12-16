@@ -16,7 +16,7 @@ pub(super) fn section(
             move |r, cx| r.set_preference(cx, |p| p.language = language),
         ));
     }
-    let columns = if window.viewport_size().width < px(650.) {
+    let columns = if window.viewport_size().width < px(650.) || colors.compact {
         2
     } else {
         4
@@ -39,7 +39,7 @@ pub(super) fn section(
                 .flex()
                 .flex_none()
                 .w_full()
-                .h(px(82.))
+                .min_h(px(82.))
                 .gap(px(7.))
                 .children(group.iter().map(|&(name, palette)| {
                     palette_preview(palette, name, &reader.prefs, colors, cx)

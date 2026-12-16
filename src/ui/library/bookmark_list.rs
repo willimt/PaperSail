@@ -220,9 +220,16 @@ impl Reader {
         } else {
             p.page = 0;
         }
-        self.go_to(p.page, cx);
+        p.page_count = Some(self.count);
+        if self.current_position() != Some(p) {
+            self.remember_jump();
+        }
+        self.scroll_to_page(p.page, cx);
         self.view_mode = p.view_mode.unwrap_or(self.view_mode);
         self.fit_page = p.fit_page;
+        if let Some(reference) = &mut self.reference {
+            reference.fit_main = false;
+        }
         self.zoom = p.zoom_mode(self.prefs.default_zoom);
         self.pending_position = Some(p);
         if w.viewport_size().width < px(820.) {

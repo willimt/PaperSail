@@ -84,7 +84,8 @@ pub(in crate::ui) struct AnnotationEditor {
     embedded_text: BTreeMap<(usize, usize), String>,
     next_note_id: u64,
     pub(super) last_copy: Option<std::path::PathBuf>,
-    pub(super) saving: bool,
+    pub(super) saving: Option<super::SaveTarget>,
+    pub(super) save_error: Option<String>,
 }
 
 impl Default for AnnotationEditor {
@@ -104,7 +105,8 @@ impl Default for AnnotationEditor {
             embedded_text: BTreeMap::new(),
             next_note_id: 0,
             last_copy: None,
-            saving: false,
+            saving: None,
+            save_error: None,
         }
     }
 }

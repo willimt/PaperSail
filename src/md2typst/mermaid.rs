@@ -1378,9 +1378,12 @@ impl ActiveCdpSession {
                 .as_str()
                 .ok_or_else(|| "截图响应缺少 PNG 数据。".to_string())?;
             let png_bytes = decode_base64(b64)?;
-            let file_name = format!("{}.png", block.id);
-            let file_path = out_dir.join(&file_name);
-            fs::write(&file_path, png_bytes).map_err(|e| e.to_string())?;
+            let file_name = super::assets::store_image(
+                out_dir,
+                &format!("{}.png", block.id),
+                std::io::Cursor::new(png_bytes),
+            )
+            .map_err(|e| e.to_string())?;
 
             output.rendered.insert(
                 block.id.clone(),

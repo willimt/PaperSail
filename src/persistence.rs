@@ -63,7 +63,6 @@ impl Drop for AliveReset {
 fn worker_loop() {
     let queue = PersistenceQueue::start();
     let _alive = AliveReset(queue);
-    let mut session = Session::load().ok();
     loop {
         let batch = {
             let mut guard = queue.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -78,25 +77,19 @@ fn worker_loop() {
             taken.session_epoch = queue.session_epoch.load(Ordering::Acquire);
             taken
         };
-        apply_batch(queue, batch, &mut session);
+        apply_batch(queue, batch);
     }
 }
 
-fn apply_batch(queue: &PersistenceQueue, batch: Pending, session: &mut Option<Session>) {
-    let stale_session = queue.session_epoch.load(Ordering::Acquire) != batch.session_epoch;
-    if !stale_session && (!batch.positions.is_empty() || batch.tabs.is_some()) {
-        if session.is_none() {
-            *session = Session::load().ok();
-        }
-        if let Some(store) = session.as_mut() {
-            if let Err(error) = store.apply_updates(&batch.positions, batch.tabs.as_ref()) {
-                eprintln!("Could not save session state: {error}");
-            }
-        } else if let Some(tabs) = batch.tabs
-            && let Err(error) = tabs.save()
-        {
-            eprintln!("Could not save tab session: {error}");
-        }
+fn apply_batch(queue: &PersistenceQueue, batch: Pending) {
+    // Session::edit reads the latest state under the file lock. Use the same
+    // guarded transaction for position-only and tab-only batches.
+    if let Err(error) =
+        Session::default().apply_updates(&batch.positions, batch.tabs.as_ref(), || {
+            queue.session_epoch.load(Ordering::Acquire) == batch.session_epoch
+        })
+    {
+        eprintln!("Could not save session state: {error}");
     }
     if let Some(window) = batch.window
         && let Err(error) = window.save()

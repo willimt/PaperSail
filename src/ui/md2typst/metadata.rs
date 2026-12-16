@@ -1,6 +1,8 @@
-use super::{ActiveTab, MarkdownWindow, ThemeColors, section_hdr, toggle_pill, ui_button};
+use super::{
+    ActiveTab, MarkdownWindow, ThemeColors, level_color, section_hdr, toggle_pill, ui_button,
+};
 use crate::i18n::tr;
-use crate::md2typst::TypstSource;
+use crate::md2typst::{EventLevel, TypstSource, pipeline::output_pdf_path};
 use crate::preferences::{MarkdownOutputMode, MarkdownPreferences};
 use gpui::{Context, Div, PathPromptOptions, div, prelude::*, px, rgb};
 use std::path::PathBuf;
@@ -14,7 +16,14 @@ pub(super) fn render(
     let mut root = div().flex().flex_col().gap(px(8.));
 
     // 1. Template selection bar
-    root = root.child(section_hdr("排版模板", c));
+    root = root.child(section_hdr(
+        if win.queue.len() > 1 {
+            "排版模板（整个队列）"
+        } else {
+            "排版模板"
+        },
+        c,
+    ));
     let mut tpl_row = div().flex().flex_wrap().gap(px(6.)).items_center();
     for (idx, tpl) in win.templates.iter().enumerate() {
         let active = tpl.id == win.selected_template_id;
@@ -35,7 +44,14 @@ pub(super) fn render(
     root = root.child(tpl_row);
 
     // 2. Document metadata
-    root = root.child(section_hdr("排版与元数据", c));
+    root = root.child(section_hdr(
+        if win.queue.len() > 1 {
+            "排版与元数据（当前文件）"
+        } else {
+            "排版与元数据"
+        },
+        c,
+    ));
     let field_box = |label: &'static str, entity: &gpui::Entity<crate::find_input::FindInput>| {
         div()
             .flex()
@@ -61,18 +77,18 @@ pub(super) fn render(
             )
     };
 
-    root = root.child(
-        div()
-            .grid()
-            .grid_cols(2)
-            .gap(px(10.))
-            .child(field_box("文档标题", &win.title_input))
-            .child(field_box("副标题", &win.subtitle_input))
-            .child(field_box("作者", &win.author_input))
-            .child(field_box("日期", &win.date_input)),
-    );
-
     if let Some(item) = win.queue.get(win.selected) {
+        root = root.child(
+            div()
+                .grid()
+                .grid_cols(if c.compact { 1 } else { 2 })
+                .gap(px(10.))
+                .child(field_box("文档标题", &win.title_input))
+                .child(field_box("副标题", &win.subtitle_input))
+                .child(field_box("作者", &win.author_input))
+                .child(field_box("日期", &win.date_input)),
+        );
+
         let meta = &item.metadata;
         let mut depth_row = div().flex().items_center().gap(px(4.)).child(
             div()
@@ -92,6 +108,7 @@ pub(super) fn render(
                 .on_click(cx.listener(move |w, _, _, cx| {
                     if let Some(q) = w.queue.get_mut(w.selected) {
                         q.metadata.toc_depth = d;
+                        q.layout_overrides.toc_depth = true;
                     }
                     cx.notify();
                 })),
@@ -110,6 +127,7 @@ pub(super) fn render(
                         cx.listener(|w, _, _, cx| {
                             if let Some(q) = w.queue.get_mut(w.selected) {
                                 q.metadata.show_cover = !q.metadata.show_cover;
+                                q.layout_overrides.show_cover = true;
                             }
                             cx.notify();
                         }),
@@ -120,6 +138,7 @@ pub(super) fn render(
                         |w, _, _, cx| {
                             if let Some(q) = w.queue.get_mut(w.selected) {
                                 q.metadata.show_toc = !q.metadata.show_toc;
+                                q.layout_overrides.show_toc = true;
                             }
                             cx.notify();
                         },
@@ -130,16 +149,39 @@ pub(super) fn render(
                         cx.listener(|w, _, _, cx| {
                             if let Some(q) = w.queue.get_mut(w.selected) {
                                 q.metadata.shift_headings = !q.metadata.shift_headings;
+                                q.layout_overrides.shift_headings = true;
                             }
                             cx.notify();
                         }),
                     ),
                 )
-                .child(depth_row)
+                .when(meta.show_toc, |d| d.child(depth_row))
                 .child(
-                    ui_button("meta-save-fm", tr("写回 Frontmatter"), false, c)
-                        .on_click(cx.listener(|w, _, _, cx| w.write_back_frontmatter(cx))),
+                    ui_button(
+                        "meta-save-fm",
+                        tr(if item.write_pending.is_some() {
+                            "正在写回…"
+                        } else {
+                            "写回 Frontmatter"
+                        }),
+                        false,
+                        c,
+                    )
+                    .gap(px(6.))
+                    .max_w(gpui::relative(1.))
+                    .child(div().min_w_0().truncate().child(item.file_name.clone()))
+                    .tooltip(win.path_tip(&item.path))
+                    .when(item.write_pending.is_none(), |d| {
+                        d.on_click(cx.listener(|w, _, _, cx| w.write_back_frontmatter(cx)))
+                    }),
                 ),
+        );
+    } else {
+        root = root.child(
+            div().flex().items_center().child(
+                ui_button("meta-add-files", tr("添加 Markdown 文件"), true, c)
+                    .on_click(cx.listener(|w, _, _, cx| w.pick_markdown_files(cx))),
+            ),
         );
     }
 
@@ -210,14 +252,42 @@ pub(super) fn render(
                             },
                         )),
                     )
-                    .child(
-                        div()
-                            .text_size(gpui::rems(11. / 16.))
-                            .text_color(rgb(c.muted))
-                            .child(custom_dir_display),
-                    )
+                    .when(win.queue.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(gpui::rems(11. / 16.))
+                                .text_color(rgb(c.muted))
+                                .child(custom_dir_display),
+                        )
+                    })
                 }),
         )
+        .when_some(win.queue.get(win.selected), |d, item| {
+            let destination = output_pdf_path(
+                &item.path,
+                md_prefs.output_mode,
+                &md_prefs.custom_output_dir,
+            );
+            let (text, tooltip, color) = match destination {
+                Ok(pdf) => {
+                    let path = pdf.display().to_string();
+                    let tip = format!("{path}\n{}", tr("若文件已存在，转换成功后将替换该 PDF。"));
+                    (path, tip, c.muted)
+                }
+                Err(e) => (e.clone(), e, level_color(EventLevel::Warn, c)),
+            };
+            d.child(
+                div()
+                    .id("md-output-preview")
+                    .text_size(gpui::rems(11. / 16.))
+                    .text_color(rgb(color))
+                    .truncate()
+                    .tooltip(win.text_tip(tooltip))
+                    .child(format!("{}  {text}", tr("输出文件"))),
+            )
+        })
         .child(
             div()
                 .flex()
@@ -325,26 +395,31 @@ pub(super) fn render(
             .bg(rgb(c.panel))
             .flex()
             .items_center()
+            .when(c.compact, |d| d.flex_col().items_start())
             .justify_between()
             .gap(px(10.))
             .child(
                 div()
-                    .flex_1()
+                    .id("md-typst-status")
+                    .when(!c.compact, |d| d.flex_1())
+                    .when(c.compact, |d| d.w_full())
                     .min_w_0()
                     .truncate()
                     .text_size(gpui::rems(12. / 16.))
-                    .text_color(rgb(if win.checking_typst {
+                    .tooltip(win.text_tip(status_text.clone()))
+                    .text_color(rgb(if win.checking_typst || win.downloading_typst {
                         c.muted
                     } else if win.typst_status.available {
-                        0x2e7d32
+                        level_color(EventLevel::Success, c)
                     } else {
-                        0xb45309
+                        level_color(EventLevel::Warn, c)
                     }))
                     .child(status_text),
             )
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap(px(6.))
                     .when(

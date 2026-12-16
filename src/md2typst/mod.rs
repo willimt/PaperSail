@@ -1,3 +1,4 @@
+mod assets;
 pub mod frontmatter;
 pub mod http;
 pub mod mermaid;
@@ -148,10 +149,44 @@ pub struct FileInspection {
     pub file_path: std::path::PathBuf,
     pub file_name: String,
     pub metadata: DocumentMetadata,
-    pub has_frontmatter: bool,
+    pub layout_overrides: LayoutOverrides,
     pub mermaid_count: usize,
     pub image_count: usize,
     pub word_count: usize,
+}
+
+/// Values explicitly set in frontmatter or edited in the queue take
+/// precedence over the defaults of a newly selected template.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LayoutOverrides {
+    pub show_cover: bool,
+    pub show_toc: bool,
+    pub toc_depth: bool,
+    pub shift_headings: bool,
+}
+
+impl LayoutOverrides {
+    pub const ALL: Self = Self {
+        show_cover: true,
+        show_toc: true,
+        toc_depth: true,
+        shift_headings: true,
+    };
+
+    pub fn apply_defaults(self, meta: &mut DocumentMetadata, defaults: &TemplateDefaults) {
+        if !self.show_cover {
+            meta.show_cover = defaults.show_cover;
+        }
+        if !self.show_toc {
+            meta.show_toc = defaults.show_toc;
+        }
+        if !self.toc_depth {
+            meta.toc_depth = defaults.toc_depth.clamp(1, 4);
+        }
+        if !self.shift_headings {
+            meta.shift_headings = defaults.shift_headings;
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -178,6 +213,7 @@ pub enum StageKind {
     Template,
     Typst,
     Done,
+    Cancelled,
     Error,
 }
 
@@ -227,15 +263,20 @@ pub struct ConversionOptions {
     pub browser_path: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConversionOutcome {
+    Done,
+    Failed(String),
+    Cancelled,
+}
+
 #[derive(Clone, Debug)]
 pub struct ConversionResult {
-    pub success: bool,
+    pub outcome: ConversionOutcome,
     pub typ_path: Option<std::path::PathBuf>,
     pub pdf_path: Option<std::path::PathBuf>,
-    #[cfg_attr(not(test), allow(dead_code))]
     pub assets_dir: Option<std::path::PathBuf>,
     pub diagnostics: Vec<DiagnosticItem>,
-    pub error_message: Option<String>,
 }
 
 pub fn is_markdown_path(path: &Path) -> bool {

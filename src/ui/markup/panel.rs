@@ -33,7 +33,11 @@ impl Reader {
         w: &Window,
         cx: &Context<Self>,
     ) -> Option<Div> {
-        let top = self.title_bar_height() + self.tab_height() + 6.;
+        if !self.markup.panel && self.markup.mode.is_none() {
+            return None;
+        }
+        let inset = self.reference_toolbar_height(w) + 6.;
+        let top = self.content_top() + inset;
         let surface = c
             .popup()
             .absolute()
@@ -136,10 +140,17 @@ impl Reader {
             },
             cx,
         ));
+        // Exclude the header, borders and bottom margin from the scrollable area.
+        let limit =
+            (w.viewport_size().height - px(self.chrome_height() + inset + 49.)).max(px(72.));
         let body = if self.markup.summary {
-            self.summary_body(c, cx)
+            self.summary_body(c, limit, cx)
         } else {
-            self.markup_tools(c, cx)
+            div()
+                .id("markup-scroll")
+                .max_h(limit)
+                .overflow_y_scroll()
+                .child(self.markup_tools(c, w, cx))
         };
         Some(
             surface
@@ -157,13 +168,7 @@ impl Reader {
                         cx.notify();
                     }
                 }))
-                .child(
-                    div()
-                        .id("markup-scroll")
-                        .max_h((w.viewport_size().height - px(top + 72.)).max(px(72.)))
-                        .overflow_y_scroll()
-                        .child(body),
-                ),
+                .child(body),
         )
     }
 
@@ -242,7 +247,7 @@ impl Reader {
         styles.child(weights)
     }
 
-    fn markup_tools(&self, c: Colors, cx: &Context<Self>) -> Div {
+    fn markup_tools(&self, c: Colors, w: &Window, cx: &Context<Self>) -> Div {
         let mut body = div().flex().flex_col().gap(px(12.)).p(px(12.));
         if !self.can_annotate {
             return body.child(
@@ -252,7 +257,7 @@ impl Reader {
                     .child(tr("此文档的权限仅允许查看批注。")),
             );
         }
-        let mut shapes = row().gap(px(3.));
+        let mut shapes = row().flex_wrap().gap(px(3.));
         for (id, kind) in [
             ("draw-ink", Kind::Ink),
             ("draw-rect", Kind::Rectangle),
@@ -268,8 +273,10 @@ impl Reader {
                     move |r, w, cx| r.select_draw(kind, w, cx),
                     cx,
                 )
-                .flex_1()
+                .flex_auto()
+                .when(w.rem_size() > px(18.), |d| d.min_w(relative(0.45)))
                 .h(px(30.))
+                .min_h(rems(1.3))
                 .bg(c.panel),
             );
         }
@@ -285,7 +292,7 @@ impl Reader {
                 .child(self.pen_style(c, cx)),
         );
         if self.has_selection() {
-            let mut formats = row();
+            let mut formats = row().flex_wrap();
             for (id, glyph, label, style) in [
                 (
                     "line-highlight",
@@ -315,12 +322,14 @@ impl Reader {
                         },
                         cx,
                     )
-                    .flex_1(),
+                    .flex_auto()
+                    .min_h(rems(1.3)),
                 );
             }
             body = body.child(section(tr("所选文字"), c).child(formats));
         }
         let inserts = row()
+            .flex_wrap()
             .child(
                 self.header_button(
                     ("add-tool-note", "\u{e70b}", tr("在页面上添加便签")),
@@ -330,7 +339,8 @@ impl Reader {
                     Self::toggle_note_tool,
                     cx,
                 )
-                .flex_1()
+                .flex_auto()
+                .min_h(rems(1.3))
                 .bg(c.panel),
             )
             .child(
@@ -342,13 +352,15 @@ impl Reader {
                     Self::select_text_box_tool,
                     cx,
                 )
-                .flex_1()
+                .flex_auto()
+                .min_h(rems(1.3))
                 .bg(c.panel),
             );
         body = body
             .child(div().h(px(1.)).bg(c.line))
             .child(section(tr("插入"), c).child(inserts));
         let signatures = row()
+            .flex_wrap()
             .child(
                 self.header_button(
                     ("draw-sign", drawing_icon(Kind::Signature), tr("手写签名")),
@@ -362,7 +374,8 @@ impl Reader {
                     },
                     cx,
                 )
-                .flex_1()
+                .flex_auto()
+                .min_h(rems(1.3))
                 .bg(c.panel),
             )
             .child(
@@ -378,13 +391,15 @@ impl Reader {
                     Self::import_stamp,
                     cx,
                 )
-                .flex_1()
+                .flex_auto()
+                .min_h(rems(1.3))
                 .bg(c.panel),
             );
         body = body.child(section(tr("签名"), c).child(signatures));
         if self.markup.pad {
             body = body.child(self.signature_pad(cx)).child(
                 row()
+                    .flex_wrap()
                     .gap(px(2.))
                     .child(
                         self.button(
@@ -436,11 +451,11 @@ impl Reader {
         body
     }
 
-    fn summary_body(&self, c: Colors, cx: &Context<Self>) -> Div {
+    fn summary_body(&self, c: Colors, limit: Pixels, cx: &Context<Self>) -> Stateful<Div> {
         let rows = self.summary_rows();
         let pages = rows.len().div_ceil(64);
         let index = self.markup.summary_page.min(pages.saturating_sub(1));
-        let mut filters = row().p(px(3.)).bg(c.panel).rounded_md();
+        let mut filters = row().flex_none().p(px(3.)).bg(c.panel).rounded_md();
         for (i, (id, label)) in [
             ("sum-all", tr("全部")),
             ("sum-marks", tr("标记")),
@@ -464,13 +479,23 @@ impl Reader {
                     },
                     cx,
                 )
-                .flex_1()
+                .flex_auto()
                 .px(px(4.))
                 .h(px(24.))
+                .min_h(rems(1.3))
                 .when(active, |s| s.bg(c.paper)),
             );
         }
-        let mut body = div().flex().flex_col().p(px(9.)).gap(px(4.)).child(filters);
+        // On very short windows allow the entire panel to scroll. Otherwise
+        // keep filters, pagination and export visible while reading the list.
+        let pin = limit >= px(160.);
+        let mut body = div()
+            .id(("summary-rows", index * 4 + usize::from(self.markup.filter)))
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .when(pin, |list| list.min_h_0().overflow_y_scroll())
+            .when(!pin, |list| list.flex_none());
         if let Some(error) = &self.markup.summary_error {
             body = body
                 .child(
@@ -507,7 +532,9 @@ impl Reader {
                 row()
                     .id(("summary-item", i))
                     .tab_index(0)
+                    .flex_none()
                     .h(px(27.))
+                    .min_h(rems(1.3))
                     .px(px(6.))
                     .cursor_pointer()
                     .rounded_sm()
@@ -535,7 +562,11 @@ impl Reader {
                     })),
             );
         }
-        let mut footer = row().pt(px(6.)).border_t_1().border_color(c.line);
+        let mut footer = row()
+            .flex_none()
+            .pt(px(6.))
+            .border_t_1()
+            .border_color(c.line);
         if pages > 1 {
             if index > 0 {
                 footer = footer.child(self.header_button(
@@ -593,6 +624,16 @@ impl Reader {
                 cx,
             ));
         }
-        body.child(footer)
+        div()
+            .id("summary-scroll")
+            .max_h(limit)
+            .when(!pin, |d| d.overflow_y_scroll())
+            .flex()
+            .flex_col()
+            .p(px(9.))
+            .gap(px(4.))
+            .child(filters)
+            .child(body)
+            .child(footer)
     }
 }

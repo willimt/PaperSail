@@ -13,9 +13,8 @@ pub struct FrontmatterData {
     pub shift_headings: Option<bool>,
 }
 
-fn split_frontmatter(markdown: &str) -> Option<(String, &str, &str)> {
+fn split_frontmatter(markdown: &str) -> Option<(&str, &str)> {
     let clean = markdown.strip_prefix('\u{feff}').unwrap_or(markdown);
-    let eol = if clean.contains("\r\n") { "\r\n" } else { "\n" };
     let after_open = clean
         .strip_prefix("---\r\n")
         .or_else(|| clean.strip_prefix("---\n"))?;
@@ -26,14 +25,9 @@ fn split_frontmatter(markdown: &str) -> Option<(String, &str, &str)> {
         if trimmed == "---" {
             let yaml = &after_open[..offset];
             let body = &after_open[offset + segment.len()..];
-            return Some((eol.to_string(), yaml, body));
+            return Some((yaml, body));
         }
         offset += segment.len();
-    }
-    // Also handle closing delimiter at EOF without trailing newline.
-    if after_open[offset..].trim_end_matches(['\r', '\n']) == "---" {
-        let yaml = &after_open[..offset];
-        return Some((eol.to_string(), yaml, ""));
     }
     None
 }
@@ -104,6 +98,10 @@ fn parse_bool(raw: &str) -> Option<bool> {
     }
 }
 
+fn parse_toc_depth(raw: &str) -> Option<u8> {
+    raw.trim().parse().ok().filter(|n| (1..=4).contains(n))
+}
+
 fn format_yaml_scalar(val: &str) -> String {
     let needs_quotes = val.is_empty()
         || val.starts_with(' ')
@@ -112,7 +110,9 @@ fn format_yaml_scalar(val: &str) -> String {
         || val.contains('#')
         || val.contains('"')
         || val.contains('\'')
-        || val.contains('\n')
+        || val.contains(['\n', '\r', '\t'])
+        || val == "~"
+        || val.starts_with('?')
         || val.starts_with(['-', '[', '{', '*', '&', '!', '|', '>', '%', '@', '`'])
         || matches!(
             val.to_ascii_lowercase().as_str(),
@@ -126,12 +126,13 @@ fn format_yaml_scalar(val: &str) -> String {
         .replace('\\', "\\\\")
         .replace('"', "\\\"")
         .replace('\n', "\\n")
+        .replace('\t', "\\t")
         .replace('\r', "\\r");
     format!("\"{escaped}\"")
 }
 
 pub fn parse_frontmatter(markdown: &str) -> FrontmatterData {
-    let Some((_, yaml, _)) = split_frontmatter(markdown) else {
+    let Some((yaml, _)) = split_frontmatter(markdown) else {
         return FrontmatterData::default();
     };
     let mut data = FrontmatterData {
@@ -187,9 +188,7 @@ pub fn parse_frontmatter(markdown: &str) -> FrontmatterData {
                 }
             }
             "tocDepth" | "toc_depth" => {
-                if let Ok(n) = scalar.trim().parse::<u8>()
-                    && (1..=4).contains(&n)
-                {
+                if let Some(n) = parse_toc_depth(&scalar) {
                     data.toc_depth = Some(n);
                 }
             }
@@ -204,132 +203,192 @@ pub fn parse_frontmatter(markdown: &str) -> FrontmatterData {
     data
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum YamlBlock {
-    Key { key: String, lines: Vec<String> },
-    Raw(String),
+// Only the YAML header participates in conflict detection. Edits to the body
+// made in another editor are copied from disk at the time of write-back.
+pub(crate) type HeaderRevision = Option<[u8; 32]>;
+
+pub(crate) fn header_revision(markdown: &str) -> HeaderRevision {
+    use sha2::{Digest, Sha256};
+    split_frontmatter(markdown).map(|(yaml, _)| Sha256::digest(yaml).into())
 }
 
-fn is_multiline_block_indicator(raw_val: &str) -> bool {
-    let stripped = strip_inline_yaml_comment(raw_val.trim()).trim();
-    matches!(stripped, "|" | "|-" | "|+" | ">" | ">-" | ">+")
+fn unsupported_field(field: &str) -> String {
+    crate::tr_format!(
+        "字段 {field} 重复或使用了不支持的 YAML 结构，未修改源文件。",
+        "Duplicate or unsupported YAML in {field}. The source file was not changed."
+    )
 }
 
-fn parse_yaml_blocks(yaml: &str) -> Vec<YamlBlock> {
-    let mut blocks: Vec<YamlBlock> = Vec::new();
-    let mut in_multiline = false;
-    for raw_line in yaml.split('\n') {
-        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
-        // Preserve trailing empty split slice from ending `\n` only if inside yaml
-        if line.starts_with([' ', '\t', '-']) {
-            if let Some(YamlBlock::Key { lines, .. }) = blocks.last_mut() {
-                lines.push(line.to_string());
-            } else {
-                blocks.push(YamlBlock::Raw(line.to_string()));
-            }
-            continue;
-        }
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            if in_multiline && let Some(YamlBlock::Key { lines, .. }) = blocks.last_mut() {
-                lines.push(line.to_string());
-            } else {
-                blocks.push(YamlBlock::Raw(line.to_string()));
-            }
-            continue;
-        }
-        in_multiline = false;
-        if trimmed.starts_with('#') {
-            blocks.push(YamlBlock::Raw(line.to_string()));
-            continue;
-        }
-        if let Some((key, val)) = line.split_once(':') {
-            let key_trimmed = key.trim();
-            if !key_trimmed.is_empty() {
-                in_multiline = is_multiline_block_indicator(val);
-                blocks.push(YamlBlock::Key {
-                    key: key_trimmed.to_string(),
-                    lines: vec![line.to_string()],
-                });
-                continue;
+// Locate a trailing comment without treating a quoted '#' as a comment.
+// Values that this editor cannot round-trip must not be flattened to strings.
+fn scalar_comment(raw: &str) -> Option<&str> {
+    let raw = raw.trim();
+    let comment = if raw.starts_with(['"', '\'']) {
+        let mut chars = raw.chars();
+        let quote = chars.next()?;
+        loop {
+            match chars.next()? {
+                '\\' if quote == '"' => {
+                    if !matches!(chars.next()?, 'n' | 'r' | 't' | '"' | '\\') {
+                        return None;
+                    }
+                }
+                '\'' if quote == '\'' && chars.as_str().starts_with('\'') => {
+                    chars.next();
+                }
+                c if c == quote => break,
+                _ => {}
             }
         }
-        blocks.push(YamlBlock::Raw(line.to_string()));
-    }
-    if matches!(blocks.last(), Some(YamlBlock::Raw(s)) if s.is_empty()) {
-        blocks.pop();
-    }
-    blocks
+        chars.as_str().trim_start()
+    } else {
+        if raw.starts_with(['[', '{', '|', '>', '*', '&', '!']) {
+            return None;
+        }
+        raw[strip_inline_yaml_comment(raw).len()..].trim_start()
+    };
+    (comment.is_empty() || comment.starts_with('#')).then_some(comment)
 }
 
-pub fn update_frontmatter(markdown: &str, meta: &DocumentMetadata) -> String {
-    let clean = markdown.strip_prefix('\u{feff}').unwrap_or(markdown);
+fn update_frontmatter(markdown: &str, meta: &DocumentMetadata) -> Result<String, String> {
+    let clean = markdown.trim_start_matches('\u{feff}');
+    let bom = &markdown[..markdown.len() - clean.len()];
     let eol = if clean.contains("\r\n") { "\r\n" } else { "\n" };
-    let (mut blocks, rest) = match split_frontmatter(clean) {
-        Some((_, yaml, body)) => (parse_yaml_blocks(yaml), body),
-        None => (Vec::new(), clean),
-    };
-
-    blocks.retain(|b| {
-        !matches!(
-            b,
-            YamlBlock::Key { key, .. }
-                if matches!(
-                    key.as_str(),
-                    "showCover"
-                        | "show_cover"
-                        | "showToc"
-                        | "show_toc"
-                        | "toc_depth"
-                        | "shift_headings"
-                )
-        )
-    });
-
-    let mut upsert = |key: &str, val: Option<String>| {
-        let pos = blocks
-            .iter()
-            .position(|b| matches!(b, YamlBlock::Key { key: k, .. } if k == key));
-        if let Some(idx) = pos {
-            if let Some(v) = val {
-                blocks[idx] = YamlBlock::Key {
-                    key: key.to_string(),
-                    lines: vec![format!("{key}: {v}")],
-                };
-            } else {
-                blocks.remove(idx);
-            }
-        } else if let Some(v) = val {
-            blocks.push(YamlBlock::Key {
-                key: key.to_string(),
-                lines: vec![format!("{key}: {v}")],
-            });
+    let (yaml, body) = split_frontmatter(markdown).unwrap_or(("", clean));
+    let mut output = format!("{bom}---{eol}");
+    let fields = [
+        ("title", Some(format_yaml_scalar(&meta.title))),
+        (
+            "subtitle",
+            (!meta.subtitle.trim().is_empty()).then(|| format_yaml_scalar(&meta.subtitle)),
+        ),
+        (
+            "author",
+            (!meta.author.trim().is_empty()).then(|| format_yaml_scalar(&meta.author)),
+        ),
+        ("date", Some(format_yaml_scalar(&meta.date))),
+        ("cover", Some(meta.show_cover.to_string())),
+        ("toc", Some(meta.show_toc.to_string())),
+        ("tocDepth", Some(meta.toc_depth.clamp(1, 4).to_string())),
+        ("shiftHeadings", Some(meta.shift_headings.to_string())),
+    ];
+    let mut written = std::collections::HashSet::new();
+    let mut managed = None;
+    let mut first_field = true;
+    for line in yaml.split_inclusive('\n') {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            output.push_str(line);
+            continue;
         }
-    };
-
-    upsert("title", Some(format_yaml_scalar(&meta.title)));
-    upsert(
-        "subtitle",
-        (!meta.subtitle.trim().is_empty()).then(|| format_yaml_scalar(&meta.subtitle)),
-    );
-    upsert(
-        "author",
-        (!meta.author.trim().is_empty()).then(|| format_yaml_scalar(&meta.author)),
-    );
-    upsert("date", Some(format_yaml_scalar(&meta.date)));
-    upsert("cover", Some(meta.show_cover.to_string()));
-    upsert("toc", Some(meta.show_toc.to_string()));
-    upsert("tocDepth", Some(meta.toc_depth.clamp(1, 4).to_string()));
-    upsert("shiftHeadings", Some(meta.shift_headings.to_string()));
-
-    let mut yaml_lines = Vec::new();
-    for b in blocks {
-        match b {
-            YamlBlock::Key { lines, .. } => yaml_lines.extend(lines),
-            YamlBlock::Raw(line) => yaml_lines.push(line),
+        // Appending block keys to a flow-style root or indented mapping
+        // would invalidate the entire header.
+        if first_field {
+            if line.starts_with([' ', '\t', '{', '[']) || trimmed == "-" || line.starts_with("- ") {
+                return Err(unsupported_field("frontmatter"));
+            }
+            first_field = false;
+        }
+        if line.starts_with([' ', '\t']) || trimmed == "-" || line.starts_with("- ") {
+            if let Some(key) = managed {
+                return Err(unsupported_field(key));
+            }
+            output.push_str(line);
+            continue;
+        }
+        managed = None;
+        let Some((name, raw)) = line.split_once(':') else {
+            output.push_str(line);
+            continue;
+        };
+        let name = name.trim();
+        let key = match name.trim_matches(['"', '\'']) {
+            "showCover" | "show_cover" => "cover",
+            "showToc" | "show_toc" => "toc",
+            "toc_depth" => "tocDepth",
+            "shift_headings" => "shiftHeadings",
+            other => other,
+        };
+        let Some((key, value)) = fields.iter().find(|(field, _)| *field == key) else {
+            output.push_str(line);
+            continue;
+        };
+        if name.starts_with(['"', '\'']) || !written.insert(*key) {
+            return Err(unsupported_field(key));
+        }
+        managed = Some(*key);
+        let comment = scalar_comment(raw).ok_or_else(|| unsupported_field(key))?;
+        // Other tools also use "cover" for an image path. A value that
+        // inspection could not load must not be replaced by a UI default.
+        match *key {
+            "cover" | "toc" | "shiftHeadings"
+                if parse_bool(&unquote_yaml_scalar(raw)).is_none() =>
+            {
+                return Err(unsupported_field(key));
+            }
+            "tocDepth" if parse_toc_depth(&unquote_yaml_scalar(raw)).is_none() => {
+                return Err(unsupported_field(key));
+            }
+            _ => {}
+        }
+        if let Some(value) = value {
+            output.push_str(&format!("{name}: {value}"));
+            if !comment.is_empty() {
+                output.push(' ');
+            }
+        }
+        if value.is_some() || !comment.is_empty() {
+            output.push_str(comment);
+            output.push_str(eol);
         }
     }
-    format!("---{eol}{}{eol}---{eol}{rest}", yaml_lines.join(eol))
+    for (key, value) in fields {
+        if !written.contains(key)
+            && let Some(value) = value
+        {
+            output.push_str(&format!("{key}: {value}{eol}"));
+        }
+    }
+    output.push_str("---");
+    output.push_str(eol);
+    output.push_str(body);
+    Ok(output)
+}
+
+pub(crate) fn write_frontmatter(
+    path: &std::path::Path,
+    expected: HeaderRevision,
+    meta: &DocumentMetadata,
+) -> Result<HeaderRevision, String> {
+    use same_file::Handle;
+    use std::{fs::File, io::Read, os::windows::fs::OpenOptionsExt};
+    use windows::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ};
+
+    // Protect the read/modify/write against in-place edits. Editors can still
+    // replace the file, so check its identity again after staging our changes.
+    let path = path.canonicalize().map_err(|e| e.to_string())?;
+    let mut source = File::options()
+        .read(true)
+        .share_mode((FILE_SHARE_READ | FILE_SHARE_DELETE).0)
+        .open(&path)
+        .map_err(|e| e.to_string())?;
+    let mut raw = String::new();
+    source.read_to_string(&mut raw).map_err(|e| e.to_string())?;
+    if header_revision(&raw) != expected {
+        return Err(crate::i18n::tr("文件的元数据已更改，请重新添加文件后再写回。").into());
+    }
+    let updated = update_frontmatter(&raw, meta)?;
+    let original = Handle::from_file(source).map_err(|e| e.to_string())?;
+    crate::preferences::write_atomic_checked(&path, updated.as_bytes(), || {
+        if Handle::from_path(&path)? != original {
+            return Err(std::io::Error::other(crate::i18n::tr(
+                "写回期间源文件已被替换，已停止写入。",
+            )));
+        }
+        Ok(())
+    })
+    .map_err(|e| e.to_string())?;
+    Ok(header_revision(&updated))
 }
 
 #[cfg(test)]
@@ -364,7 +423,7 @@ mod tests {
             toc_depth: 2,
             shift_headings: true,
         };
-        let updated = update_frontmatter(md, &meta);
+        let updated = update_frontmatter(md, &meta).unwrap();
         assert!(updated.contains("\r\n"));
         assert!(updated.contains("custom: keep-me\r\n"));
         assert!(updated.contains("title: \"New: Title\"\r\n"));
@@ -391,7 +450,7 @@ mod tests {
             toc_depth: 2,
             shift_headings: true,
         };
-        let updated = update_frontmatter(md, &meta);
+        let updated = update_frontmatter(md, &meta).unwrap();
         assert!(updated.contains("# header comment\n"));
         assert!(updated.contains("tags:\n  - rust\n  - typst\n"));
         assert!(updated.contains("meta:\n  category: spec\n"));
@@ -416,9 +475,82 @@ mod tests {
             toc_depth: 2,
             shift_headings: true,
         };
-        let updated = update_frontmatter(md, &meta);
-        assert!(!updated.starts_with('\u{feff}'));
+        let updated = update_frontmatter(md, &meta).unwrap();
+        assert!(updated.starts_with('\u{feff}'));
         assert!(updated.contains("summary: |\n  first paragraph\n\n  second paragraph\n"));
-        assert!(updated.contains("title: 新标题\n"));
+        assert!(updated.contains("title: 新标题 # trailing comment\n"));
+    }
+
+    #[test]
+    fn rejects_ambiguous_or_structured_fields_without_modifying_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notes.md");
+        for yaml in [
+            "author:\n  - Alice\n  - Bob",
+            "author: # team\n\n- Alice\n- Bob",
+            "author: [Alice, Bob]",
+            "title: |2-\n  First line\n  Second line",
+            "title: First\n  second",
+            "author: &authors Alice",
+            "date: *updated",
+            "title: A\ntitle: B",
+            "cover: true\nshowCover: false",
+            "cover: ./images/title.jpg # site banner",
+            "toc: auto",
+            "toc_depth: 6",
+            "# metadata\n{title: Notes, author: Alice}",
+            "  title: Indented",
+            "\"subtitle\": draft",
+            "title: \"broken",
+        ] {
+            let md = format!("---\n{yaml}\n---\nBody\n");
+            std::fs::write(&path, &md).unwrap();
+            assert!(
+                write_frontmatter(&path, header_revision(&md), &Default::default()).is_err(),
+                "{yaml}"
+            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), md);
+        }
+    }
+
+    #[test]
+    fn write_back_keeps_latest_body_and_rejects_stale_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notes.md");
+        let md = "---\ntitle: 'A # title' # label\nshowCover: false\n---\nBody\n";
+        let old = header_revision(md);
+        let mut meta = DocumentMetadata {
+            title: "New".into(),
+            ..Default::default()
+        };
+        std::fs::write(&path, md.replace("Body", "Edited body")).unwrap();
+        let current = write_frontmatter(&path, old, &meta).unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("title: New # label\nshowCover: true\n"));
+        assert!(saved.ends_with("---\nEdited body\n"));
+        assert_eq!(header_revision(&saved), current);
+        meta.title = "Next".into();
+        assert!(write_frontmatter(&path, old, &meta).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
+        write_frontmatter(&path, current, &meta).unwrap();
+        let newer = std::fs::read_to_string(path).unwrap();
+        assert!(newer.contains("title: Next # label\n"));
+    }
+
+    #[test]
+    fn rejected_replacement_preserves_source_and_removes_only_the_staging_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notes.md");
+        std::fs::write(&path, "original").unwrap();
+        let result = crate::preferences::write_atomic_checked(&path, b"stale", || {
+            std::fs::write(&path, "changed in another editor")?;
+            Err(std::io::Error::other("conflict"))
+        });
+        assert!(result.is_err());
+        assert_eq!(
+            std::fs::read_to_string(path).unwrap(),
+            "changed in another editor"
+        );
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 }

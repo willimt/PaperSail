@@ -34,7 +34,7 @@ impl SettingsCategory {
     }
 }
 
-const SHORTCUTS_SECTION: usize = 5;
+pub(crate) const SHORTCUTS_SECTION: usize = 5;
 pub(crate) const UPDATES_SECTION: usize = 6;
 
 const CATEGORIES: [SettingsCategory; 7] = [
@@ -82,6 +82,44 @@ fn matching_categories(
         })
 }
 
+// Protect the description column when larger text leaves too little room for
+// the segmented controls. Even a maximized window caps the body at 760 px.
+fn compact_settings(width: f32, rem: f32, english: bool) -> bool {
+    let (navigation, body_rem) = if english { (204., 33.) } else { (184., 27.) };
+    (width - navigation - 52.).min(760.) < body_rem * rem.max(16.)
+}
+
+fn navigation_width(prefs: &Preferences, window: &Window, compact: bool) -> gpui::Pixels {
+    // Measure the selected (heavier) label so switching categories never
+    // changes the position of the content. Narrow windows allow wrapping.
+    let font_size = window.rem_size() * (13. / 16.);
+    let mut font = gpui::font(prefs.ui_font.clone());
+    font.weight = FontWeight::SEMIBOLD;
+    let widest = CATEGORIES
+        .iter()
+        .map(|category| {
+            let label = tr(category.label);
+            let mut run = window.text_style().to_run(label.len());
+            run.font = font.clone();
+            window
+                .text_system()
+                .shape_line(label.into(), font_size, &[run], None)
+                .width
+        })
+        .max()
+        .unwrap_or_default();
+    let preferred = if compact {
+        150.
+    } else if prefs.language.is_english() {
+        204.
+    } else {
+        184.
+    };
+    (widest + font_size + px(48.))
+        .max(px(preferred))
+        .min(window.viewport_size().width / 3.)
+}
+
 #[derive(Clone, Copy)]
 struct Colors {
     paper: u32,
@@ -113,12 +151,11 @@ impl Colors {
             accent: palette.accent,
             on_accent: palette.on_accent,
             dark,
-            compact: window.viewport_size().width
-                < px(if prefs.language.is_english() {
-                    800.
-                } else {
-                    680.
-                }),
+            compact: compact_settings(
+                window.viewport_size().width.into(),
+                window.rem_size().into(),
+                prefs.language.is_english(),
+            ),
         }
     }
 }
@@ -148,7 +185,10 @@ fn control_style(
         .flex()
         .items_center()
         .justify_center()
-        .h(px(27.))
+        .min_h(px(27.))
+        .max_w(gpui::relative(1.))
+        .line_height(gpui::relative(1.35))
+        .py(px(2.))
         .px(px(10.))
         .rounded(px(4.))
         .cursor_pointer()
@@ -177,6 +217,7 @@ fn button_style(label: &'static str, selected: bool, colors: Colors) -> Stateful
 fn choice_group(colors: Colors) -> Div {
     div()
         .min_w_0()
+        .max_w(gpui::relative(1.))
         .flex()
         .flex_wrap()
         .gap(px(1.))
@@ -189,7 +230,8 @@ fn choice_group(colors: Colors) -> Div {
 
 fn choice_style(label: &'static str, selected: bool, colors: Colors) -> Stateful<Div> {
     control_style(label, selected, colors, colors.line)
-        .h(px(23.))
+        .min_h(px(23.))
+        .py(px(1.))
         .px(px(7.))
         .bg(rgb(if selected { colors.paper } else { colors.panel }))
         .border_color(rgb(if selected { colors.line } else { colors.panel }))
@@ -238,12 +280,14 @@ fn row_with_detail(colors: Colors, title: &'static str, hint: impl Into<SharedSt
         .justify_between()
         .gap(px(16.))
         .when(colors.compact, |d| d.flex_col().items_start().gap(px(7.)))
+        .when(!colors.compact, |d| d.flex_wrap())
         .py(px(11.))
         .border_b_1()
         .border_color(rgb(colors.line))
         .child(
             div()
-                .when(!colors.compact, |d| d.flex_1())
+                .when(colors.compact, |d| d.w_full())
+                .when(!colors.compact, |d| d.flex_1().flex_basis(gpui::rems(10.)))
                 .min_w_0()
                 .flex()
                 .flex_col()
@@ -413,7 +457,7 @@ fn palette_preview(
         .child(sample)
         .child(
             div()
-                .h(px(25.))
+                .min_h(px(25.))
                 .px(px(8.))
                 .flex()
                 .items_center()
@@ -569,7 +613,7 @@ impl Reader {
             .flex_none()
             .items_center()
             .gap(px(6.))
-            .h(px(30.))
+            .h((window.rem_size() * 1.5).max(px(30.)))
             .px(px(7.))
             .rounded(px(5.))
             .bg(rgb(colors.paper))
@@ -629,7 +673,9 @@ impl Reader {
                     .flex_none()
                     .flex()
                     .items_center()
-                    .h(px(30.))
+                    .min_h(px(30.))
+                    .py(px(4.))
+                    .line_height(gpui::relative(1.3))
                     .gap(px(8.))
                     .px(px(8.))
                     .rounded(px(4.))
@@ -657,7 +703,7 @@ impl Reader {
                             colors.muted
                         },
                     ))
-                    .child(div().truncate().child(tr(category.label))),
+                    .child(div().flex_1().min_w_0().child(tr(category.label))),
             );
         }
         let nav = div()
@@ -668,13 +714,7 @@ impl Reader {
             .gap(px(12.))
             .px(px(8.))
             .py(px(10.))
-            .w(px(if colors.compact {
-                150.
-            } else if self.prefs.language.is_english() {
-                204.
-            } else {
-                184.
-            }))
+            .w(navigation_width(&self.prefs, window, colors.compact))
             .bg(rgb(colors.panel))
             .border_r_1()
             .border_color(rgb(colors.line))
@@ -695,7 +735,7 @@ impl Reader {
                     .flex_col()
                     .child(
                         div()
-                            .h(px(47.))
+                            .min_h(px(47.))
                             .flex_none()
                             .flex()
                             .items_center()
@@ -713,6 +753,7 @@ impl Reader {
                                     .child(settings_icon(CATEGORIES[index].icon, colors.muted))
                                     .child(
                                         div()
+                                            .min_w_0()
                                             .text_size(gpui::rems(1.))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .child(tr(CATEGORIES[index].label)),
@@ -936,7 +977,22 @@ fn settings_icon(glyph: &'static str, color: u32) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::{SHORTCUTS_SECTION, UPDATES_SECTION, matching_categories};
+    use super::{SHORTCUTS_SECTION, UPDATES_SECTION, compact_settings, matching_categories};
+
+    #[test]
+    fn settings_stack_large_controls_before_squeezing_the_description() {
+        // 10 pt and 16 pt mapped to GPUI rem sizes by typography::apply_size.
+        let normal = 16.41;
+        let large = 26.26;
+        for english in [false, true] {
+            assert!(!compact_settings(880., normal, english));
+            assert!(compact_settings(520., normal, english));
+            assert!(compact_settings(880., large, english));
+        }
+        // English page layout choices also need stacking at the body width cap.
+        assert!(compact_settings(1600., large, true));
+        assert!(!compact_settings(1600., large, false));
+    }
 
     #[test]
     fn visible_setting_names_find_their_category() {

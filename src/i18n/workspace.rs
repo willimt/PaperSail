@@ -5,8 +5,36 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "恢复 100%（Ctrl+0）" => "Reset to 100% (Ctrl+0)",
         "放大（Ctrl+＋）" => "Zoom in (Ctrl++)",
         "文档导航" => "Navigation",
+        "打开 PDF" => "Open PDF",
+        "查找" => "Find",
+        "缩放选项" => "Zoom options",
+        "正在保存到原文件…" => "Saving to the original file…",
         "打开 PDF（Ctrl+O）" => "Open PDF (Ctrl+O)",
         "最近打开的文档" => "Recent documents",
+        "重置筛选" => "Reset filters",
+        "命令面板" => "Command palette",
+        "快速打开文档" => "Quick open",
+        "快速打开文档（Ctrl+K）" => "Quick open (Ctrl+K)",
+        "搜索目录" => "Search outline",
+        "搜索目录（Ctrl+Shift+O）" => "Search outline (Ctrl+Shift+O)",
+        "可以将 PDF 或 Markdown 文件拖到这里" => "Drop PDF or Markdown files here",
+        "搜索命令，或输入页码、缩放比例（如 125%）" => {
+            "Search commands, enter a page or zoom (e.g. 125%)"
+        }
+        "按文件名或路径搜索标签页和最近文档" => {
+            "Search tabs and recent files by name or path"
+        }
+        "输入章节标题搜索目录" => "Search the outline by chapter title",
+        "当前标签" => "Current tab",
+        "已打开" => "Open",
+        "没有匹配的文档" => "No matching documents",
+        "没有可跳转的目录项" => "No chapters with page destinations",
+        "没有匹配的章节" => "No matching chapters",
+        "↑↓ 选择" => "↑↓ Select",
+        "Enter 确认" => "Enter Confirm",
+        "Shift+Enter 在参考页打开" => "Shift+Enter Open in reference pane",
+        "查看所有标签页" => "Show all tabs",
+        "所有标签页" => "All tabs",
         "批注工具与签名" => "Annotation tools and signatures",
         "批注" => "Annotations",
         "添加便签（Ctrl+Shift+N）" => "Add a note (Ctrl+Shift+N)",
@@ -163,16 +191,13 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         }
         "继续导出" => "Keep exporting",
         "取消导出并关闭" => "Cancel export and close",
-        "正在保存批注副本，请在保存完成后关闭。" => {
-            "An annotated copy is being saved. Wait for it to finish before closing."
-        }
+        "请在保存完成后关闭。" => "Wait for the save to finish before closing.",
         "保存副本" => "Save a copy",
         "逐份保存" => "Save each copy",
         "保存时可以为每份 PDF 选择副本位置。放弃后将丢失尚未保存的修改。" => {
             "Choose where to save a copy of each PDF. Discarding will lose your unsaved changes."
         }
         "放弃修改" => "Discard changes",
-        "查找文档中的文字" => "Find in document",
         "写下便签内容…" => "Write a note…",
         _ => return None,
     })

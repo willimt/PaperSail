@@ -17,28 +17,68 @@ mod actions;
 mod closing;
 mod context_menu;
 mod recently_closed;
-use context_menu::TabMenu;
+mod tab_list;
+use context_menu::TabContextMenu;
 pub(super) use recently_closed::ClosedView;
 use recently_closed::{ClosedTab, RecentlyClosed};
+use tab_list::TabList;
 
 pub(super) const BAR_HEIGHT: f32 = 34.;
 const TAB_MIN_WIDTH: f32 = 112.;
 const TAB_MAX_WIDTH: f32 = 228.;
 const TAB_CLOSE_WIDTH: f32 = 22.;
+const TAB_LIST_WIDTH: f32 = 36.;
+const TAB_ARROW_WIDTH: f32 = 28.;
+
+fn tab_chrome(icon_width: f32, dirty: bool) -> f32 {
+    // Left/right padding, icon, two gaps, close control, divider and rounding.
+    12. + 4. + icon_width + 8. + TAB_CLOSE_WIDTH + 2. + if dirty { 10. } else { 0. }
+}
+
+fn tab_label(name: &str, available: f32, mut measure: impl FnMut(&str) -> f32) -> SharedString {
+    if measure(name) <= available {
+        return name.to_owned().into();
+    }
+    // Keep revision numbers as well as the extension. Measure with the same
+    // shaping and fallback fonts as the actual label, including CJK names.
+    let mut boundaries: Vec<_> = name.char_indices().map(|(i, _)| i).collect();
+    let count = boundaries.len();
+    boundaries.push(name.len());
+    let mut low = 0;
+    let mut high = count;
+    let mut best = "…".to_owned();
+    while low + 1 < high {
+        let keep = (low + high) / 2;
+        let tail = keep / 2;
+        let head = keep - tail;
+        let candidate = format!(
+            "{}…{}",
+            &name[..boundaries[head]],
+            &name[boundaries[count - tail]..]
+        );
+        if measure(&candidate) <= available {
+            low = keep;
+            best = candidate;
+        } else {
+            high = keep;
+        }
+    }
+    best.into()
+}
 
 fn visible_tab_range(
     widths: &[f32],
     active: usize,
-    available: f32,
+    bar_width: f32,
 ) -> (std::ops::Range<usize>, bool) {
     if widths.is_empty() {
         return (0..0, false);
     }
     let total: f32 = widths.iter().sum();
-    if total <= available {
+    if total <= bar_width - TAB_LIST_WIDTH {
         return (0..widths.len(), false);
     }
-    let budget = (available - 56.).max(TAB_MIN_WIDTH);
+    let budget = overflow_tab_width(bar_width);
     let active = active.min(widths.len() - 1);
     let mut start = active;
     let mut end = active + 1;
@@ -60,6 +100,10 @@ fn visible_tab_range(
         }
     }
     (start..end, true)
+}
+
+fn overflow_tab_width(bar_width: f32) -> f32 {
+    (bar_width - TAB_LIST_WIDTH - 2. * TAB_ARROW_WIDTH).max(TAB_MIN_WIDTH)
 }
 
 fn evict_previews(
@@ -90,6 +134,8 @@ pub(super) enum TabRequest {
     ClearHistory,
     ClearUnusedDrafts,
     ReopenClosed,
+    ToggleTabList,
+    Activate(EntityId),
     ToggleFullscreen,
     Cycle(bool),
     Close,
@@ -135,6 +181,61 @@ struct DocumentTab {
     opened_from: Option<EntityId>,
 }
 
+impl DocumentTab {
+    fn blocks_reload(&self, cx: &App) -> bool {
+        let r = self.reader.read(cx);
+        self.dirty
+            || self.pending_open
+            || r.opening
+            || r.unlock.is_some()
+            || r.saving_annotations()
+            || r.has_edits_to_save()
+            || r.tools_busy()
+    }
+
+    fn name(&self) -> String {
+        self.path
+            .file_name()
+            .unwrap_or(self.path.as_os_str())
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    fn tooltip(&self) -> String {
+        if self.dirty {
+            crate::tr_format!(
+                "{} · 有未保存的批注",
+                "{} · Unsaved annotations",
+                self.path.display()
+            )
+        } else {
+            self.path.display().to_string()
+        }
+    }
+}
+
+struct TabMenu {
+    kind: TabMenuKind,
+    focus: FocusHandle,
+    previous_focus: Option<FocusHandle>,
+}
+
+enum TabMenuKind {
+    Context(TabContextMenu),
+    List(TabList),
+}
+
+fn menu_index(key: &str, current: Option<usize>, count: usize) -> Option<usize> {
+    let last = count.checked_sub(1)?;
+    Some(match key {
+        "home" => 0,
+        "end" => last,
+        "up" => current.and_then(|i| i.checked_sub(1)).unwrap_or(last),
+        "down" => current.filter(|&i| i < last).map_or(0, |i| i + 1),
+        _ => return None,
+    })
+}
+
 enum OpenOrigin<'a> {
     User,
     Session(Option<&'a Path>),
@@ -144,12 +245,12 @@ enum OpenOrigin<'a> {
 #[derive(Default)]
 struct TabBarCache {
     rem_bits: u32,
+    font_family: String,
     entries: std::collections::HashMap<u64, CachedTabText>,
 }
 
 struct CachedTabText {
     name: String,
-    is_pdf: bool,
     dirty: bool,
     width: f32,
     truncated_for_width: Option<(u32, SharedString)>,
@@ -324,8 +425,59 @@ impl Workspace {
         self.tabs.iter().map(|tab| tab.path.clone()).collect()
     }
 
+    pub(super) fn check_markdown_output(
+        &self,
+        path: &Path,
+        identity: &Path,
+        cx: &App,
+    ) -> Result<(), String> {
+        if self.tabs.iter().any(|tab| {
+            (same_path(&tab.path, path) || same_path(&tab.identity, identity))
+                && tab.blocks_reload(cx)
+        }) {
+            return Err(crate::tr_format!(
+                "未覆盖 {}。目标文档有批注、表单修改或任务尚未完成。请先保存并关闭该标签，或更改输出目录。",
+                "Did not replace {}. The document has annotations, form edits or an active task. Save and close the tab or choose another output folder.",
+                path.display()
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn tab_paths(&self) -> impl Iterator<Item = (EntityId, &Path, bool)> + Clone {
+        self.tabs
+            .iter()
+            .map(|tab| (tab.reader.entity_id(), tab.path.as_path(), tab.dirty))
+    }
+
     pub(super) fn is_active_tab(&self, id: EntityId) -> bool {
         self.current().entity_id() == id
+    }
+
+    fn show_tab_menu(&mut self, kind: TabMenuKind, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_tab_menu(window, cx);
+        let previous_focus = window.focused(cx);
+        let focus = cx.focus_handle();
+        window.focus(&focus);
+        self.tab_menu = Some(TabMenu {
+            kind,
+            focus,
+            previous_focus,
+        });
+        cx.notify();
+    }
+
+    fn dismiss_tab_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(menu) = self.tab_menu.take() {
+            if menu.focus.is_focused(window) {
+                if let Some(previous) = menu.previous_focus {
+                    window.focus(&previous);
+                } else {
+                    self.current().read(cx).restore_tab_focus(window, cx);
+                }
+            }
+            cx.notify();
+        }
     }
 
     fn report(&self, message: String, cx: &mut Context<Self>) {
@@ -555,8 +707,7 @@ impl Workspace {
         reader.update(cx, |r, cx| {
             r.flush_position();
             r.pending_position = r.current_position();
-            r.recent_open = false;
-            r.palette.open = false;
+            r.palette.mode = None;
             r.end_snapshot();
             r.page_wheel = Default::default();
             r.dismiss_doc_tools();
@@ -631,6 +782,17 @@ impl Workspace {
         self.save_tabs(cx);
     }
 
+    fn activate_tab(&mut self, target: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_tab_menu(window, cx);
+        if let Some(index) = self
+            .tabs
+            .iter()
+            .position(|tab| tab.reader.entity_id() == target)
+        {
+            self.activate(index, window, cx);
+        }
+    }
+
     fn cycle(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
         let count = self.tabs.len();
         if count > 1 {
@@ -668,6 +830,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match request {
+            TabRequest::Activate(target) => self.activate_tab(*target, window, cx),
+            TabRequest::ToggleTabList => self.toggle_tab_list(window, cx),
             TabRequest::ToggleFullscreen => {
                 self.capture_placement(window);
                 let leaving = window.is_fullscreen();
@@ -773,11 +937,7 @@ impl Workspace {
                     .position(|tab| same_path(&tab.identity, &identity))
                 {
                     self.activate(existing, window, cx);
-                    let blocked = self.tabs[existing].dirty
-                        || self.tabs[existing].reader.read(cx).saving_annotations()
-                        || self.tabs[existing].reader.read(cx).has_edits_to_save()
-                        || self.tabs[existing].reader.read(cx).tools_busy();
-                    if blocked {
+                    if self.tabs[existing].blocks_reload(cx) {
                         self.tabs[existing].reader.update(cx, |r, cx| {
                             r.message = tr("目标 PDF 已在 PaperSail 中打开且包含未保存的批注修改或正在执行后台任务，磁盘文件已更新，请先保存、放弃修改或等待完成后再重新打开。").into();
                             cx.notify();
@@ -911,6 +1071,7 @@ impl Render for Workspace {
             }))
             .child(self.current().clone())
             .children(self.render_tab_menu(window, cx))
+            .children(self.render_tab_list(window, cx))
     }
 }
 
@@ -924,23 +1085,23 @@ impl Render for HeaderTip {
 impl Workspace {
     pub(super) fn tab_bar(
         &self,
-        handle: WeakEntity<Self>,
+        reader: &Reader,
         c: Colors,
         window: &Window,
-        ui_font: &str,
-        sidebar_width: f32,
-        sidebar_header: Div,
+        cx: &Context<Reader>,
     ) -> Div {
-        let available =
-            (f32::from(window.viewport_size().width) - sidebar_width).max(TAB_MIN_WIDTH);
+        let handle = &reader.workspace;
+        let sidebar_width = reader.docked_sidebar_width(window).max(36.);
+        let bar_width = f32::from(window.viewport_size().width) - sidebar_width;
         let font_size = window.rem_size() * (12. / 16.);
-        let tab_font = font(ui_font.to_owned());
+        let tab_font = font(reader.prefs.ui_font.clone());
         let text_system = window.text_system();
         let rem_bits = f32::from(window.rem_size()).to_bits();
         let mut cache = self.tab_bar_cache.borrow_mut();
-        if cache.rem_bits != rem_bits {
+        if cache.rem_bits != rem_bits || cache.font_family != reader.prefs.ui_font {
             cache.entries.clear();
             cache.rem_bits = rem_bits;
+            cache.font_family.clone_from(&reader.prefs.ui_font);
         }
         if cache.entries.len() > self.tabs.len().saturating_add(32) {
             let live: std::collections::HashSet<u64> = self
@@ -950,50 +1111,40 @@ impl Workspace {
                 .collect();
             cache.entries.retain(|k, _| live.contains(k));
         }
+        let measure = |text: &str| {
+            let run = TextRun {
+                len: text.len(),
+                font: tab_font.clone(),
+                color: c.ink,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            f32::from(
+                text_system
+                    .shape_line(text.to_owned().into(), font_size, &[run], None)
+                    .width,
+            )
+        };
         let widths: Vec<f32> = self
             .tabs
             .iter()
             .map(|tab| {
                 let id = tab.reader.entity_id().as_u64();
-                let name = tab
-                    .path
-                    .file_name()
-                    .unwrap_or(tab.path.as_os_str())
-                    .to_string_lossy()
-                    .into_owned();
-                let is_pdf = tab
-                    .path
-                    .extension()
-                    .and_then(|s| s.to_str())
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"));
+                let name = tab.name();
                 if let Some(entry) = cache.entries.get(&id)
                     && entry.name == name
-                    && entry.is_pdf == is_pdf
                     && entry.dirty == tab.dirty
                 {
                     return entry.width;
                 }
-                let run = TextRun {
-                    len: name.len(),
-                    font: tab_font.clone(),
-                    color: c.ink,
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                };
-                let text_w = f32::from(
-                    text_system
-                        .shape_line(SharedString::from(name.clone()), font_size, &[run], None)
-                        .width,
-                );
-                let chrome =
-                    12. + 12. + 4. + 4. + TAB_CLOSE_WIDTH + 6. + if tab.dirty { 10. } else { 0. };
+                let text_w = measure(&name);
+                let chrome = tab_chrome(f32::from(font_size), tab.dirty);
                 let width = (text_w + chrome).ceil().clamp(TAB_MIN_WIDTH, TAB_MAX_WIDTH);
                 cache.entries.insert(
                     id,
                     CachedTabText {
                         name,
-                        is_pdf,
                         dirty: tab.dirty,
                         width,
                         truncated_for_width: None,
@@ -1002,11 +1153,11 @@ impl Workspace {
                 width
             })
             .collect();
-        let (range, overflow) = visible_tab_range(&widths, self.active, available);
+        let (range, overflow) = visible_tab_range(&widths, self.active, bar_width);
         let max_single = if overflow {
-            (available - 56.).max(TAB_MIN_WIDTH)
+            overflow_tab_width(bar_width)
         } else {
-            available
+            TAB_MAX_WIDTH
         };
         let mut bar = div()
             .h(px(BAR_HEIGHT))
@@ -1014,9 +1165,7 @@ impl Workspace {
             .items_center()
             .flex_none()
             .bg(c.panel)
-            .child(sidebar_header);
-        let mut wrapper = None;
-        // Reserve the icon, 12/4 px padding, 4 px gap, close button, and the right divider.
+            .child(reader.sidebar_header(c, sidebar_width, window, cx));
         for (index, tab) in self
             .tabs
             .iter()
@@ -1025,20 +1174,10 @@ impl Workspace {
             .take(range.len())
         {
             let tab_width = widths[index].min(max_single);
-            let name_px =
-                (tab_width - TAB_CLOSE_WIDTH - 40. - if tab.dirty { 10. } else { 0. }).max(24.);
-            let name_width = px(name_px);
+            let name_px = tab_width - tab_chrome(f32::from(font_size), tab.dirty);
             let name_width_bits = name_px.to_bits();
             let active = index == self.active;
-            let full_path = if tab.dirty {
-                crate::tr_format!(
-                    "{} · 有未保存的批注",
-                    "{} · Unsaved annotations",
-                    tab.path.display()
-                )
-            } else {
-                tab.path.display().to_string()
-            };
+            let full_path = tab.tooltip();
             let target = tab.reader.entity_id();
             let id = target.as_u64();
             let entry = cache
@@ -1048,30 +1187,22 @@ impl Workspace {
             let label = match &entry.truncated_for_width {
                 Some((bits, cached)) if *bits == name_width_bits => cached.clone(),
                 _ => {
-                    let wrapper = wrapper.get_or_insert_with(|| {
-                        text_system.line_wrapper(tab_font.clone(), font_size)
-                    });
-                    let suffix = if entry.is_pdf { "….pdf" } else { "…" };
-                    let truncated = wrapper.truncate_line(
-                        entry.name.clone().into(),
-                        name_width,
-                        suffix,
-                        &mut Vec::new(),
-                    );
+                    let truncated = tab_label(&entry.name, name_px, measure);
                     entry.truncated_for_width = Some((name_width_bits, truncated.clone()));
                     truncated
                 }
             };
             let select = handle.clone();
             let close = handle.clone();
+            let middle_close = handle.clone();
             let menu = handle.clone();
             let menu_target = self
-                .tab_menu
-                .as_ref()
+                .tab_context_menu()
                 .is_some_and(|menu| menu.target == target);
             bar = bar.child(
                 div()
                     .id(("tab", id))
+                    .relative()
                     .w(px(tab_width))
                     .h_full()
                     .flex_none()
@@ -1084,12 +1215,29 @@ impl Workspace {
                     .when(!active, |d| d.border_b_1())
                     .border_color(c.line)
                     .text_color(if active { c.ink } else { c.muted })
-                    .when(active, |d| d.bg(c.canvas))
+                    .when(active, |d| {
+                        d.bg(c.canvas).child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .right_0()
+                                .h(px(2.))
+                                .bg(c.accent),
+                        )
+                    })
                     .when(!active && menu_target, |d| d.bg(c.muted.opacity(0.12)))
                     .when(!active, |d| {
                         d.hover(move |d| d.bg(c.muted.opacity(0.08)).text_color(c.ink))
                     })
                     .cursor_pointer()
+                    .on_mouse_down(MouseButton::Middle, move |_, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        let _ = middle_close.update(cx, |ws, cx| {
+                            ws.request_close(Some(target), window, cx);
+                        });
+                    })
                     .on_mouse_down(MouseButton::Right, move |event, window, cx| {
                         window.prevent_default();
                         cx.stop_propagation();
@@ -1098,21 +1246,16 @@ impl Workspace {
                         });
                     })
                     .on_click(move |_, window, cx| {
-                        let _ = select.update(cx, |ws, cx| {
-                            if let Some(index) = ws
-                                .tabs
-                                .iter()
-                                .position(|tab| tab.reader.entity_id() == target)
-                            {
-                                ws.activate(index, window, cx);
-                            }
-                        });
+                        let _ = select.update(cx, |ws, cx| ws.activate_tab(target, window, cx));
                     })
-                    .child(super::header::symbol(
-                        "\u{e8a5}",
-                        12.,
-                        if active { c.accent } else { c.muted },
-                    ))
+                    .child(
+                        super::header::symbol(
+                            "\u{e8a5}",
+                            12.,
+                            if active { c.accent } else { c.muted },
+                        )
+                        .w(font_size),
+                    )
                     .child(
                         div()
                             .id(("tab-name", id))
@@ -1166,7 +1309,8 @@ impl Workspace {
                 bar = bar.child(
                     div()
                         .id(if back { "previous-tab" } else { "next-tab" })
-                        .w(px(28.))
+                        .w(px(TAB_ARROW_WIDTH))
+                        .flex_none()
                         .h_full()
                         .flex()
                         .items_center()
@@ -1183,12 +1327,60 @@ impl Workspace {
                 );
             }
         }
-        bar
+        bar.child(
+            div()
+                .w(px(TAB_LIST_WIDTH))
+                .h_full()
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .border_b_1()
+                .border_color(c.line)
+                .child(reader.tab_list_button(self.tab_list_open(), c, cx)),
+        )
     }
 }
 
 #[cfg(test)]
-mod cache_tests {
+mod tests {
+    #[test]
+    fn titles_preserve_short_names_and_distinguishing_suffixes() {
+        let measure = |s: &str| s.chars().count() as f32 * 7.3;
+        let name = "Document-01.pdf";
+        for dirty in [false, true] {
+            let chrome = super::tab_chrome(12.3, dirty);
+            let width = (measure(name) + chrome).ceil();
+            assert_eq!(
+                super::tab_label(name, width - chrome, measure).as_ref(),
+                name
+            );
+        }
+        for suffix in ["01.pdf", "02.pdf"] {
+            let long = format!("控制器技术手册与运行维护说明书-{suffix}");
+            let label = super::tab_label(&long, 104., measure);
+            assert!(label.starts_with("控制器") && label.ends_with(suffix));
+            assert!(measure(&label) <= 104.);
+        }
+    }
+
+    #[test]
+    fn tab_menu_navigation_reaches_hidden_tabs_and_wraps() {
+        use super::menu_index;
+
+        assert_eq!(menu_index("down", None, 0), None);
+        assert_eq!(menu_index("down", None, 3), Some(0));
+        assert_eq!(menu_index("up", None, 3), Some(2));
+        assert_eq!(menu_index("down", Some(0), 1), Some(0));
+        assert_eq!(menu_index("down", Some(11), 12), Some(0));
+        assert_eq!(menu_index("up", Some(0), 12), Some(11));
+        assert_eq!(menu_index("end", Some(0), 12), Some(11));
+        assert_eq!(menu_index("home", Some(11), 12), Some(0));
+        assert_eq!(menu_index("up", Some(8), 12), Some(7));
+        assert_eq!(menu_index("down", Some(8), 12), Some(9));
+        assert_eq!(menu_index("right", Some(8), 12), None);
+    }
+
     #[test]
     fn parked_tabs_share_one_budget_and_prefer_the_last_visible_page() {
         let mut budget = 64;
@@ -1209,11 +1401,22 @@ mod cache_tests {
             super::visible_tab_range(&[120., 180., 140.], 1, 500.),
             (0..3, false)
         );
-        // With 380 px total, overflow reserves 56 px -> 324 px budget.
-        // Active index 2 (120) expands left (140 -> 260) then rejects 150 (> 324).
+        // The list button and both arrows leave 288 px for the active tab and its neighbors.
         assert_eq!(
             super::visible_tab_range(&[150., 140., 120., 160.], 2, 380.),
             (1..3, true)
         );
+    }
+
+    #[test]
+    fn tab_bar_reserves_the_list_button_before_deciding_overflow() {
+        let widths = [120., 160., 140.];
+        let exact = 420. + super::TAB_LIST_WIDTH;
+        assert_eq!(super::visible_tab_range(&widths, 2, exact), (0..3, false));
+        assert_eq!(
+            super::visible_tab_range(&widths, 2, exact - 1.),
+            (1..3, true)
+        );
+        assert_eq!(super::visible_tab_range(&widths, 2, 380.), (2..3, true));
     }
 }

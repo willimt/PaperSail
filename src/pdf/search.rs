@@ -1,5 +1,6 @@
 use super::{Api, OwnedHandle, PdfDocument, Raw};
 use crate::i18n::tr;
+use std::ops::Range;
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub(crate) struct SearchRect {
@@ -13,6 +14,8 @@ pub(crate) struct SearchRect {
 pub(crate) struct SearchHit {
     pub rects: Vec<SearchRect>,
     pub excerpt: String,
+    /// Byte range of this occurrence in the normalized, visible excerpt.
+    pub highlight: Range<usize>,
 }
 
 /// PDFium's FS_RECTF in unrotated PDF user space.
@@ -184,8 +187,13 @@ impl PdfDocument {
                 }
             }
             if !rects.is_empty() {
-                let excerpt = excerpt(&mut visible_unicode, chars, start, len, &mut preview_units);
-                matches.hits.push(SearchHit { rects, excerpt });
+                let (excerpt, highlight) =
+                    excerpt(&mut visible_unicode, chars, start, len, &mut preview_units);
+                matches.hits.push(SearchHit {
+                    rects,
+                    excerpt,
+                    highlight,
+                });
             }
         }
         Ok(matches)
@@ -198,7 +206,7 @@ fn excerpt(
     start: i32,
     len: i32,
     units: &mut Vec<u16>,
-) -> String {
+) -> (String, Range<usize>) {
     const LEADING: i32 = 13;
     const TRAILING: i32 = 30;
     const MATCH_PREVIEW: i32 = 42;
@@ -207,6 +215,7 @@ fn excerpt(
     let preview_end = start.saturating_add(MATCH_PREVIEW).min(match_end);
     let end = match_end.saturating_add(TRAILING).min(chars);
     let mut line_ended = false;
+    let mut matched_units = 0..0;
     units.clear();
     if first > 0 {
         units.push('…' as u16);
@@ -214,6 +223,9 @@ fn excerpt(
     // Preserve PDFium character indices, including generated line breaks. Skip
     // glyphs outside the crop box even when they neighbor a visible match.
     for i in (first..preview_end).chain(match_end..end) {
+        if i == start {
+            matched_units = units.len()..units.len();
+        }
         if i == match_end && preview_end < match_end {
             units.push('…' as u16);
         }
@@ -237,24 +249,42 @@ fn excerpt(
         } else if let Some(ch) = char::from_u32(value) {
             units.extend_from_slice(ch.encode_utf16(&mut [0; 2]));
         }
+        if i >= start && i < preview_end {
+            matched_units.end = units.len();
+        }
     }
     if (!line_ended && end < chars) || (preview_end < match_end && match_end == end) {
         units.push('…' as u16);
     }
     let mut snippet = String::with_capacity(units.len());
     let mut pending_space = false;
-    for ch in char::decode_utf16(units.iter().copied()).flatten() {
-        if ch.is_whitespace() {
-            pending_space = !snippet.is_empty();
-        } else {
+    let mut highlight = 0..0;
+    // Use PDFium's occurrence, even for repeated words, case folding and
+    // generated line breaks. Only expose UTF-8 boundaries to the UI.
+    for (span, matched) in [
+        (&units[..matched_units.start], false),
+        (&units[matched_units.clone()], true),
+        (&units[matched_units.end..], false),
+    ] {
+        for ch in char::decode_utf16(span.iter().copied()).flatten() {
+            if ch.is_whitespace() {
+                pending_space = !snippet.is_empty();
+                continue;
+            }
             if pending_space {
                 snippet.push(' ');
                 pending_space = false;
             }
+            if matched && highlight.is_empty() {
+                highlight.start = snippet.len();
+            }
             snippet.push(ch);
+            if matched {
+                highlight.end = snippet.len();
+            }
         }
     }
-    snippet
+    (snippet, highlight)
 }
 
 pub(super) fn visible_rect(
@@ -316,4 +346,53 @@ pub(super) fn project_rect(
         right: x0.max(x1),
         bottom: y0.max(y1),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn preview(text: &str, needle: &str) -> (String, Range<usize>) {
+        let start = text.rfind(needle).unwrap();
+        let index = text[..start].encode_utf16().count() as i32;
+        let len = needle.encode_utf16().count() as i32;
+        let units: Vec<_> = text.encode_utf16().collect();
+        excerpt(
+            &mut |i| units[i as usize].into(),
+            units.len() as i32,
+            index,
+            len,
+            &mut Vec::new(),
+        )
+    }
+
+    #[test]
+    fn highlights_the_exact_occurrence_after_normalizing_pdf_text() {
+        let (text, range) = preview(
+            "Title\r\n河🌊  River  River\r\n  流域 and more\r\nNext",
+            "River\r\n  流域",
+        );
+        assert_eq!(text, "河🌊 River River 流域 and more");
+        assert_eq!(&text[..range.start], "河🌊 River ");
+        assert_eq!(&text[range], "River 流域");
+    }
+
+    #[test]
+    fn omits_truncated_surrogates_and_ellipses_from_the_match() {
+        let needle = format!("{}🌊🌊", "河".repeat(41));
+        let text = format!("{}🌊abcdefghijkl{needle} tail", "x".repeat(20));
+        let (text, range) = preview(&text, &needle);
+        assert!(text.starts_with("…abcdefghijkl"));
+        assert!(text.ends_with("… tail"));
+        assert_eq!(&text[range], "河".repeat(41));
+    }
+
+    #[test]
+    fn hidden_glyphs_cannot_shift_highlighting_into_context() {
+        let (text, range) = preview("abc\0\0def", "\0\0");
+        assert_eq!(text, "abcdef");
+        assert!(range.is_empty());
+        let (text, range) = preview("abc\0\0河\0川def", "\0河\0川");
+        assert_eq!(&text[range], "河川");
+    }
 }

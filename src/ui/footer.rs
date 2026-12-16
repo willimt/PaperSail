@@ -1,26 +1,18 @@
 use super::*;
 
+pub(super) const HEIGHT: f32 = 30.;
+
 impl Reader {
-    pub(super) fn footer_bar(
-        &self,
-        panel: bool,
-        c: Colors,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> Div {
-        let file = self
-            .path
-            .as_ref()
-            .and_then(|p| p.file_name())
-            .map(|v| v.to_string_lossy().into_owned());
+    pub(super) fn footer_bar(&self, c: Colors, window: &Window, cx: &Context<Self>) -> Div {
+        let mut chapter = false;
         let status = if self.page_entry.as_ref().is_some_and(|entry| entry.invalid) {
             crate::tr_format!(
                 "请输入 1 至 {} 之间的页码。",
                 "Enter a page number from 1 to {}.",
                 self.count
             )
-        } else if self.saving_annotations() {
-            tr("正在保存批注副本…").to_owned()
+        } else if let Some(progress) = self.saving_status() {
+            progress.to_owned()
         } else if self.notes.placing {
             tr("点击页面放置便签，Esc 取消").to_string()
         } else if let Some(error) = &self.selection.error {
@@ -33,75 +25,104 @@ impl Reader {
             hint.to_owned()
         } else if self.opening {
             tr("正在载入页面…").into()
+        } else if let Some(entry) = self
+            .active_chapter()
+            .and_then(|index| self.outline.entries().ok()?.get(index))
+            && !entry.title.trim().is_empty()
+        {
+            chapter = true;
+            entry.title.clone()
         } else {
-            file.unwrap_or_else(|| tr("就绪").into())
+            self.path
+                .as_ref()
+                .and_then(|p| p.file_name())
+                .map_or_else(|| tr("就绪").into(), |v| v.to_string_lossy().into_owned())
         };
-        let mut footer = div()
-            .h(px(28.))
-            .px_2()
-            .flex_shrink_0()
-            .bg(c.chrome)
-            .border_t_1()
-            .border_color(c.line)
-            .flex()
-            .items_center()
-            .gap(px(if window.viewport_size().width < px(820.) {
-                2.
-            } else {
-                6.
-            }))
-            .text_color(c.muted)
-            .text_size(gpui::rems(12. / 16.))
-            .when(self.count > 0, |d| {
-                d.child(self.header_button(
-                    (
-                        "pages",
-                        "\u{e8a0}",
-                        if panel {
-                            tr("收起侧栏（F12）")
-                        } else {
-                            tr("展开文档导航侧栏（F12）")
-                        },
-                    ),
-                    None,
-                    panel,
-                    c,
-                    |r, w, cx| r.toggle_pages(w, cx),
-                    cx,
-                ))
-            })
-            .when(!self.links.back.is_empty(), |d| {
-                d.child(self.header_button(
-                    ("link-back", "\u{e72b}", tr("返回跳转前的位置（Alt+←）")),
-                    None,
-                    false,
-                    c,
-                    |r, w, cx| r.step_link_history(false, w, cx),
-                    cx,
-                ))
-            })
-            .when(!self.links.forward.is_empty(), |d| {
-                d.child(self.header_button(
-                    (
-                        "link-forward",
-                        "\u{e72a}",
-                        tr("前往下一个跳转位置（Alt+→）"),
-                    ),
-                    None,
-                    false,
-                    c,
-                    |r, w, cx| r.step_link_history(true, w, cx),
-                    cx,
-                ))
-            })
-            .child(self.saved_copy_link(c, cx).unwrap_or_else(|| {
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child(status)
-                    .into_any_element()
-            }));
+        let mut footer =
+            div()
+                .h(px(HEIGHT))
+                .px_2()
+                .flex_shrink_0()
+                .bg(c.chrome)
+                .border_t_1()
+                .border_color(c.line)
+                .flex()
+                .items_center()
+                .gap(px(if window.viewport_size().width < px(820.) {
+                    2.
+                } else {
+                    6.
+                }))
+                .text_color(c.muted)
+                .text_size(gpui::rems(12. / 16.))
+                .when(
+                    !self.links.back.is_empty() || !self.links.forward.is_empty(),
+                    |mut bar| {
+                        // Keep the arrows in place when either end of the history is reached.
+                        for (forward, id, glyph, tip, disabled) in [
+                            (
+                                false,
+                                "link-back",
+                                "\u{e72b}",
+                                tr("返回跳转前的位置（Alt+←）"),
+                                self.links.back.is_empty(),
+                            ),
+                            (
+                                true,
+                                "link-forward",
+                                "\u{e72a}",
+                                tr("前往下一个跳转位置（Alt+→）"),
+                                self.links.forward.is_empty(),
+                            ),
+                        ] {
+                            bar =
+                                if disabled {
+                                    bar.child(
+                                        div().w(px(24.)).flex_none().flex().justify_center().child(
+                                            header::symbol(glyph, 13., c.muted.opacity(0.38)),
+                                        ),
+                                    )
+                                } else {
+                                    bar.child(
+                                        self.header_button(
+                                            (id, glyph, tip),
+                                            None,
+                                            false,
+                                            c,
+                                            move |r, w, cx| r.step_link_history(forward, w, cx),
+                                            cx,
+                                        )
+                                        .w(px(24.)),
+                                    )
+                                };
+                        }
+                        bar
+                    },
+                )
+                .child(self.saved_copy_link(c, cx).unwrap_or_else(|| {
+                    div()
+                        .id("reader-status")
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .when(chapter, |d| {
+                            d.cursor_pointer()
+                                .tab_index(0)
+                                .hover(move |d| d.text_color(c.accent))
+                                .focus(move |d| d.text_color(c.accent))
+                                .on_click(cx.listener(|r, _, w, cx| r.chapter_picker(w, cx)))
+                        })
+                        .tooltip({
+                            let text = if chapter {
+                                format!("{} · {}", status, tr("搜索目录（Ctrl+Shift+O）"))
+                            } else {
+                                status.clone()
+                            };
+                            move |_, cx| cx.new(|_| tabs::HeaderTip(text.clone(), c)).into()
+                        })
+                        .child(status)
+                        .into_any_element()
+                }));
         footer = self.annotation_controls(footer, c, window, cx);
         if self.count > 0 {
             footer = footer
@@ -109,7 +130,7 @@ impl Reader {
                     d.child(self.header_button(
                         ("fit-width", "\u{e9a6}", tr("适合宽度 / 恢复比例")),
                         None,
-                        self.zoom.is_fit_width() && !self.fit_page,
+                        self.effective_zoom().is_fit_width() && !self.fit_page,
                         c,
                         |r, _, cx| r.toggle_fit_width(cx),
                         cx,

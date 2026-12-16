@@ -12,7 +12,7 @@ use windows::{
 fn wide(p: &Path) -> Vec<u16> {
     p.as_os_str().encode_wide().chain(Some(0)).collect()
 }
-fn replace(dst: &Path, src: &Path, backup: &Path) -> Result<(), String> {
+pub(super) fn replace(dst: &Path, src: &Path, backup: &Path) -> Result<(), String> {
     let (dst, src, backup) = (wide(dst), wide(src), wide(backup));
     unsafe {
         ReplaceFileW(

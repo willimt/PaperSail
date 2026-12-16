@@ -53,7 +53,7 @@ impl Reader {
             self.pages_open = false;
         }
         self.page_entry = None;
-        self.palette.open = false;
+        self.palette.mode = None;
         self.selection = Default::default();
         self.message.clear();
         self.snapshot = Some(Snapshot {

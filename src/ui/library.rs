@@ -143,6 +143,7 @@ impl Reader {
             }
         }
         self.pages_open = true;
+        self.sidebar_manual = true;
         self.outline.tab = outline_panel::NavigationTab::Bookmarks;
         self.search.results_open = false;
         cx.notify();

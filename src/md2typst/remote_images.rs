@@ -235,12 +235,15 @@ fn fetch_remote_images_inner(
                         && let Some((cached_bytes, ext)) = read_cached_image(dir, url)
                     {
                         let file_name = deterministic_remote_name(url, ext);
-                        let dest = assets_abs_dir.join(&file_name);
-                        if fs::write(&dest, &cached_bytes).is_ok() {
+                        if let Ok(saved) = super::assets::store_image(
+                            assets_abs_dir,
+                            &file_name,
+                            std::io::Cursor::new(cached_bytes),
+                        ) {
                             downloaded
                                 .lock()
                                 .unwrap_or_else(|e| e.into_inner())
-                                .insert(url.clone(), file_name);
+                                .insert(url.clone(), saved);
                             continue;
                         }
                     }
@@ -253,13 +256,16 @@ fn fetch_remote_images_inner(
                                     write_cached_image(dir, url, ext, &bytes);
                                 }
                                 let file_name = deterministic_remote_name(url, ext);
-                                let dest = assets_abs_dir.join(&file_name);
-                                match fs::write(&dest, &bytes) {
-                                    Ok(()) => {
+                                match super::assets::store_image(
+                                    assets_abs_dir,
+                                    &file_name,
+                                    std::io::Cursor::new(bytes),
+                                ) {
+                                    Ok(saved) => {
                                         downloaded
                                             .lock()
                                             .unwrap_or_else(|e| e.into_inner())
-                                            .insert(url.clone(), file_name);
+                                            .insert(url.clone(), saved);
                                     }
                                     Err(e) => {
                                         warnings

@@ -4,10 +4,12 @@ use crate::i18n::tr;
 use viewport::ViewMode;
 
 #[derive(Clone, Copy)]
-enum Command {
+pub(super) enum Command {
     Open,
     MarkdownToPdf,
     Recent,
+    Chapters,
+    Shortcuts,
     ReopenClosed,
     Settings,
     Updates,
@@ -17,6 +19,7 @@ enum Command {
     Zen,
     Reference,
     Actual,
+    ZoomPercent(u16),
     FitWidth,
     FitPage,
     ReadingLayout(ViewMode),
@@ -38,16 +41,19 @@ enum Command {
 }
 use Command::*;
 
+mod picker;
+pub(super) use picker::Mode;
+
 pub(super) struct CommandPalette {
     input: Entity<FindInput>,
-    pub open: bool,
+    pub mode: Option<Mode>,
     selected: usize,
     scroll: UniformListScrollHandle,
 }
 
 impl CommandPalette {
     pub fn new(cx: &mut Context<Reader>) -> Self {
-        let input = cx.new(|cx| FindInput::with_hint("搜索命令或输入页码…", cx));
+        let input = cx.new(FindInput::new);
         cx.subscribe(&input, |r, _, _: &QueryChanged, cx| {
             r.palette.selected = 0;
             r.palette.scroll.scroll_to_item(0, ScrollStrategy::Top);
@@ -56,7 +62,7 @@ impl CommandPalette {
         .detach();
         Self {
             input,
-            open: false,
+            mode: None,
             selected: 0,
             scroll: UniformListScrollHandle::new(),
         }
@@ -65,25 +71,56 @@ impl CommandPalette {
 
 #[derive(Clone)]
 struct Item(Command, &'static str, String, &'static str);
+
+fn numeric_input(query: &str) -> bool {
+    !query.is_empty()
+        && query.chars().all(|ch| {
+            ch.is_whitespace()
+                || matches!(ch,
+            '0'..='9' | '０'..='９' | '%' | '％' | '.' | '。' | '+' | '＋' | '-' | '−' | '－')
+        })
+}
+
+fn numeric_command(query: &str, count: usize) -> Option<Item> {
+    if count == 0 {
+        return None;
+    }
+    if let Some(value) = query.trim().strip_suffix(['%', '％']) {
+        let percent = (page_number::page_index(value, Zoom::MAX_PERCENT as usize)? + 1) as u16;
+        return (percent >= Zoom::MIN_PERCENT).then(|| {
+            Item(
+                ZoomPercent(percent),
+                tr("视图"),
+                crate::tr_format!("缩放至 {percent}%", "Zoom to {percent}%"),
+                "Enter",
+            )
+        });
+    }
+    let page = page_number::page_index(query, count)?;
+    let n = page + 1;
+    Some(Item(
+        Jump(page),
+        tr("导航"),
+        crate::tr_format!("跳到第 {n} 页", "Go to page {n}"),
+        "Enter",
+    ))
+}
+
 impl Reader {
     fn commands(&self, cx: &App) -> Vec<Item> {
         let query = self.palette.input.read(cx).value().trim().to_lowercase();
         let mut rows = Vec::new();
-        if let Ok(n) = query.parse::<usize>()
-            && n >= 1
-            && n <= self.count
-        {
-            rows.push(Item(
-                Jump(n - 1),
-                tr("导航"),
-                crate::tr_format!("跳到第 {n} 页", "Go to page {n}"),
-                "Enter",
-            ));
+        // Numeric input is an explicit destination, never a shortcut filter.
+        // An invalid page must not trigger an unrelated command on Enter.
+        if numeric_input(&query) {
+            return numeric_command(&query, self.count).into_iter().collect();
         }
         let entries = [
             (Open, "文件", "打开 PDF…", "Ctrl+O"),
             (MarkdownToPdf, "文档", "从 Markdown 生成 PDF…", ""),
-            (Recent, "文件", "最近打开", ""),
+            (Recent, "文件", "快速打开文档", "Ctrl+K"),
+            (Chapters, "导航", "搜索目录", "Ctrl+Shift+O"),
+            (Shortcuts, "工作区", "快捷键", ""),
             (ReopenClosed, "文件", "恢复刚关闭的标签", "Ctrl+Shift+T"),
             (Settings, "工作区", "设置", "Ctrl+,"),
             (Updates, "工作区", "更新与关于", ""),
@@ -136,13 +173,22 @@ impl Reader {
                 mode.shortcut(),
             )
         })) {
+            if self.focus_mode && matches!(cmd, Navigation | Bookmarks) {
+                continue;
+            }
             if matches!(cmd, Define) && !self.can_request_lookup() {
                 continue;
             }
             if self.count == 0
                 && !matches!(
                     cmd,
-                    Open | MarkdownToPdf | Recent | ReopenClosed | Settings | Updates | Focus
+                    Open | MarkdownToPdf
+                        | Recent
+                        | ReopenClosed
+                        | Settings
+                        | Shortcuts
+                        | Updates
+                        | Focus
                 )
             {
                 continue;
@@ -158,7 +204,7 @@ impl Reader {
             if !self.can_annotate && matches!(cmd, Note | TextBox) {
                 continue;
             }
-            if matches!(cmd, Recent) && self.session.recent.is_empty() {
+            if matches!(cmd, Recent) && !self.document_tab && self.session.recent.is_empty() {
                 continue;
             }
             if matches!(cmd, SaveOriginal) && !self.has_edits_to_save() {
@@ -170,6 +216,9 @@ impl Reader {
             }
             let (category, title) = (tr(group), tr(label));
             let alias = match cmd {
+                Recent => "最近打开 切换标签 recent documents tabs quick open",
+                Chapters => "搜索章节 outline chapters",
+                Shortcuts => "键盘 keyboard shortcuts",
                 MarkdownToPdf => "markdown md typst pdf 转换",
                 Focus => "专注阅读 focus mode fullscreen",
                 Zen => "禅模式 zen mode",
@@ -186,33 +235,16 @@ impl Reader {
         rows
     }
 
-    pub(super) fn open_palette(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.palette.open {
-            self.palette.open = false;
-            w.focus(&self.focus);
-            cx.notify();
-            return;
-        }
-        if !self.prepare_tool_panel(cx) {
-            return;
-        }
-        self.dismiss_doc_tools();
-        self.palette.open = true;
-        self.palette.selected = 0;
-        self.palette.scroll.scroll_to_item(0, ScrollStrategy::Top);
-        self.palette.input.update(cx, |s, cx| s.clear(cx));
-        w.focus(&self.palette.input.focus_handle(cx));
-        cx.notify();
-    }
-
-    fn run_command(&mut self, cmd: Command, w: &mut Window, cx: &mut Context<Self>) {
-        self.palette.open = false;
-        w.focus(&self.focus);
+    pub(super) fn run_command(&mut self, cmd: Command, w: &mut Window, cx: &mut Context<Self>) {
+        self.palette.mode = None;
+        self.restore_tab_focus(w, cx);
         cx.notify();
         match cmd {
             Open => self.pick(w, cx),
             MarkdownToPdf => self.open_markdown(Vec::new(), cx),
-            Recent => self.toggle_recent(w, cx),
+            Recent => self.quick_open(w, cx),
+            Chapters => self.chapter_picker(w, cx),
+            Shortcuts => self.open_settings(Some(crate::settings_ui::SHORTCUTS_SECTION), cx),
             ReopenClosed => cx.emit(TabRequest::ReopenClosed),
             Settings => self.open_settings(None, cx),
             Updates => self.open_settings(Some(crate::settings_ui::UPDATES_SECTION), cx),
@@ -223,6 +255,7 @@ impl Reader {
             Reference => self.toggle_reference(w, cx),
             ReadingLayout(mode) => self.set_reading_layout(mode, cx),
             Actual => self.reset_zoom(cx),
+            ZoomPercent(percent) => self.set_zoom_percent(percent, cx),
             FitWidth | FitPage => self.set_zoom(
                 Zoom::FitWidth {
                     previous_percent: self.zoom.manual_percent(),
@@ -282,38 +315,12 @@ impl Reader {
         cx: &mut Context<Self>,
     ) -> bool {
         let k = &e.keystroke;
-        if self.palette.open {
-            if self.palette.input.read(cx).is_composing() {
-                return true;
-            }
-            if k.modifiers.control && k.modifiers.shift && k.key == "p" && !e.is_held {
-                self.open_palette(w, cx);
-                w.prevent_default();
-                cx.stop_propagation();
-                return true;
-            }
-            let rows = self.commands(cx);
-            let len = rows.len();
-            match k.key.as_str() {
-                "enter" => {
-                    if let Some(row) = rows.get(self.palette.selected) {
-                        self.run_command(row.0, w, cx);
-                    }
-                }
-                "escape" => {
-                    self.palette.open = false;
-                    w.focus(&self.focus);
-                }
-                "up" if len > 0 => self.palette.selected = (self.palette.selected + len - 1) % len,
-                "down" if len > 0 => self.palette.selected = (self.palette.selected + 1) % len,
-                _ => return true,
-            }
-            self.palette
-                .scroll
-                .scroll_to_item(self.palette.selected, ScrollStrategy::Center);
-        } else if k.modifiers.control && k.modifiers.shift && k.key == "p" {
+        if let Some(mode) = self.palette.mode {
+            return self.picker_key(mode, e, w, cx);
+        }
+        if let Some(mode) = Mode::shortcut(k, self.count > 0) {
             if !e.is_held {
-                self.open_palette(w, cx);
+                self.toggle_picker(mode, w, cx);
             }
         } else if !self.note_draft_dirty() && !k.modifiers.alt && !k.modifiers.platform {
             match (k.modifiers.control, k.key.as_str()) {
@@ -347,127 +354,29 @@ impl Reader {
         cx.notify();
         true
     }
+}
 
-    pub(super) fn palette_panel(&self, c: Colors, w: &Window, cx: &Context<Self>) -> Div {
-        let rows = self.commands(cx);
-        let count = rows.len();
-        let viewport = w.viewport_size();
-        let width = (f32::from(viewport.width) - 24.).clamp(1., 580.);
-        let top = (f32::from(viewport.height) * 0.10).clamp(40., 84.);
-        let height = (f32::from(w.viewport_size().height) - top - 80.).clamp(55., 350.);
-        let list = uniform_list(
-            "command-rows",
-            count,
-            cx.processor(move |r, range: Range<usize>, _, cx| {
-                range
-                    .map(|i| {
-                        let Item(cmd, group, label, key) = rows[i].clone();
-                        let selected = r.palette.selected == i;
-                        div()
-                            .id(("command-row", i))
-                            .w_full()
-                            .h(px(31.))
-                            .px_2()
-                            .rounded_sm()
-                            .flex()
-                            .gap_2()
-                            .items_center()
-                            .when(selected, |s| s.bg(c.selection_background(0.15)))
-                            .hover(move |s| s.bg(c.selection_background(0.1)))
-                            .cursor_pointer()
-                            .child(
-                                div()
-                                    .w(px(if crate::i18n::language().is_english() {
-                                        72.
-                                    } else {
-                                        42.
-                                    }))
-                                    .flex_none()
-                                    .text_size(gpui::rems(11. / 16.))
-                                    .text_color(c.muted)
-                                    .child(group),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(gpui::rems(13. / 16.))
-                                    .child(label),
-                            )
-                            .when(!key.is_empty(), |d| {
-                                d.child(
-                                    div()
-                                        .flex_none()
-                                        .px(px(5.))
-                                        .rounded_sm()
-                                        .bg(c.panel)
-                                        .border_1()
-                                        .border_color(c.line)
-                                        .text_size(gpui::rems(11. / 16.))
-                                        .text_color(c.muted)
-                                        .child(key),
-                                )
-                            })
-                            .on_click(cx.listener(move |r, _, w, cx| r.run_command(cmd, w, cx)))
-                    })
-                    .collect()
-            }),
-        )
-        .w_full()
-        .track_scroll(self.palette.scroll.clone())
-        .h(px((count as f32 * 31.).min(height)));
-        c.popup()
-            .absolute()
-            .left((viewport.width - px(width)) * 0.5)
-            .top(px(top))
-            .w(px(width))
-            .occlude()
-            .flex()
-            .flex_col()
-            .shadow_lg()
-            .on_mouse_down_out(cx.listener(|r, e: &MouseDownEvent, w, cx| {
-                if r.focus_mode || !r.anchors.palette.get().contains(&e.position) {
-                    r.palette.open = false;
-                    w.focus(&r.focus);
-                    cx.notify();
-                }
-            }))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(c.line)
-                    .child(
-                        div()
-                            .font_family("Segoe MDL2 Assets")
-                            .text_color(c.muted)
-                            .child("\u{e721}"),
-                    )
-                    .child(div().min_w_0().flex_1().child(self.palette.input.clone()))
-                    .child(self.header_button(
-                        ("close-command-palette", "\u{e711}", tr("关闭（Esc）")),
-                        None,
-                        false,
-                        c,
-                        Self::open_palette,
-                        cx,
-                    )),
-            )
-            .child(div().p_1().child(list))
-            .when(count == 0, |d| {
-                d.child(
-                    div()
-                        .px_3()
-                        .py_2()
-                        .text_sm()
-                        .text_color(c.muted)
-                        .child(tr("没有匹配的命令")),
-                )
-            })
+#[cfg(test)]
+mod tests {
+    use super::{Command, Item, numeric_command, numeric_input};
+
+    #[test]
+    fn numeric_commands_distinguish_page_and_zoom_and_validate_both() {
+        assert!(matches!(
+            numeric_command("０５", 5),
+            Some(Item(Command::Jump(4), ..))
+        ));
+        assert!(matches!(
+            numeric_command("１２５ ％", 5),
+            Some(Item(Command::ZoomPercent(125), ..))
+        ));
+        for query in ["6", "0", "0%", "24%", "401%", "-1", "+3", "1.5", "2 % %"] {
+            assert!(numeric_input(query), "{query}");
+            assert!(numeric_command(query, 5).is_none(), "{query}");
+        }
+        for query in ["Ctrl+3", "ctrl+shift+o", "zoom 100%", ""] {
+            assert!(!numeric_input(query));
+        }
+        assert!(numeric_command("100%", 0).is_none());
     }
 }

@@ -8,12 +8,13 @@ use super::remote_images::{fetch_remote_images, short_sha256_hex10, sniff_image_
 use super::templates::{TemplateManager, apply_template};
 use super::typst::compile_typst;
 use super::{
-    ConversionOptions, ConversionResult, DiagnosticItem, DiagnosticSeverity, EventLevel,
-    StageEvent, StageKind,
+    ConversionOptions, ConversionOutcome, ConversionResult, DiagnosticItem, DiagnosticSeverity,
+    EventLevel, StageEvent, StageKind,
 };
-use crate::preferences::MarkdownOutputMode;
-use std::collections::HashSet;
+use crate::{pdf::OutputTarget, preferences::MarkdownOutputMode};
+use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -22,6 +23,8 @@ struct PipelineLog<'a> {
     source_path: &'a Path,
     start: Instant,
     diagnostics: Vec<DiagnosticItem>,
+    typ_path: Option<PathBuf>,
+    assets_dir: Option<PathBuf>,
     on_progress: &'a (dyn Fn(StageEvent) + Send + Sync),
 }
 
@@ -48,6 +51,25 @@ impl<'a> PipelineLog<'a> {
         self.emit(stage, message, EventLevel::Warn);
     }
 
+    fn finish(self, outcome: ConversionOutcome, pdf_path: Option<PathBuf>) -> ConversionResult {
+        ConversionResult {
+            outcome,
+            pdf_path,
+            typ_path: self.typ_path,
+            assets_dir: self.assets_dir,
+            diagnostics: self.diagnostics,
+        }
+    }
+
+    fn cancelled(mut self) -> ConversionResult {
+        self.emit(
+            StageKind::Cancelled,
+            crate::tr_format!("已取消转换任务。", "Conversion cancelled."),
+            EventLevel::Info,
+        );
+        self.finish(ConversionOutcome::Cancelled, None)
+    }
+
     fn fail(mut self, message: String) -> ConversionResult {
         self.emit(StageKind::Error, message.clone(), EventLevel::Error);
         if !self
@@ -64,15 +86,32 @@ impl<'a> PipelineLog<'a> {
                 hint: None,
             });
         }
-        ConversionResult {
-            success: false,
-            typ_path: None,
-            pdf_path: None,
-            assets_dir: None,
-            diagnostics: self.diagnostics,
-            error_message: Some(message),
-        }
+        self.finish(ConversionOutcome::Failed(message), None)
     }
+}
+
+// Preflight and the writer must agree on the PDF, .typ and .assets basename.
+pub(crate) fn output_pdf_path(
+    source: &Path,
+    mode: MarkdownOutputMode,
+    custom_dir: &str,
+) -> Result<PathBuf, String> {
+    let dir = match mode {
+        MarkdownOutputMode::SameDir => source.parent().unwrap_or_else(|| Path::new(".")),
+        MarkdownOutputMode::CustomDir if custom_dir.trim().is_empty() => {
+            return Err(crate::tr_format!(
+                "请先选择自定义输出目录。",
+                "Choose a custom output folder first."
+            ));
+        }
+        MarkdownOutputMode::CustomDir => Path::new(custom_dir.trim()),
+    };
+    let stem = source
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("document");
+    Ok(dir.join(format!("{stem}.pdf")))
 }
 
 pub fn run_conversion_pipeline_with_mermaid(
@@ -81,15 +120,21 @@ pub fn run_conversion_pipeline_with_mermaid(
     templates: &TemplateManager,
     mermaid_session: Option<&mut MermaidSession>,
     cancel: &AtomicBool,
+    check_target: &(dyn Fn(&Path) -> Result<(), String> + Send + Sync),
     on_progress: &(dyn Fn(StageEvent) + Send + Sync),
 ) -> ConversionResult {
     let mut ctx = PipelineLog {
         source_path,
         start: Instant::now(),
         diagnostics: Vec::new(),
+        typ_path: None,
+        assets_dir: None,
         on_progress,
     };
 
+    if cancel.load(Ordering::Relaxed) {
+        return ctx.cancelled();
+    }
     if !source_path.is_file() {
         return ctx.fail(crate::tr_format!(
             "源文件不存在: {}",
@@ -97,12 +142,26 @@ pub fn run_conversion_pipeline_with_mermaid(
             source_path.display()
         ));
     }
-    if cancel.load(Ordering::Relaxed) {
-        return ctx.fail(crate::tr_format!(
-            "已取消转换任务。",
-            "Conversion cancelled."
-        ));
-    }
+
+    // A large file, remote images and diagrams can take minutes. Remember
+    // which outputs existed before reading the input, not after compiling it.
+    let final_pdf_path =
+        match output_pdf_path(source_path, options.output_mode, &options.custom_output_dir) {
+            Ok(path) => path,
+            Err(e) => return ctx.fail(e),
+        };
+    let pdf_output = match OutputTarget::capture(&final_pdf_path) {
+        Ok(target) => target,
+        Err(e) => return ctx.fail(e),
+    };
+    let typ_output = if options.keep_typst {
+        match OutputTarget::capture(&final_pdf_path.with_extension("typ")) {
+            Ok(target) => Some(target),
+            Err(e) => return ctx.fail(e),
+        }
+    } else {
+        None
+    };
 
     let file_name = source_path
         .file_name()
@@ -139,22 +198,10 @@ pub fn run_conversion_pipeline_with_mermaid(
         Err(e) => return ctx.fail(e),
     };
 
-    let stem = source_path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .filter(|s| !s.is_empty())
-        .unwrap_or("document");
-    let final_out_dir = match options.output_mode {
-        MarkdownOutputMode::CustomDir if !options.custom_output_dir.trim().is_empty() => {
-            PathBuf::from(options.custom_output_dir.trim())
-        }
-        _ => source_path
-            .parent()
-            .unwrap_or_else(|| Path::new("."))
-            .to_path_buf(),
-    };
+    let final_out_dir = final_pdf_path.parent().unwrap_or_else(|| Path::new("."));
+    let stem = final_pdf_path.file_stem().unwrap().to_string_lossy();
 
-    if let Err(e) = fs::create_dir_all(&final_out_dir) {
+    if let Err(e) = fs::create_dir_all(final_out_dir) {
         return ctx.fail(crate::tr_format!(
             "无法创建输出目录: {}",
             "Cannot create output directory: {}",
@@ -162,13 +209,12 @@ pub fn run_conversion_pipeline_with_mermaid(
         ));
     }
 
-    let final_pdf_path = final_out_dir.join(format!("{stem}.pdf"));
     let _temp_work_guard;
     let (work_root_dir, typ_path, assets_rel_dir, assets_abs_dir) = if options.keep_typst {
         let rel = format!("{stem}.assets");
         (
-            final_out_dir.clone(),
-            final_out_dir.join(format!("{stem}.typ")),
+            final_out_dir.to_owned(),
+            final_pdf_path.with_extension("typ"),
             rel.clone(),
             final_out_dir.join(rel),
         )
@@ -224,7 +270,10 @@ pub fn run_conversion_pipeline_with_mermaid(
         ctx.warn(StageKind::Markdown, w);
     }
 
-    let mut copied_local_paths = HashSet::new();
+    if cancel.load(Ordering::Relaxed) {
+        return ctx.cancelled();
+    }
+    let mut copied_local_paths = HashMap::new();
     if !compiled.local_assets.is_empty() {
         if let Err(e) = fs::create_dir_all(&assets_abs_dir) {
             return ctx.fail(crate::tr_format!(
@@ -234,27 +283,31 @@ pub fn run_conversion_pipeline_with_mermaid(
             ));
         }
         for asset in &compiled.local_assets {
+            if cancel.load(Ordering::Relaxed) {
+                return ctx.cancelled();
+            }
             if asset.src_abs_path.is_file() {
-                let dst = assets_abs_dir.join(&asset.target_file_name);
-                if asset.src_abs_path == dst {
-                    copied_local_paths.insert(asset.src_abs_path.clone());
-                } else {
-                    match fs::copy(&asset.src_abs_path, &dst) {
-                        Ok(_) => {
-                            copied_local_paths.insert(asset.src_abs_path.clone());
-                        }
-                        Err(e) => {
-                            ctx.warn(
-                                StageKind::Markdown,
-                                crate::tr_format!(
-                                    "复制图片资源失败 {}: {}",
-                                    "Failed to copy local image {}: {}",
-                                    asset.src_abs_path.display(),
-                                    e
-                                ),
-                            );
-                        }
+                if asset.src_abs_path.parent() == Some(&assets_abs_dir)
+                    && let Some(name) = asset.src_abs_path.file_name().and_then(|s| s.to_str())
+                {
+                    copied_local_paths.insert(&asset.src_abs_path, name.to_owned());
+                    continue;
+                }
+                match fs::File::open(&asset.src_abs_path).and_then(|source| {
+                    super::assets::store_image(&assets_abs_dir, &asset.target_file_name, source)
+                }) {
+                    Ok(name) => {
+                        copied_local_paths.insert(&asset.src_abs_path, name);
                     }
+                    Err(e) => ctx.warn(
+                        StageKind::Markdown,
+                        crate::tr_format!(
+                            "复制图片资源失败 {}: {}",
+                            "Failed to copy local image {}: {}",
+                            asset.src_abs_path.display(),
+                            e
+                        ),
+                    ),
                 }
             } else {
                 ctx.warn(
@@ -271,13 +324,17 @@ pub fn run_conversion_pipeline_with_mermaid(
 
     let mut body_typst = compiled.typst_body;
     for img in &compiled.local_images {
+        if cancel.load(Ordering::Relaxed) {
+            return ctx.cancelled();
+        }
         let token = placeholder_token(&compiled.token_nonce, "LOCAL_IMG", &img.id);
-        let replacement = if copied_local_paths.contains(&img.src_abs_path) {
+        let replacement = if let Some(name) = copied_local_paths.get(&img.src_abs_path) {
             let link = img
                 .link_url
                 .as_deref()
                 .filter(|_| !token_inside_link(&body_typst, &token));
-            format_typst_image(&img.rel_path, img.is_block, img.width_px, link)
+            let rel = format!("{assets_rel_dir}/{name}");
+            format_typst_image(&rel, img.is_block, img.width_px, link)
         } else {
             format_missing_local_image_fallback(&img.alt, &img.src_abs_path, img.is_block)
         };
@@ -293,11 +350,19 @@ pub fn run_conversion_pipeline_with_mermaid(
             ));
         }
         for dimg in &compiled.data_images {
+            if cancel.load(Ordering::Relaxed) {
+                return ctx.cancelled();
+            }
             let token = placeholder_token(&compiled.token_nonce, "DATA_IMG", &dimg.id);
             let replacement =
                 match decode_data_image_uri(&dimg.data_uri).and_then(|(bytes, ext)| {
                     let name = format!("data-{}.{ext}", short_sha256_hex10(&bytes));
-                    fs::write(assets_abs_dir.join(&name), &bytes).map_err(|e| e.to_string())?;
+                    let name = super::assets::store_image(
+                        &assets_abs_dir,
+                        &name,
+                        std::io::Cursor::new(bytes),
+                    )
+                    .map_err(|e| e.to_string())?;
                     let rel = format!(
                         "{}/{name}",
                         assets_rel_dir.replace('\\', "/").trim_end_matches('/')
@@ -341,10 +406,7 @@ pub fn run_conversion_pipeline_with_mermaid(
 
     if !compiled.remote_images.is_empty() {
         if cancel.load(Ordering::Relaxed) {
-            return ctx.fail(crate::tr_format!(
-                "已取消转换任务。",
-                "Conversion cancelled."
-            ));
+            return ctx.cancelled();
         }
         let unique_count = compiled
             .remote_images
@@ -366,6 +428,9 @@ pub fn run_conversion_pipeline_with_mermaid(
             ctx.warn(StageKind::Markdown, w);
         }
         for r in &compiled.remote_images {
+            if cancel.load(Ordering::Relaxed) {
+                return ctx.cancelled();
+            }
             let token = placeholder_token(&compiled.token_nonce, "REMOTE_IMG", &r.id);
             let nested_in_link = token_inside_link(&body_typst, &token);
             let replacement = if let Some(file_name) = fetched.downloaded.get(&r.url) {
@@ -402,6 +467,9 @@ pub fn run_conversion_pipeline_with_mermaid(
     }
 
     if !compiled.mermaid_blocks.is_empty() {
+        if cancel.load(Ordering::Relaxed) {
+            return ctx.cancelled();
+        }
         ctx.emit(
             StageKind::Mermaid,
             crate::tr_format!(
@@ -428,6 +496,9 @@ pub fn run_conversion_pipeline_with_mermaid(
                 cancel,
             ),
         };
+        if cancel.load(Ordering::Relaxed) {
+            return ctx.cancelled();
+        }
         for w in mmd_out.warnings {
             ctx.warn(StageKind::Mermaid, w);
         }
@@ -462,17 +533,18 @@ pub fn run_conversion_pipeline_with_mermaid(
         }
     }
 
+    if options.keep_typst && assets_abs_dir.is_dir() {
+        ctx.assets_dir = Some(assets_abs_dir);
+    }
     if cancel.load(Ordering::Relaxed) {
-        return ctx.fail(crate::tr_format!(
-            "已取消转换任务。",
-            "Conversion cancelled."
-        ));
+        return ctx.cancelled();
     }
 
     let font_dirs = match templates.copy_template_assets_with_overwrite(
         &options.template_id,
         &work_root_dir,
         !options.keep_typst,
+        &[&final_pdf_path, &typ_path],
     ) {
         Ok(dirs) => dirs,
         Err(e) => {
@@ -494,7 +566,26 @@ pub fn run_conversion_pipeline_with_mermaid(
         EventLevel::Info,
     );
     let typst_source = apply_template(&template_source, &options.metadata, &body_typst);
-    if let Err(e) = fs::write(&typ_path, &typst_source) {
+    if cancel.load(Ordering::Relaxed) {
+        return ctx.cancelled();
+    }
+    let write_result = if let Some(target) = typ_output {
+        target
+            .stage_and_publish(
+                || cancel.load(Ordering::Relaxed),
+                |f| {
+                    f.write_all(typst_source.as_bytes())
+                        .map_err(|e| e.to_string())
+                },
+            )
+            .map(|_| ())
+    } else {
+        fs::write(&typ_path, &typst_source).map_err(|e| e.to_string())
+    };
+    if let Err(e) = write_result {
+        if cancel.load(Ordering::Relaxed) {
+            return ctx.cancelled();
+        }
         return ctx.fail(crate::tr_format!(
             "写入 .typ 源文件失败: {}",
             "Failed to write .typ source file: {}",
@@ -502,6 +593,9 @@ pub fn run_conversion_pipeline_with_mermaid(
         ));
     }
 
+    if options.keep_typst {
+        ctx.typ_path = Some(typ_path.clone());
+    }
     ctx.emit(
         StageKind::Typst,
         crate::tr_format!(
@@ -511,17 +605,24 @@ pub fn run_conversion_pipeline_with_mermaid(
         ),
         EventLevel::Info,
     );
-    let staged_pdf = final_out_dir.join(format!(".{stem}.{}.staged.pdf", std::process::id()));
-    let _ = fs::remove_file(&staged_pdf);
-
+    if cancel.load(Ordering::Relaxed) {
+        return ctx.cancelled();
+    }
+    let staging = match pdf_output.stage() {
+        Ok(staging) => staging,
+        Err(e) => return ctx.fail(e),
+    };
     let compile_res = compile_typst(
         &typ_path,
-        &staged_pdf,
+        staging.path(),
         &work_root_dir,
         &font_dirs,
         &options.typst_path,
         cancel,
     );
+    if cancel.load(Ordering::Relaxed) {
+        return ctx.cancelled();
+    }
     for d in &compile_res.diagnostics {
         ctx.diagnostics.push(d.clone());
         let level = match d.severity {
@@ -535,27 +636,27 @@ pub fn run_conversion_pipeline_with_mermaid(
         ctx.emit(StageKind::Typst, format!("{}{loc}", d.message), level);
     }
 
-    if !compile_res.success || !staged_pdf.is_file() {
-        let _ = fs::remove_file(&staged_pdf);
+    if !compile_res.success || !staging.path().is_file() {
         let msg = compile_res
             .diagnostics
             .iter()
             .find(|d| d.severity == DiagnosticSeverity::Error)
             .map(|d| d.message.clone())
             .unwrap_or_else(|| crate::tr_format!("Typst 编译失败。", "Typst compilation failed."));
-        ctx.emit(StageKind::Error, msg.clone(), EventLevel::Error);
-        return ConversionResult {
-            success: false,
-            typ_path: options.keep_typst.then_some(typ_path),
-            pdf_path: None,
-            assets_dir: (options.keep_typst && assets_abs_dir.exists()).then_some(assets_abs_dir),
-            diagnostics: ctx.diagnostics,
-            error_message: Some(msg),
-        };
+        return ctx.fail(msg);
     }
 
-    if let Err(e) = commit_pdf_file(&staged_pdf, &final_pdf_path) {
-        let _ = fs::remove_file(&staged_pdf);
+    if cancel.load(Ordering::Relaxed) {
+        return ctx.cancelled();
+    }
+    let permitted = check_target(&final_pdf_path);
+    if cancel.load(Ordering::Relaxed) {
+        return ctx.cancelled();
+    }
+    if let Err(e) = permitted {
+        return ctx.fail(e);
+    }
+    if let Err(e) = staging.publish() {
         return ctx.fail(crate::tr_format!(
             "保存输出 PDF 失败: {}",
             "Failed to save output PDF: {}",
@@ -575,14 +676,7 @@ pub fn run_conversion_pipeline_with_mermaid(
         EventLevel::Success,
     );
 
-    ConversionResult {
-        success: true,
-        typ_path: options.keep_typst.then_some(typ_path),
-        pdf_path: Some(final_pdf_path),
-        assets_dir: (options.keep_typst && assets_abs_dir.exists()).then_some(assets_abs_dir),
-        diagnostics: ctx.diagnostics,
-        error_message: None,
-    }
+    ctx.finish(ConversionOutcome::Done, Some(final_pdf_path))
 }
 
 fn decode_data_image_uri(uri: &str) -> Result<(Vec<u8>, &'static str), String> {
@@ -603,62 +697,6 @@ fn decode_data_image_uri(uri: &str) -> Result<(Vec<u8>, &'static str), String> {
     };
     let ext = sniff_image_ext(&bytes).ok_or_else(|| "unrecognized image payload".to_string())?;
     Ok((bytes, ext))
-}
-
-fn commit_pdf_file(staged: &Path, dest: &Path) -> Result<(), String> {
-    if !dest.exists() {
-        return fs::rename(staged, dest).map_err(|e| e.to_string());
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt;
-        use windows::Win32::Storage::FileSystem::{REPLACE_FILE_FLAGS, ReplaceFileW};
-        use windows::core::PCWSTR;
-
-        let wide = |p: &Path| -> Vec<u16> { p.as_os_str().encode_wide().chain(Some(0)).collect() };
-        let backup = dest.with_extension(format!("papersail-prev-{}.pdf", std::process::id()));
-        let _ = fs::remove_file(&backup);
-        let (dst_w, src_w, bak_w) = (wide(dest), wide(staged), wide(&backup));
-        let res = unsafe {
-            ReplaceFileW(
-                PCWSTR(dst_w.as_ptr()),
-                PCWSTR(src_w.as_ptr()),
-                PCWSTR(bak_w.as_ptr()),
-                REPLACE_FILE_FLAGS(0),
-                None,
-                None,
-            )
-        };
-        if let Err(e) = res {
-            return Err(e.to_string());
-        }
-        if backup.exists() {
-            let _ = fs::remove_file(&backup);
-        }
-        Ok(())
-    }
-    #[cfg(not(windows))]
-    {
-        fs::rename(staged, dest).map_err(|e| e.to_string())
-    }
-}
-
-pub fn cleanup_stale_backup_for(pdf_path: &Path) {
-    let Some(parent) = pdf_path.parent() else {
-        return;
-    };
-    let Some(stem) = pdf_path.file_stem().and_then(|s| s.to_str()) else {
-        return;
-    };
-    let prefix = format!("{stem}.papersail-prev-");
-    if let Ok(entries) = fs::read_dir(parent) {
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with(&prefix) && name.ends_with(".pdf") {
-                let _ = fs::remove_file(entry.path());
-            }
-        }
-    }
 }
 
 fn token_inside_link(body: &str, token: &str) -> bool {
@@ -718,6 +756,198 @@ mod tests {
     use crate::md2typst::typst::resolve_typst_binary;
 
     #[test]
+    fn cancellation_keeps_the_pdf_and_reports_only_outputs_already_written() {
+        let tmp = tempfile::tempdir().unwrap();
+        let md = tmp.path().join("notes.md");
+        let typ = md.with_extension("typ");
+        let pdf = md.with_extension("pdf");
+        fs::write(&md, "# Title\nBody").unwrap();
+        fs::write(&pdf, b"original PDF").unwrap();
+        let mgr = TemplateManager::with_user_dir(tmp.path().join("tpls")).unwrap();
+        let opts = ConversionOptions {
+            template_id: "brief-report".into(),
+            metadata: Default::default(),
+            output_mode: MarkdownOutputMode::SameDir,
+            custom_output_dir: String::new(),
+            keep_typst: true,
+            mermaid_scale: 2,
+            typst_path: String::new(),
+            browser_path: String::new(),
+        };
+        for stop_at in [StageKind::Markdown, StageKind::Template, StageKind::Typst] {
+            fs::write(&typ, b"original Typst").unwrap();
+            let cancel = AtomicBool::new(false);
+            let reported = AtomicBool::new(false);
+            let result = run_conversion_pipeline_with_mermaid(
+                &md,
+                &opts,
+                &mgr,
+                None,
+                &cancel,
+                &|_| Ok(()),
+                &|evt| {
+                    assert_ne!(evt.level, EventLevel::Error);
+                    if evt.stage == stop_at {
+                        cancel.store(true, Ordering::Relaxed);
+                    }
+                    if evt.stage == StageKind::Cancelled {
+                        reported.store(true, Ordering::Relaxed);
+                    }
+                },
+            );
+            assert!(reported.load(Ordering::Relaxed));
+            assert_eq!(result.outcome, ConversionOutcome::Cancelled);
+            assert!(result.pdf_path.is_none());
+            assert_eq!(fs::read(&pdf).unwrap(), b"original PDF");
+            if stop_at == StageKind::Typst {
+                assert_eq!(result.typ_path.as_ref(), Some(&typ));
+                assert!(fs::read_to_string(&typ).unwrap().contains("Body"));
+            } else {
+                assert!(result.typ_path.is_none());
+                assert_eq!(fs::read(&typ).unwrap(), b"original Typst");
+            }
+        }
+    }
+
+    #[test]
+    fn conversion_replaces_only_its_destination_even_with_legacy_backup_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("manual.pdf");
+        let other = dir
+            .path()
+            .join(format!("manual.papersail-prev-{}.pdf", std::process::id()));
+        fs::write(&other, b"unrelated").unwrap();
+        for bytes in [b"initial", b"updated"] {
+            let stage = OutputTarget::capture(&dest).unwrap().stage().unwrap();
+            let work_path = stage.path().parent().unwrap().to_owned();
+            fs::write(stage.path(), bytes).unwrap();
+            stage.publish().unwrap();
+            assert_eq!(fs::read(&dest).unwrap(), bytes);
+            assert_eq!(fs::read(&other).unwrap(), b"unrelated");
+            assert!(!work_path.exists());
+        }
+    }
+
+    #[test]
+    fn conversion_keeps_files_created_or_replaced_while_typst_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("report.pdf");
+        for original_exists in [false, true] {
+            let target = OutputTarget::capture(&dest).unwrap();
+            if original_exists {
+                let replacement = dir.path().join("edited.pdf");
+                fs::write(&replacement, b"edited").unwrap();
+                fs::rename(replacement, &dest).unwrap();
+            } else {
+                fs::write(&dest, b"new").unwrap();
+            }
+            let stage = target.stage().unwrap();
+            let work_path = stage.path().parent().unwrap().to_owned();
+            fs::write(stage.path(), b"compiled").unwrap();
+            assert!(stage.publish().is_err());
+            let expected: &[u8] = if original_exists { b"edited" } else { b"new" };
+            assert_eq!(fs::read(&dest).unwrap(), expected);
+            assert!(!work_path.exists());
+        }
+    }
+
+    #[test]
+    fn template_examples_and_concurrent_typst_edits_cannot_take_over_output_paths() {
+        let tmp = tempfile::tempdir().unwrap();
+        let md = tmp.path().join("notes.md");
+        let typ = md.with_extension("typ");
+        let pdf = md.with_extension("pdf");
+        fs::write(&md, "# Title\nBody").unwrap();
+        let mgr = TemplateManager::with_user_dir(tmp.path().join("tpls")).unwrap();
+        let template = mgr.duplicate_template("brief-report").unwrap();
+        let folder = template.dir_path.unwrap();
+        fs::write(folder.join("notes.PDF"), b"sample").unwrap();
+        fs::write(folder.join("notes.typ"), b"sample").unwrap();
+        let opts = ConversionOptions {
+            template_id: template.id,
+            metadata: Default::default(),
+            output_mode: MarkdownOutputMode::SameDir,
+            custom_output_dir: String::new(),
+            keep_typst: true,
+            mermaid_scale: 2,
+            typst_path: String::new(),
+            browser_path: String::new(),
+        };
+        let result = run_conversion_pipeline_with_mermaid(
+            &md,
+            &opts,
+            &mgr,
+            None,
+            &AtomicBool::new(false),
+            &|_| Ok(()),
+            &|evt| {
+                if evt.stage == StageKind::Template {
+                    assert!(!typ.exists() && !pdf.exists());
+                    fs::write(&typ, b"edited elsewhere").unwrap();
+                }
+            },
+        );
+        assert!(matches!(result.outcome, ConversionOutcome::Failed(_)));
+        assert!(result.typ_path.is_none());
+        assert_eq!(fs::read(&typ).unwrap(), b"edited elsewhere");
+        assert!(!pdf.exists());
+    }
+
+    #[test]
+    fn local_assets_never_overwrite_referenced_images_or_accumulate_on_repeat() {
+        let tmp = tempfile::tempdir().unwrap();
+        let md = tmp.path().join("doc.md");
+        let folder = tmp.path().join("doc.assets");
+        fs::create_dir(&folder).unwrap();
+        fs::write(
+            &md,
+            "![first](cover.png)\n\n![second](doc.assets/cover.png)",
+        )
+        .unwrap();
+        fs::write(tmp.path().join("cover.png"), b"first").unwrap();
+        fs::write(folder.join("cover.png"), b"second").unwrap();
+        let mgr = TemplateManager::with_user_dir(tmp.path().join("tpls")).unwrap();
+        let options = ConversionOptions {
+            template_id: "brief-report".into(),
+            metadata: Default::default(),
+            output_mode: MarkdownOutputMode::SameDir,
+            custom_output_dir: String::new(),
+            keep_typst: true,
+            mermaid_scale: 2,
+            typst_path: tmp.path().join("missing.exe").display().to_string(),
+            browser_path: String::new(),
+        };
+        for _ in 0..2 {
+            let result = run_conversion_pipeline_with_mermaid(
+                &md,
+                &options,
+                &mgr,
+                None,
+                &AtomicBool::new(false),
+                &|_| Ok(()),
+                &|_| {},
+            );
+            let typ = fs::read_to_string(result.typ_path.unwrap()).unwrap();
+            assert_eq!(fs::read(folder.join("cover.png")).unwrap(), b"second");
+            let images = fs::read_dir(&folder)
+                .unwrap()
+                .map(Result::unwrap)
+                .collect::<Vec<_>>();
+            assert_eq!(images.len(), 2);
+            let first = images
+                .iter()
+                .find(|e| e.file_name() != "cover.png")
+                .unwrap();
+            assert_eq!(fs::read(first.path()).unwrap(), b"first");
+            assert!(typ.contains("doc.assets/cover.png"));
+            assert!(typ.contains(&format!(
+                "doc.assets/{}",
+                first.file_name().to_string_lossy()
+            )));
+        }
+    }
+
+    #[test]
     fn decodes_base64_and_svg_data_image_uris() {
         let (png_bytes, png_ext) =
             decode_data_image_uri("data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==").unwrap();
@@ -737,6 +967,10 @@ mod tests {
     fn missing_local_image_degrades_gracefully_without_emitting_broken_typst_image() {
         let tmp = tempfile::tempdir().unwrap();
         let md_path = tmp.path().join("doc.md");
+        let other = tmp
+            .path()
+            .join(format!(".doc.{}.staged.pdf", std::process::id()));
+        fs::write(&other, b"unrelated").unwrap();
         fs::write(
             &md_path,
             "# 标题\n\n![缺失的截图](./not-exists.png)\n\n![内嵌图](data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==)\n",
@@ -759,9 +993,17 @@ mod tests {
                 .to_string(),
             browser_path: String::new(),
         };
-        let res =
-            run_conversion_pipeline_with_mermaid(&md_path, &opts, &mgr, None, &cancel, &|_| {});
-        assert!(!res.success); // stops at missing typst.exe, after writing .typ + assets
+        let res = run_conversion_pipeline_with_mermaid(
+            &md_path,
+            &opts,
+            &mgr,
+            None,
+            &cancel,
+            &|_| Ok(()),
+            &|_| {},
+        );
+        assert!(matches!(res.outcome, ConversionOutcome::Failed(_)));
+        assert_eq!(fs::read(other).unwrap(), b"unrelated");
         let typ_text = fs::read_to_string(res.typ_path.unwrap()).unwrap();
         assert!(!typ_text.contains("not-exists.png\")"));
         assert!(typ_text.contains("缺失的截图"));
@@ -787,6 +1029,111 @@ mod tests {
             "#link(\"https://example.com\")[ok] <<TOK>>",
             "<<TOK>>"
         ));
+    }
+
+    #[test]
+    #[ignore = "requires an installed Typst CLI"]
+    fn conversion_rechecks_live_edits_and_cancellation_after_compilation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("report.md");
+        let pdf = source.with_extension("pdf");
+        fs::write(&source, "# Report\n\nText.").unwrap();
+        fs::write(&pdf, b"annotated").unwrap();
+        let mgr = TemplateManager::with_user_dir(tmp.path().join("tpls")).unwrap();
+        let opts = ConversionOptions {
+            template_id: "brief-report".into(),
+            metadata: Default::default(),
+            output_mode: MarkdownOutputMode::SameDir,
+            custom_output_dir: String::new(),
+            keep_typst: false,
+            mermaid_scale: 2,
+            typst_path: String::new(),
+            browser_path: String::new(),
+        };
+        for stop in [false, true] {
+            let cancel = AtomicBool::new(false);
+            let result = run_conversion_pipeline_with_mermaid(
+                &source,
+                &opts,
+                &mgr,
+                None,
+                &cancel,
+                &|target| {
+                    assert_eq!(target, pdf);
+                    if stop {
+                        cancel.store(true, Ordering::Relaxed);
+                        Ok(())
+                    } else {
+                        Err("unsaved edits".to_owned())
+                    }
+                },
+                &|_| {},
+            );
+            let expected = if stop {
+                ConversionOutcome::Cancelled
+            } else {
+                ConversionOutcome::Failed("unsaved edits".into())
+            };
+            assert_eq!(result.outcome, expected);
+            assert!(result.pdf_path.is_none());
+            assert_eq!(fs::read(&pdf).unwrap(), b"annotated");
+        }
+    }
+
+    #[test]
+    #[ignore = "requires an installed Typst CLI"]
+    fn exports_local_markdown_through_all_builtin_templates() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("示例 v1.0.md");
+        let text = "---\nauthor: PaperSail\n---\n# 会议纪要\n\n## 示例\n\n[回到示例](#示例)\n\n![sample](diagram.svg)\n\n| 标题 | Value |\n| --- | --- |\n| 数量 | 42 |\n";
+        fs::write(&path, text).unwrap();
+        fs::write(
+            tmp.path().join("diagram.svg"),
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="12" fill="teal"/></svg>"#,
+        ).unwrap();
+
+        let mgr = TemplateManager::with_user_dir(tmp.path().join("templates")).unwrap();
+        let inspected = inspect_markdown(text, &path);
+        for template in mgr.list_templates() {
+            let mut metadata = inspected.metadata.clone();
+            inspected
+                .layout_overrides
+                .apply_defaults(&mut metadata, &template.defaults);
+            let output = tmp.path().join(&template.id);
+            let opts = ConversionOptions {
+                template_id: template.id,
+                metadata,
+                output_mode: MarkdownOutputMode::CustomDir,
+                custom_output_dir: output.display().to_string(),
+                keep_typst: template.defaults.show_cover,
+                mermaid_scale: 2,
+                typst_path: String::new(),
+                browser_path: String::new(),
+            };
+            let res = run_conversion_pipeline_with_mermaid(
+                &path,
+                &opts,
+                &mgr,
+                None,
+                &AtomicBool::new(false),
+                &|_| Ok(()),
+                &|_| {},
+            );
+            assert_eq!(
+                res.outcome,
+                ConversionOutcome::Done,
+                "{:?}",
+                res.diagnostics
+            );
+            let pdf = res.pdf_path.unwrap();
+            assert_eq!(pdf, output.join("示例 v1.0.pdf"));
+            assert!(!lopdf::Document::load(&pdf).unwrap().get_pages().is_empty());
+            assert_eq!(pdf.with_extension("typ").exists(), opts.keep_typst);
+            assert_eq!(
+                pdf.with_extension("assets").join("diagram.svg").exists(),
+                opts.keep_typst
+            );
+        }
     }
 
     #[test]
@@ -824,12 +1171,14 @@ mod tests {
                 &tpl_mgr,
                 Some(&mut mermaid_session),
                 &cancel,
+                &|_| Ok(()),
                 &|_| {},
             );
             assert!(
-                res.success,
+                res.outcome == ConversionOutcome::Done,
                 "{tpl_id} failed: {:?} | diags: {:?}",
-                res.error_message, res.diagnostics
+                res.outcome,
+                res.diagnostics
             );
             assert!(
                 res.diagnostics.is_empty(),

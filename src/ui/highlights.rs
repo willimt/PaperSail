@@ -15,6 +15,12 @@ mod original;
 pub(super) use history::MarkId;
 pub(super) use history::{AnnotationEditor, TextBoxId};
 
+#[derive(Clone, Copy)]
+enum SaveTarget {
+    Original,
+    Copy,
+}
+
 fn paint_mark_run(
     [top_left, top_right, bottom_left, bottom_right]: [Point<Pixels>; 4],
     scale: Pixels,
@@ -122,7 +128,70 @@ impl Reader {
     }
 
     pub(super) fn saving_annotations(&self) -> bool {
-        self.annotations.saving
+        self.annotations.saving.is_some()
+    }
+
+    pub(super) fn saving_status(&self) -> Option<&'static str> {
+        self.annotations.saving.map(|target| match target {
+            SaveTarget::Original => tr("正在保存到原文件…"),
+            SaveTarget::Copy => tr("正在保存批注副本…"),
+        })
+    }
+
+    pub(super) fn save_error_banner(
+        &self,
+        c: Colors,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        let detail = self.annotations.save_error.as_ref()?;
+        let name = self.path.as_ref()?.file_name()?.to_string_lossy();
+        let bottom = if self.focus_mode {
+            12.
+        } else {
+            footer::HEIGHT + 12.
+        };
+        Some(
+            c.popup()
+                .absolute()
+                .left(px(12.))
+                .bottom(px(bottom))
+                .w(px(480.).min(window.viewport_size().width - px(24.)))
+                .flex()
+                .gap_2()
+                .p_2()
+                .occlude()
+                .shadow_md()
+                .child(header::symbol("\u{e7ba}", 15., c.accent))
+                .child(
+                    div()
+                        .id("save-error-text")
+                        .min_w_0()
+                        .flex_1()
+                        .max_h(window.viewport_size().height * 0.35)
+                        .overflow_y_scroll()
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(crate::tr_format!(
+                                    "未能保存《{name}》",
+                                    "Could not save {name}"
+                                )),
+                        )
+                        .child(div().text_color(c.muted).child(detail.clone())),
+                )
+                .child(self.header_button(
+                    ("dismiss-save-error", "\u{e711}", tr("关闭")),
+                    None,
+                    false,
+                    c,
+                    |r, _, cx| {
+                        r.annotations.save_error = None;
+                        cx.notify();
+                    },
+                    cx,
+                )),
+        )
     }
 
     pub(super) fn can_step_annotation_history(&self, redo: bool) -> bool {
@@ -289,7 +358,7 @@ impl Reader {
         cx: &Context<Self>,
     ) -> Div {
         // Use icons when space is shared with navigation in a narrow window.
-        let compact = f32::from(window.viewport_size().width) < 820.;
+        let compact = window.viewport_size().width < px(420.) + window.rem_size() * 25.;
         let action = |id,
                       label: &'static str,
                       glyph: &'static str,
@@ -307,6 +376,7 @@ impl Reader {
                 cx,
             )
             .flex_none()
+            .h(px(26.))
             .px(px(if compact { 6. } else { 8. }))
             .when(compact, |d| {
                 d.font_family("Segoe MDL2 Assets")
@@ -314,15 +384,22 @@ impl Reader {
             })
             .tooltip(move |_, cx| cx.new(|_| tabs::HeaderTip(tip.into(), colors)).into())
         };
-        if self.has_selection() {
-            footer = footer.child(action(
-                "copy-selection",
-                tr("复制选区"),
-                "\u{e8c8}",
-                tr("复制选区（Ctrl+C）"),
-                |r, _, cx| r.copy_selection(cx),
-            ));
-            if !self.saving_annotations() {
+        if let Some(selection) = self
+            .selection
+            .result
+            .as_ref()
+            .filter(|s| !s.text.is_empty())
+        {
+            if selection.can_copy {
+                footer = footer.child(action(
+                    "copy-selection",
+                    tr("复制选区"),
+                    "\u{e8c8}",
+                    tr("复制选区（Ctrl+C）"),
+                    |r, _, cx| r.copy_selection(cx),
+                ));
+            }
+            if selection.can_annotate && !self.saving_annotations() {
                 footer = footer.child(action(
                     "mark-selection",
                     tr("高亮"),
@@ -376,6 +453,7 @@ impl Reader {
             || self.markup_hint().is_some()
             || self.page_entry.as_ref().is_some_and(|entry| entry.invalid)
             || !self.message.is_empty()
+            || self.annotations.save_error.is_some()
             || self.selection.error.is_some()
         {
             return None;
@@ -414,7 +492,12 @@ impl Reader {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<oneshot::Receiver<bool>> {
-        if self.count == 0 || self.saving_annotations() || !self.apply_annotation_drafts(cx) {
+        if self.count == 0
+            || self.opening
+            || self.unlock.is_some()
+            || self.saving_annotations()
+            || !self.apply_annotation_drafts(cx)
+        {
             return None;
         }
         // Applying a draft removes its editor. Restore the active reader's
@@ -442,7 +525,8 @@ impl Reader {
             suggested.file_name().and_then(|s| s.to_str()),
         );
         let (done, result) = oneshot::channel();
-        self.annotations.saving = true;
+        self.annotations.saving = Some(SaveTarget::Copy);
+        self.annotations.save_error = None;
         self.selection.error = None;
         self.message.clear();
         cx.notify();
@@ -492,7 +576,7 @@ impl Reader {
             }
             .await;
             let _ = this.update(cx, |r, cx| {
-                r.annotations.saving = false;
+                r.annotations.saving = None;
                 let saved = match outcome {
                     Ok(Some(path)) => {
                         r.message.clear();
@@ -513,7 +597,7 @@ impl Reader {
                     Ok(None) => false,
                     Err(e) => {
                         r.selection.error = None;
-                        r.message = crate::tr_format!("保存失败：{e}", "Could not save: {e}");
+                        r.annotations.save_error = Some(e);
                         false
                     }
                 };

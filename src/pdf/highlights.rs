@@ -1,14 +1,13 @@
 use super::notes::{self, Note, NoteTextEdit};
-use super::{Api, OwnedHandle, PdfDocument, Raw, SearchRect, page_point};
+use super::{Api, OutputTarget, OwnedHandle, PdfDocument, Raw, SearchRect, page_point};
 use crate::i18n::tr;
-use same_file::Handle;
 use std::ffi::{c_int, c_void};
 use std::fmt::Write as _;
 use std::fs::File;
 use std::io::{self, Write as _};
+#[cfg(test)]
 use std::path::Path;
 use std::ptr;
-use tempfile::NamedTempFile;
 
 mod embedded;
 pub(crate) use embedded::{EmbeddedMark, MarkEdit};
@@ -167,17 +166,6 @@ pub(super) fn save_document(
     Ok(())
 }
 
-fn destination(path: &Path) -> Result<Option<Handle>, String> {
-    match Handle::from_path(path) {
-        Ok(file) => Ok(Some(file)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(crate::tr_format!(
-            "无法检查目标文件：{e}",
-            "Could not inspect the destination file: {e}"
-        )),
-    }
-}
-
 impl PdfDocument {
     #[cfg(test)]
     pub(crate) fn export_annotations<'a>(
@@ -199,11 +187,23 @@ impl PdfDocument {
             open_documents,
         )
     }
+    #[cfg(test)]
     pub(crate) fn export_markup<'a>(
         &self,
         path: &Path,
         markup: MarkupSlice<'_>,
         open_documents: impl Iterator<Item = &'a PdfDocument>,
+    ) -> Result<(), String> {
+        let output = OutputTarget::capture(path)?;
+        self.export_markup_to(output, markup, open_documents, || false)
+    }
+
+    pub(crate) fn export_markup_to<'a>(
+        &self,
+        output: OutputTarget,
+        markup: MarkupSlice<'_>,
+        open_documents: impl Iterator<Item = &'a PdfDocument>,
+        canceled: impl Fn() -> bool,
     ) -> Result<(), String> {
         let MarkupSlice {
             highlights,
@@ -212,86 +212,29 @@ impl PdfDocument {
             graphics,
             mark_edits,
         } = markup;
-        let path = std::path::absolute(path).map_err(|e| e.to_string())?;
-        let original_target = destination(&path)?;
-        for doc in open_documents {
-            if crate::session::same_path(&path, &doc.path) {
-                return Err(tr("请选择其他文件名，当前打开的 PDF 不能被覆盖").into());
+        output.write(open_documents, &[], canceled, |file| {
+            if highlights.is_empty()
+                && notes.is_empty()
+                && edits.is_empty()
+                && graphics.is_empty()
+                && mark_edits.is_empty()
+            {
+                let source = unsafe {
+                    std::slice::from_raw_parts(
+                        self._memory.start.as_ptr().cast::<u8>(),
+                        self._memory.len,
+                    )
+                };
+                return file.write_all(source).map_err(|e| {
+                    crate::tr_format!("写入 PDF 失败：{e}", "Could not write the PDF: {e}")
+                });
             }
-            if let Some(target) = &original_target {
-                let source = doc
-                    ._memory
-                    ._file
-                    .try_clone()
-                    .and_then(Handle::from_file)
-                    .map_err(|e| {
-                        crate::tr_format!(
-                            "无法检查源文件：{e}",
-                            "Could not inspect the source file: {e}"
-                        )
-                    })?;
-                if source == *target {
-                    return Err(tr("目标与已打开的 PDF 指向同一文件，请选择其他文件名").into());
-                }
-            }
-        }
-        let parent = path.parent().ok_or(tr("目标文件路径无效"))?;
-        let mut staged = NamedTempFile::new_in(parent).map_err(|e| {
-            crate::tr_format!(
-                "无法创建临时文件：{e}",
-                "Could not create a temporary file: {e}"
-            )
-        })?;
-        if highlights.is_empty()
-            && notes.is_empty()
-            && edits.is_empty()
-            && graphics.is_empty()
-            && mark_edits.is_empty()
-        {
-            let source = unsafe {
-                std::slice::from_raw_parts(
-                    self._memory.start.as_ptr().cast::<u8>(),
-                    self._memory.len,
-                )
-            };
-            staged.write_all(source).map_err(|e| {
-                crate::tr_format!("写入 PDF 失败：{e}", "Could not write the PDF: {e}")
-            })?;
-        } else {
             if !self.can_annotate() {
                 return Err(tr("此 PDF 的权限禁止添加批注").into());
             }
-            self.write_annotation_copy(
-                staged.as_file_mut(),
-                highlights,
-                notes,
-                edits,
-                graphics,
-                mark_edits,
-            )?;
-        }
-        staged
-            .as_file()
-            .sync_all()
-            .map_err(|e| crate::tr_format!("写入 PDF 失败：{e}", "Could not write the PDF: {e}"))?;
-        if original_target != destination(&path)? {
-            return Err(tr("保存期间目标文件已变化，请重新选择文件名").into());
-        }
-        let overwrite = original_target.is_some();
-        drop(original_target);
-        let result = if overwrite {
-            staged.persist(&path)
-        } else {
-            staged.persist_noclobber(&path)
-        };
-        result.map(|_| ()).map_err(|e| {
-            crate::tr_format!(
-                "无法保存到 {}：{}",
-                "Could not save to {}: {}",
-                path.display(),
-                e.error
-            )
-        })
+            self.write_annotation_copy(file, highlights, notes, edits, graphics, mark_edits)
+        })?;
+        Ok(())
     }
 
     fn write_annotation_copy(
@@ -304,22 +247,8 @@ impl PdfDocument {
         mark_edits: &[MarkEdit],
     ) -> Result<(), String> {
         let api = &self.runtime.api;
-        // The source might already have been renamed. Use the retained immutable
-        // mapping, exactly as read by the live tab, and a separate PDFium document.
-        let raw = unsafe {
-            (api.FPDF_LoadMemDocument64)(
-                self._memory.start.as_ptr(),
-                self._memory.len,
-                self.password.as_ref().map_or(ptr::null(), |s| s.as_ptr()),
-            )
-        };
-        if raw.is_null() {
-            return Err(tr("无法创建用于另存的 PDF 副本").into());
-        }
-        let copy = OwnedHandle {
-            raw,
-            close: api.FPDF_CloseDocument,
-        };
+        let working = self.working_copy()?;
+        let copy = &working.handle;
         let page = |index: usize| {
             if index >= self.count {
                 return Err(tr("批注页码超出范围").to_owned());

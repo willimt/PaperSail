@@ -143,7 +143,7 @@ impl Reader {
         self.selection = Default::default();
         self.notes.card = None;
         self.notes.placing = !self.notes.placing;
-        self.recent_open = false;
+        self.palette.mode = None;
         w.focus(&self.focus);
         cx.notify();
     }
@@ -518,14 +518,7 @@ impl Reader {
 
     pub(super) fn note_card(&self, c: Colors, window: &Window, cx: &Context<Self>) -> Option<Div> {
         let card = self.notes.card.as_ref()?;
-        let top = self.title_bar_height()
-            + self.tab_height()
-            + if self.search.visible {
-                search::BAR_HEIGHT
-            } else {
-                0.
-            }
-            + 12.;
+        let top = self.content_top() + 12.;
         let mut container = c
             .popup()
             .absolute()

@@ -277,6 +277,8 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "未知的批注草稿版本" => "Unsupported annotation draft version",
         "本地更新清单校验失败" => "Local update manifest verification failed",
         "标记" => "Markup",
+        "查找中…" => "Searching…",
+        "查找失败" => "Find failed",
         "格式无效或文件损坏" => "Invalid format or damaged file",
         "椭圆" => "Ellipse",
         "正在保存 PDF，请稍候再应用便签。" => {

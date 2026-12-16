@@ -26,6 +26,18 @@ impl Prompt {
     }
 }
 impl Reader {
+    fn cancel_unlock(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.path.is_some() {
+            self.unlock = None;
+            self.reopen_view = None;
+            w.focus(&self.focus);
+            cx.notify();
+        } else {
+            self.remember_open_file = false;
+            cx.emit(TabRequest::Close);
+        }
+    }
+
     fn unlock_pdf(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(prompt) = self.unlock.take() else {
             return;
@@ -44,7 +56,7 @@ impl Reader {
             return false;
         };
         if event.keystroke.modifiers.control
-            && matches!(event.keystroke.key.as_str(), "tab" | "w" | "o")
+            && matches!(event.keystroke.key.as_str(), "tab" | "w" | "o" | "k")
         {
             return false;
         }
@@ -67,10 +79,7 @@ impl Reader {
             "enter" if input.is_focused(w) && !event.keystroke.modifiers.modified() => {
                 self.unlock_pdf(w, cx)
             }
-            "escape" => {
-                self.remember_open_file = false;
-                cx.emit(TabRequest::Close);
-            }
+            "escape" => self.cancel_unlock(w, cx),
             _ => return true,
         }
         cx.stop_propagation();
@@ -161,10 +170,7 @@ impl Reader {
                                         tr("取消"),
                                         c,
                                         false,
-                                        |this, _, cx| {
-                                            this.remember_open_file = false;
-                                            cx.emit(TabRequest::Close);
-                                        },
+                                        Self::cancel_unlock,
                                         cx,
                                     )
                                     .track_focus(&cancel),

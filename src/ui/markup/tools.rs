@@ -282,12 +282,13 @@ impl Reader {
         })
         .detach();
     }
-    pub(super) fn summary_rows(&self) -> Vec<(usize, String)> {
+    pub(super) fn summary_rows(&self) -> SummaryRows {
         let key: SummaryCacheKey = (
             self.annotations.revision(),
             self.markup.original_rows.len(),
             self.markup.scanned,
             self.markup.filter,
+            crate::i18n::language(),
         );
         if let Some((cached_key, rows)) = &*self.markup.summary_cache.borrow()
             && *cached_key == key
@@ -349,6 +350,7 @@ impl Reader {
             add(g.page, g.kind.label(), g.caption.as_deref().unwrap_or(""));
         }
         rows.sort_by_key(|(page, _)| *page);
+        let rows: SummaryRows = rows.into();
         *self.markup.summary_cache.borrow_mut() = Some((key, rows.clone()));
         rows
     }
@@ -374,7 +376,7 @@ impl Reader {
             "{}\r\n\r\n",
             source.file_name().unwrap_or_default().to_string_lossy()
         );
-        for (page, row) in self.summary_rows() {
+        for (page, row) in self.summary_rows().iter() {
             out.push_str(&crate::tr_format!(
                 "第 {} 页    {row}\r\n",
                 "Page {}    {row}\r\n",

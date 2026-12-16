@@ -25,7 +25,7 @@ pub(crate) fn draft_key_for_path(path: &std::path::Path) -> Option<String> {
     draft_key_from_file(path, &file, None)
 }
 
-fn draft_key_from_file(
+pub(super) fn draft_key_from_file(
     path: &std::path::Path,
     file: &std::fs::File,
     mapped: Option<&[u8]>,

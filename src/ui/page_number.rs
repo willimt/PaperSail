@@ -9,7 +9,7 @@ pub(super) struct PageEntry {
     _changes: Subscription,
 }
 
-fn page_index(text: &str, count: usize) -> Option<usize> {
+pub(super) fn page_index(text: &str, count: usize) -> Option<usize> {
     let number = text.trim().chars().try_fold(0usize, |number, ch| {
         let digit = match ch {
             '0'..='9' => ch as u32 - '0' as u32,
@@ -114,7 +114,7 @@ impl Reader {
             return true;
         }
         if key.modifiers.control {
-            return !(matches!(key.key.as_str(), "tab" | "w" | "o" | "f" | "g")
+            return !(matches!(key.key.as_str(), "tab" | "w" | "o" | "f" | "g" | "k")
                 || (key.modifiers.shift && key.key == "p"));
         }
         if key.key == "tab" {
@@ -150,7 +150,7 @@ impl Reader {
             .get(&self.page)
             .map(|r| r.label.as_str())
             .filter(|l| !l.is_empty() && *l != physical);
-        let width = px((self.count.to_string().len() as f32 * 8. + 14.).max(30.));
+        let width = rems(((self.count.to_string().len() as f32 * 8. + 14.).max(30.)) / 16.);
         let field = div()
             .w(width)
             .h(px(22.))

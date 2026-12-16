@@ -156,7 +156,9 @@ pub(super) fn page(query: &str, language: Language, colors: Colors) -> Div {
                     .gap(px(4.))
                     .max_w(relative(0.54))
                     .children(entry.keys.split(" / ").map(|key| {
-                        let label = if !english && key.contains("Wheel") {
+                        let label = if !english && key == "Middle click" {
+                            SharedString::new_static("鼠标中键")
+                        } else if !english && key.contains("Wheel") {
                             SharedString::from(key.replace("Wheel", "滚轮"))
                         } else {
                             SharedString::new_static(key)
@@ -205,6 +207,10 @@ mod tests {
             "keyboard ctrl ＋ shift ＋ t",
             "截图 ctrl+s",
             "Ctrl+滚轮",
+            "鼠标中键",
+            "Markdown Ctrl+Shift+Enter",
+            "目录 Ctrl+Shift+O",
+            "最近 Ctrl+K",
         ] {
             assert!(has_match(query), "{query}");
         }

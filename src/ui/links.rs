@@ -53,7 +53,25 @@ pub(super) fn cursor_layer(links: Rc<[PageLink]>) -> impl IntoElement {
     .size_full()
 }
 
+impl LinkHistory {
+    fn record(&mut self, origin: LinkOrigin) {
+        self.forward.clear();
+        if self.back.back() != Some(&origin) {
+            if self.back.len() == 64 {
+                self.back.pop_front();
+            }
+            self.back.push_back(origin);
+        }
+    }
+}
+
 impl Reader {
+    pub(super) fn remember_jump(&mut self) {
+        if let Some(origin) = self.link_origin() {
+            self.links.record(origin);
+        }
+    }
+
     fn link_origin(&self) -> Option<LinkOrigin> {
         Some(LinkOrigin {
             position: self.current_position()?,
@@ -93,13 +111,7 @@ impl Reader {
                         if let Some(position) = r.link_position(location) {
                             let destination = LinkOrigin { position, chapter };
                             if origin != destination {
-                                r.links.forward.clear();
-                                if r.links.back.back() != Some(&origin) {
-                                    if r.links.back.len() == 64 {
-                                        r.links.back.pop_front();
-                                    }
-                                    r.links.back.push_back(origin);
-                                }
+                                r.links.record(origin);
                             }
                             r.set_link_position(destination);
                         }
@@ -145,7 +157,13 @@ impl Reader {
 
     fn set_link_position(&mut self, destination: LinkOrigin) {
         let LinkOrigin { position, chapter } = destination;
-        self.zoom = position.zoom_mode(self.prefs.default_zoom);
+        let zoom = position.zoom_mode(self.prefs.default_zoom);
+        if zoom != self.zoom
+            && let Some(reference) = &mut self.reference
+        {
+            reference.fit_main = false;
+        }
+        self.zoom = zoom;
         self.view_mode = position.view_mode.unwrap_or(self.view_mode);
         self.fit_page = position.fit_page;
         self.pending_position = Some(position);
@@ -183,5 +201,31 @@ impl Reader {
         window.focus(&self.focus);
         self.set_link_position(target);
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LinkHistory, LinkOrigin, ReadingPosition};
+
+    #[test]
+    fn jump_history_is_bounded_and_a_new_branch_discards_forward_destinations() {
+        let at = |page| LinkOrigin {
+            position: ReadingPosition {
+                page,
+                ..Default::default()
+            },
+            chapter: None,
+        };
+        let mut history = LinkHistory::default();
+        for page in 0..70 {
+            history.record(at(page));
+        }
+        history.forward.push(at(75));
+        history.record(at(69));
+        assert!(history.forward.is_empty());
+        assert_eq!(history.back.len(), 64);
+        assert_eq!(history.back.front().unwrap().position.page, 6);
+        assert_eq!(history.back.back().unwrap().position.page, 69);
     }
 }

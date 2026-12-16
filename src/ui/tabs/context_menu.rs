@@ -1,6 +1,21 @@
 use super::*;
 use crate::i18n::tr;
 
+const WINDOW_MARGIN: f32 = 6.;
+
+fn menu_dimensions(rem: Pixels, viewport: Size<Pixels>) -> (Pixels, Pixels) {
+    // Give the longest row room for its label, icon and Ctrl+Shift+T.
+    let width = (rem * 15.)
+        .max(px(260.))
+        .min(viewport.width - px(2. * WINDOW_MARGIN));
+    // Two borders, 5 px padding on each side and two 7 px separators.
+    let available = viewport.height - px(2. * WINDOW_MARGIN + 26.);
+    let row = (rem * 1.35)
+        .max(px(28.))
+        .min(available / TabMenuAction::ITEMS.len() as f32);
+    (width, row)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum TabMenuAction {
     Save,
@@ -30,6 +45,8 @@ impl TabMenuAction {
         match self {
             Self::Save | Self::SaveCopy => {
                 reader.count > 0
+                    && !reader.opening
+                    && reader.unlock.is_none()
                     && !reader.saving_annotations()
                     && (self == Self::SaveCopy || reader.has_edits_to_save())
             }
@@ -55,15 +72,20 @@ impl TabMenuAction {
     }
 }
 
-pub(super) struct TabMenu {
+pub(super) struct TabContextMenu {
     pub(super) target: EntityId,
     anchor: Point<Pixels>,
-    focus: FocusHandle,
-    previous_focus: Option<FocusHandle>,
     selected: Option<TabMenuAction>,
 }
 
 impl Workspace {
+    pub(super) fn tab_context_menu(&self) -> Option<&TabContextMenu> {
+        match &self.tab_menu.as_ref()?.kind {
+            TabMenuKind::Context(menu) => Some(menu),
+            TabMenuKind::List(_) => None,
+        }
+    }
+
     pub(super) fn open_tab_menu(
         &mut self,
         target: EntityId,
@@ -74,35 +96,22 @@ impl Workspace {
         if self.confirming_close || !self.tabs.iter().any(|tab| tab.reader.entity_id() == target) {
             return;
         }
-        self.dismiss_tab_menu(window, cx);
-        let previous_focus = window.focused(cx);
-        let focus = cx.focus_handle();
-        window.focus(&focus);
-        self.tab_menu = Some(TabMenu {
-            target,
-            anchor,
-            focus,
-            previous_focus,
-            selected: None,
-        });
-        cx.notify();
-    }
-
-    pub(super) fn dismiss_tab_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(menu) = self.tab_menu.take() {
-            if menu.focus.is_focused(window) {
-                if let Some(previous) = menu.previous_focus {
-                    window.focus(&previous);
-                } else {
-                    self.current().read(cx).restore_tab_focus(window, cx);
-                }
-            }
-            cx.notify();
-        }
+        self.show_tab_menu(
+            TabMenuKind::Context(TabContextMenu {
+                target,
+                anchor,
+                selected: None,
+            }),
+            window,
+            cx,
+        );
     }
 
     fn select_menu_item(&mut self, selected: Option<TabMenuAction>, cx: &mut Context<Self>) {
-        if let Some(menu) = &mut self.tab_menu
+        if let Some(TabMenu {
+            kind: TabMenuKind::Context(menu),
+            ..
+        }) = &mut self.tab_menu
             && menu.selected != selected
         {
             menu.selected = selected;
@@ -116,7 +125,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(target) = self.tab_menu.as_ref().map(|menu| menu.target) else {
+        let Some(target) = self.tab_context_menu().map(|menu| menu.target) else {
             return;
         };
         let Some(index) = self
@@ -134,7 +143,9 @@ impl Workspace {
     }
 
     fn on_menu_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(menu) = &self.tab_menu else { return };
+        let Some(menu) = self.tab_context_menu() else {
+            return;
+        };
         window.prevent_default();
         cx.stop_propagation();
         let key = event.keystroke.key.as_str();
@@ -160,32 +171,35 @@ impl Workspace {
                     .filter(|action| action.enabled(self, index, cx))
                     .collect();
                 let current = items.iter().position(|item| Some(*item) == menu.selected);
-                let last = items.len() - 1; // The path commands are always available.
-                let next = match key {
-                    "home" => 0,
-                    "end" => last,
-                    "up" => current.and_then(|i| i.checked_sub(1)).unwrap_or(last),
-                    _ => current.filter(|&i| i < last).map_or(0, |i| i + 1),
-                };
-                self.select_menu_item(Some(items[next]), cx);
+                if let Some(next) = menu_index(key, current, items.len()) {
+                    self.select_menu_item(Some(items[next]), cx);
+                }
             }
             _ => {}
         }
     }
 
     pub(super) fn render_tab_menu(&self, window: &Window, cx: &Context<Self>) -> Option<Anchored> {
-        let menu = self.tab_menu.as_ref()?;
+        let TabMenu {
+            kind: TabMenuKind::Context(menu),
+            focus,
+            ..
+        } = self.tab_menu.as_ref()?
+        else {
+            return None;
+        };
         let index = self
             .tabs
             .iter()
             .position(|tab| tab.reader.entity_id() == menu.target)?;
         let c = self.current().read(cx).colors(window);
+        let (width, row_height) = menu_dimensions(window.rem_size(), window.viewport_size());
         let mut popup = c
             .popup()
             .id("tab-context-menu")
-            .track_focus(&menu.focus)
+            .track_focus(focus)
             .occlude()
-            .w(px(260.))
+            .w(width)
             .p(px(5.))
             .flex()
             .flex_col()
@@ -202,7 +216,7 @@ impl Workspace {
             popup = popup.child(
                 div()
                     .id(("tab-menu-action", position))
-                    .h(px(28.))
+                    .h(row_height)
                     .flex()
                     .items_center()
                     .gap(px(9.))
@@ -236,13 +250,21 @@ impl Workspace {
                             c.muted.opacity(0.55)
                         },
                     ))
-                    .child(div().flex_1().child(tr(label)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .line_clamp(1)
+                            .text_ellipsis()
+                            .child(tr(label)),
+                    )
                     .when(
                         (action == TabMenuAction::Close && index == self.active)
                             || action == TabMenuAction::ReopenClosed,
                         |d| {
                             d.child(
                                 div()
+                                    .flex_none()
                                     .text_size(gpui::rems(11. / 16.))
                                     .text_color(c.muted)
                                     .child(if action == TabMenuAction::Close {
@@ -258,8 +280,25 @@ impl Workspace {
         Some(
             anchored()
                 .position(menu.anchor)
-                .snap_to_window_with_margin(px(6.))
+                .snap_to_window_with_margin(px(WINDOW_MARGIN))
                 .child(popup),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TabMenuAction, WINDOW_MARGIN, menu_dimensions, px, size};
+
+    #[test]
+    fn large_text_menu_fits_inside_the_minimum_reader_window() {
+        let viewport = size(px(550.), px(400.));
+        let normal = menu_dimensions(px(16.), viewport);
+        let (width, row) = menu_dimensions(px(27.), viewport);
+        assert_eq!(normal, (px(260.), px(28.)));
+        assert!(width > normal.0 && row > normal.1);
+        assert!(width + px(2. * WINDOW_MARGIN) <= viewport.width);
+        let height = row * TabMenuAction::ITEMS.len() as f32 + px(26.);
+        assert!(height + px(2. * WINDOW_MARGIN) <= viewport.height);
     }
 }

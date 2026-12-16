@@ -1,7 +1,39 @@
-use super::{Colors, Reader};
+use super::{Colors, Reader, SearchHit};
 use crate::i18n::tr;
 use crate::ui::reference::ReferenceTarget;
 use gpui::{prelude::*, *};
+use std::ops::Range;
+
+mod preview;
+
+fn match_style(c: Colors) -> HighlightStyle {
+    HighlightStyle {
+        font_weight: Some(FontWeight::SEMIBOLD),
+        color: Some(c.accent),
+        background_color: Some(c.accent.opacity(0.12)),
+        ..Default::default()
+    }
+}
+
+fn marked_excerpt(text: String, range: Range<usize>, c: Colors) -> StyledText {
+    let text = StyledText::new(text);
+    if range.is_empty() {
+        return text;
+    }
+    text.with_highlights([(range, match_style(c))])
+}
+
+struct ExcerptTip(String, Range<usize>, Colors);
+
+impl Render for ExcerptTip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.2.tooltip().max_w(px(420.)).child(marked_excerpt(
+            self.0.clone(),
+            self.1.clone(),
+            self.2,
+        ))
+    }
+}
 
 impl Reader {
     pub(in crate::ui) fn search_results(
@@ -16,6 +48,7 @@ impl Reader {
             .items_center()
             .justify_between()
             .h(px(36.))
+            .min_h(rems(1.8))
             .flex_none()
             .px_2()
             .border_b_1()
@@ -52,24 +85,83 @@ impl Reader {
             })
             .child(header);
         if self.search.hits.is_empty() {
-            let status = self.search.status(self.count);
+            let status = self.search.status(self.count, false);
             let label = if status.is_empty() {
                 tr("输入关键词后显示结果").to_string()
             } else {
                 status
             };
-            return panel.child(div().p_2().text_sm().text_color(c.muted).child(label));
+            let filtered = !self.search.running
+                && self.search.scanned > self.search.skipped
+                && self.search.error.is_none()
+                && (self.search.options.match_case || self.search.options.whole_word);
+            return panel.child(
+                div()
+                    .pt_6()
+                    .px_2()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_2()
+                    .text_center()
+                    .text_sm()
+                    .text_color(c.muted)
+                    .child(
+                        div()
+                            .font_family("Segoe MDL2 Assets")
+                            .text_lg()
+                            .child("\u{e721}"),
+                    )
+                    .child(label)
+                    .when(filtered, |d| {
+                        d.child(
+                            self.header_control(
+                                "reset-find-filters",
+                                tr("重置筛选"),
+                                false,
+                                c,
+                                |r, w, cx| {
+                                    r.search.options = Default::default();
+                                    r.start_search(cx);
+                                    w.focus(&r.search.input.focus_handle(cx));
+                                },
+                                cx,
+                            )
+                            .px_2()
+                            .min_h(rems(1.4))
+                            .text_xs()
+                            .text_color(c.accent)
+                            .child(tr("重置筛选")),
+                        )
+                    }),
+            );
         }
         let list = uniform_list(
             "find-result-list",
             self.search.hits.len(),
-            cx.processor(move |r, range: std::ops::Range<usize>, _, cx| {
+            cx.processor(move |r, range: Range<usize>, _, cx| {
                 range
-                    .filter_map(|i| {
+                    .filter_map(|row| {
+                        let count = r.search.hits.len();
+                        if row >= count {
+                            return None;
+                        }
+                        let i = r.search.order.index(row, count);
                         let (page, hit) = r.search.hits.get(i)?;
                         let selected = r.search.selected == i;
+                        let on_page = r.search.order.page_hits(&r.search.hits, *page);
+                        let mut label = crate::tr_format!("第 {} 页", "Page {}", page + 1);
+                        if on_page.len() > 1 {
+                            label.push_str(&format!(
+                                " · {}/{}",
+                                i - on_page.start + 1,
+                                on_page.len()
+                            ));
+                        }
+                        let tip = (hit.excerpt.clone(), hit.highlight.clone());
+                        let generation = r.search.generation;
                         let target = ReferenceTarget::SearchHit {
-                            generation: r.search.generation,
+                            generation,
                             index: i,
                         };
                         Some(
@@ -77,17 +169,30 @@ impl Reader {
                                 .id(("find-result", i))
                                 .w_full()
                                 .min_w_0()
-                                .h(px(50.))
+                                .h(rems(3.))
+                                .min_h(px(50.))
+                                .line_height(relative(1.35))
                                 .flex()
                                 .items_center()
                                 .px_2()
                                 .gap_1()
                                 .rounded_sm()
+                                .border_l_2()
+                                .border_color(if selected {
+                                    c.accent
+                                } else {
+                                    transparent_black()
+                                })
                                 .cursor_pointer()
                                 .when(selected, |row| row.bg(c.selection_background(0.13)))
-                                .hover(move |row| row.bg(c.canvas))
+                                .when(!selected, |row| row.hover(move |d| d.bg(c.canvas)))
                                 .child(
                                     div()
+                                        .id(("find-excerpt", i))
+                                        .tooltip(move |_, cx| {
+                                            cx.new(|_| ExcerptTip(tip.0.clone(), tip.1.clone(), c))
+                                                .into()
+                                        })
                                         .flex_1()
                                         .min_w_0()
                                         .flex()
@@ -95,25 +200,22 @@ impl Reader {
                                         .gap_1()
                                         .child(
                                             div()
+                                                .truncate()
                                                 .text_xs()
                                                 .text_color(if selected {
                                                     c.accent
                                                 } else {
                                                     c.muted
                                                 })
-                                                .child(crate::tr_format!(
-                                                    "第 {} 页",
-                                                    "Page {}",
-                                                    page + 1
-                                                )),
+                                                .child(label),
                                         )
                                         .child(
                                             div()
                                                 .w_full()
-                                                .truncate()
+                                                .overflow_hidden()
                                                 .text_sm()
                                                 .text_color(c.ink)
-                                                .child(hit.excerpt.clone()),
+                                                .child(preview::line(hit, c)),
                                         ),
                                 )
                                 .child(r.reference_target_button(
@@ -129,12 +231,16 @@ impl Reader {
                                     }),
                                 )
                                 .on_click(cx.listener(move |r, _, w, cx| {
+                                    if r.search.generation != generation {
+                                        return;
+                                    }
                                     r.search.selected = i;
                                     if w.viewport_size().width < px(820.) {
                                         r.search.results_open = false;
                                         r.pages_open = false;
                                     }
                                     r.reveal_search_hit(cx);
+                                    w.focus(&r.search.input.focus_handle(cx));
                                 })),
                         )
                     })

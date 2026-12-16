@@ -1,7 +1,7 @@
 <div align="center">
   <img src="assets/icons/PaperSail.png" alt="PaperSail icon" width="72" />
   <h1>PaperSail</h1>
-  <p>A native Windows x64 PDF reader and Markdown publishing studio built with Rust, GPUI, and PDFium.<br />Fast startup, low memory overhead, split reference reading, offline word lookup, reversible PDF annotations, and Markdown → Typst/PDF typesetting.</p>
+  <p>A native Windows x64 PDF reader and Markdown typesetting tool built with Rust, GPUI, and PDFium.<br />Read manuals, compare figures, annotate PDFs, and turn Markdown into PDFs with Typst.</p>
   <p>
     <a href="README.md">简体中文</a> ·
     <strong>English</strong> ·
@@ -21,9 +21,10 @@
 
 ![PaperSail split reference pane showing Page 2 on the left and Page 1 pinned on the right with independent zoom and a draggable scrollbar](docs/design/reference-reading.png)
 
-- **Multi-tab workspace & four layouts:** Read in continuous scroll, single-page, two-page facing, or facing-with-cover modes, with enhanced small-text contrast, fullscreen (`F11`), and Zen mode (`Ctrl+Shift+J`).
-- **Draggable progress scrollbar & jump history:** Drag along the right-edge vertical scrollbar for instant page scrubbing; browse outlines, personal bookmarks, and thumbnails, or step backward and forward through jump history with `Alt+←` / `Alt+→` or **mouse side buttons (X1 / X2)**.
-- **Split reference pane:** Right-click any outline item (or trigger from the toolbar / search results) to pin a section or diagram beside your main reading flow with independent zoom and scrolling.
+- **Resume reading.** The welcome screen shows recent documents, their folders and saved page numbers. Press `Ctrl+K` to search open tabs and recent files. Combine a folder name and a filename with a space to distinguish identically named documents.
+- **Find a chapter.** Press `Ctrl+Shift+O` or click the chapter name in the status bar. Search includes collapsed sections of the embedded outline. Press `Enter` to jump or `Alt+←` to return.
+- **Pin a reference.** Press `Shift+Enter` or Shift-click an outline search result to open it beside the current page. Scroll and zoom each pane independently. If opening the reference would crop a page that previously fit, the main pane temporarily fits the page width. Closing the reference restores the original zoom unless you changed it manually.
+- **Choose a layout.** Switch between continuous, single-page, facing and facing-with-cover views. Navigate with the scrollbar, outline, bookmarks, thumbnails or internal links. Press `Ctrl+Shift+P`, type a page number or a whole-number zoom such as `125%` (25–400%), then press `Enter`.
 - **Priority-scheduled PDF worker:** Visible renders, text selection, link navigation, and saves take priority over background thumbnails and full-text indexing; high zoom levels render through a bounded tile cache.
 
 ### Selection, Search & Offline Lookup
@@ -31,7 +32,8 @@
 ![PaperSail smooth rounded text selection highlight with the inline offline English-Chinese dictionary popup](docs/design/offline-lookup.png)
 
 - **Seamless text selection highlights:** Characters and punctuation on the same line unify cleanly to a consistent line height with soft rounded corners.
-- **In-document search & clear region capture:** Find text with contextual hit previews (`Ctrl+F`). The region snapshot tool dims only the outer area so the captured selection remains crisp and unobstructed while exporting high-DPI PNGs or copying to the clipboard.
+- **Find in document.** Select up to 256 characters of copyable text and press `Ctrl+F`. Search starts near your current position and wraps to earlier pages. Each result shows a page number, its position among matches on that page, and a short excerpt. Use `↑` / `↓` in the search field to step through results.
+- **Region capture.** Select an area to export as a high-resolution PNG or copy it to the clipboard.
 - **Offline English lookup & custom glossaries:** Select words or phrases and press `Ctrl+Shift+D` (or enable double-click lookup in **Settings → Dictionary**) for instant definitions from `dictionaries/sumatra-text-v1.pack.gz` (overrideable via `PAPERSAIL_DICTIONARY_PACK`), with support for importing priority UTF-8 TSV glossaries. [Dictionary notice](assets/dictionary/SumatraDict-NOTICE.txt)
 
 ### Annotations & Document Tools
@@ -46,15 +48,13 @@
 
 ![PaperSail native Markdown to Typst / PDF converter window with batch file queue, template selector, YAML frontmatter metadata editor, output options, and Typst engine status](docs/design/markdown-converter.png)
 
-- **Multiple entry points & seamless tab reload:** Drag and drop `.md` / `.markdown` files onto the window, or open the dedicated converter window from the Welcome screen, Document Tools panel, or Command Palette (`Ctrl+Shift+P`). Batch-convert queued files and automatically open or refresh the resulting PDF in place while preserving your reading position (tabs with unsaved annotations are protected from accidental overwrite).
-- **Bilingual built-in templates & custom library:** Ships three built-in templates (**Formal Spec / Manual**, **Modern Tech Doc**, **Brief Report / Minutes**) localized in English and Simplified Chinese. Import standalone `.typ` files or `.zip` template bundles (with Zip Slip and manifest entry traversal guards plus automatic `--font-path` injection for bundled fonts), duplicate, export `.zip` packages, or use non-placeholder `.typ` templates in compatibility mode.
-- **Visual YAML frontmatter editing & lossless write-back:** Automatically reads document frontmatter and leading H1 titles for cover pages, TOC depth, subtitles, authors, and dates; saves metadata edits back to the source Markdown while preserving multi-line YAML lists (such as `tags`), nested maps, comments, and CRLF/LF line endings.
-- **Rich Markdown, Mermaid diagrams, images & in-document anchors:**
-  - **Offline Mermaid diagrams:** Renders Mermaid blocks off-screen at `2x` / `3x` scale via bundled `tools/mermaid.min.js.gz` and a reused headless Edge/Chrome CDP session with aspect-ratio print sizing, read timeouts, and graceful fallback on cancellation or missing browsers.
-  - **Structured document elements:** Supports CJK-balanced tables (multi-page repeating headers without rigid wrappers), task lists, footnotes, GFM callouts (`NOTE`/`TIP`/`IMPORTANT`/`WARNING`/`CAUTION`), and common LaTeX-to-Typst math expressions.
-  - **Complete image pipeline:** Handles relative paths, `file:///` URLs, inline `data:image/` Base64/SVG payloads, and concurrent WinHTTP downloading of remote `http(s)://` images (validated by magic bytes with deterministic URL-hash caching and clickable link fallbacks; missing local images also degrade gracefully with diagnostics). Large paragraph images are automatically promoted into centered non-breakable blocks to prevent justified-text stretching, and Obsidian `|width` hints are respected.
-  - **Clickable heading anchors:** Attaches Typst `<md-h-N>` labels to headings so `#section`, percent-encoded anchors, and duplicate `-1`/`-2` slugs navigate directly inside the exported PDF, while non-navigable relative links (such as `/blog/...`) render cleanly as plain text.
-- **Lean Typst engine discovery & one-click setup:** `typst.exe` is not bundled in the main archive to keep downloads small; PaperSail detects `PAPERSAIL_TYPST_BIN` / configured paths, portable `tools\`, `%LOCALAPPDATA%\PaperSail\tools\`, and `PATH`, or downloads and SHA-256 verifies the official `typst.exe` release inside the app.
+Drag UTF-8 `.md` or `.markdown` files into PaperSail, or choose **Markdown to PDF** from the Welcome screen, Document Tools, or the Command Palette. If PaperSail cannot find Typst, click **Download Typst** in the converter or browse to an existing `typst.exe`.
+
+- **Templates and metadata** — Choose one of three built-in templates or import a `.typ` file or `.zip` bundle. The template applies to the whole queue. Set the title, author, and other fields per file. Only **Save to Frontmatter** updates the source file’s YAML header.
+- **Output folder** — By default, `report.md` becomes `report.pdf` in the same folder, replacing the existing PDF on success. Choose another folder to keep the previous version. PaperSail checks for conflicting output names in a batch and blocks replacement if the target tab has unsaved edits.
+- **Batch conversion and cancellation** — **Convert Current** processes the selected file. **Convert All** runs the queue in order. Press `Esc` to request cancellation and stop the remaining queue. Completed PDFs stay in place. With **Keep .typ and asset folder** enabled, any `.typ` files and `.assets` folders already written remain after cancellation or failure.
+- **Troubleshooting** — Check **Logs & Diagnostics** for the affected file and the cause. After fixing the issue, choose **Retry failed** to rerun only failed files. Select cancelled or unstarted files individually and use **Convert Current**.
+- **Formatting and assets** — Tables, footnotes, callouts, heading links, and common LaTeX formulas are supported. Keep local images in the source folder or its subfolders. Remote images download automatically and fall back to links on failure. Mermaid renders offline using a local copy of Edge or Chrome. If rendering fails, the PDF retains the code block.
 
 ## Install on Windows
 
@@ -73,9 +73,12 @@ Search every command or keybinding live inside **Settings (`Ctrl+,`) → Keyboar
 
 | Action | Shortcut / Input |
 | --- | --- |
-| Open PDF / close tab / reopen closed tab | `Ctrl+O` / `Ctrl+W` / `Ctrl+Shift+T` |
+| Open PDF / close tab / reopen closed tab | `Ctrl+O` / `Ctrl+W` or middle-click tab / `Ctrl+Shift+T` |
 | Next tab / previous tab | `Ctrl+Tab` / `Ctrl+Shift+Tab` |
+| Search tabs and recent files | `Ctrl+K` |
+| Search outline / open selected chapter in reference pane | `Ctrl+Shift+O` / `Shift+Enter` |
 | Find text / go to page | `Ctrl+F` / `Ctrl+G` |
+| Next / previous match in the search field | `Enter` or `↓` / `Shift+Enter` or `↑` |
 | Back / forward in jump history | `Alt+←` / `Alt+→` or Mouse Back / Forward side buttons |
 | Bookmark page / look up selection | `Ctrl+D` / `Ctrl+Shift+D` |
 | Continuous / single / facing / facing with cover | `Ctrl+1` / `Ctrl+2` / `Ctrl+3` / `Ctrl+4` |
@@ -83,6 +86,13 @@ Search every command or keybinding live inside **Settings (`Ctrl+,`) → Keyboar
 | Undo / redo annotation edit | `Ctrl+Z` / `Ctrl+Y` |
 | Save annotated copy / print | `Ctrl+S` / `Ctrl+P` |
 | Command palette / Settings | `Ctrl+Shift+P` / `Ctrl+,` |
+
+| Markdown converter | Shortcut |
+| --- | --- |
+| Add files | `Ctrl+O` |
+| Convert current / all files | `Ctrl+Enter` / `Ctrl+Shift+Enter` |
+| Cancel conversion or Typst download, or close the window when idle | `Esc` |
+| Close the window | `Ctrl+W` |
 
 ## Settings, Privacy & Updates
 
@@ -92,7 +102,7 @@ Press `Ctrl+,` to open Settings. Switch between **Simplified Chinese / English**
 
 - **100% local offline core:** Parsing, rendering, search, annotation editing, word lookup, and local Markdown/Mermaid typesetting run offline; network requests are only made when checking/downloading updates, running the optional one-click Typst download, or fetching remote `http(s)://` images referenced inside a converted Markdown document.
 - **Configurable app data directory:** Preferences, reading positions, bookmarks, signatures, and drafts default to `%LOCALAPPDATA%\PaperSail` (override with `PAPERSAIL_DATA_DIR`), accessible under **Settings → Files & privacy**.
-- **DPAPI-encrypted drafts:** Unsaved annotation edits are stored locally encrypted with Windows DPAPI (`CryptProtectData`), with automatic 90-day pruning on startup and manual cleanup for unused drafts.
+- **Recovery drafts.** Windows DPAPI encrypts unsaved annotations on this device. The app prunes inactive drafts older than 90 days at startup. If a PDF you want to replace has a recovery draft, open it to review the draft first or choose another output location. If permissions prevent recovery, reopen with the owner password.
 - **Verified incremental updates & one-click restart:**
   - Both installer and portable builds download missing blocks concurrently with SHA-256 verification (and optional Windows CNG ECDSA P-256 manifest signatures when compiled with `PAPERSAIL_UPDATE_PUBKEY`).
   - Once staged, click **Restart now** directly in Settings to flush reading state, handle any unsaved prompt cleanly, and relaunch into the new version.

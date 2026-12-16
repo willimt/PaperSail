@@ -4,7 +4,8 @@ use crate::pdf::links::{LinkLocation, LinkTarget};
 use crate::pdf::notes::{Note, NoteTextEdit};
 use crate::pdf::selection::{SelectionQuery, TextSelection};
 use crate::pdf::{
-    PageMatches, PdfDocument, PdfEngine, RenderedPage, SearchOptions, outline::Outline,
+    OutputTarget, PageMatches, PdfDocument, PdfEngine, RenderedPage, SearchOptions,
+    outline::Outline,
 };
 use futures_channel::oneshot::{self, Receiver, Sender};
 use std::{
@@ -290,7 +291,7 @@ enum Command {
         u16,
         Reply<crate::pdf::snapshot::Snapshot>,
     ),
-    ExportAnnotations(u64, PathBuf, Box<MarkupBatch>, Reply<()>),
+    ExportAnnotations(u64, OutputTarget, Box<MarkupBatch>, Reply<()>),
     SearchPage(u64, usize, String, SearchOptions, usize, Reply<PageMatches>),
     SearchBatch(
         u64,
@@ -529,10 +530,12 @@ impl PdfService {
                         });
                         let _ = reply.send(result);
                     }
-                    Command::ExportAnnotations(id, path, batch, reply) if !reply.is_canceled() => {
+                    Command::ExportAnnotations(id, output, batch, reply)
+                        if !reply.is_canceled() =>
+                    {
                         let result = current(id).and_then(|doc| {
-                            doc.export_markup(
-                                &path,
+                            doc.export_markup_to(
+                                output,
                                 crate::pdf::highlights::MarkupSlice {
                                     highlights: &batch.highlights,
                                     notes: &batch.notes,
@@ -541,6 +544,7 @@ impl PdfService {
                                     mark_edits: &batch.mark_edits,
                                 },
                                 documents.values().map(|(_, d)| d),
+                                || reply.is_canceled(),
                             )
                         });
                         let _ = reply.send(result);
@@ -787,7 +791,16 @@ impl PdfWorker {
         path: PathBuf,
         batch: MarkupBatch,
     ) -> Receiver<Result<(), String>> {
-        self.request(|reply| Command::ExportAnnotations(id, path, Box::new(batch), reply))
+        match OutputTarget::capture(&path) {
+            Ok(output) => {
+                self.request(|reply| Command::ExportAnnotations(id, output, Box::new(batch), reply))
+            }
+            Err(error) => {
+                let (tx, rx) = oneshot::channel();
+                let _ = tx.send(Err(error));
+                rx
+            }
+        }
     }
 
     pub fn resolve_link(

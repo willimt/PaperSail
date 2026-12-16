@@ -57,7 +57,7 @@ impl Focusable for FindInput {
 impl FindInput {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
-            hint: "查找文档中的文字",
+            hint: "查找",
             focus: cx.focus_handle().tab_stop(true),
             text: String::new(),
             caret: 0,
@@ -71,6 +71,11 @@ impl FindInput {
             secret: false,
             history: TextHistory::default(),
         }
+    }
+
+    pub fn set_hint(&mut self, hint: &'static str, cx: &mut Context<Self>) {
+        self.hint = hint;
+        cx.notify();
     }
 
     pub fn with_hint(hint: &'static str, cx: &mut Context<Self>) -> Self {

@@ -222,6 +222,7 @@ impl TemplateManager {
         id: &str,
         dest_root: &Path,
         overwrite: bool,
+        reserved: &[&Path],
     ) -> Result<Vec<PathBuf>, String> {
         let tpl = self.get_template(id)?;
         let Some(src_dir) = tpl.dir_path else {
@@ -230,7 +231,9 @@ impl TemplateManager {
         let mut font_dirs = Vec::new();
         if src_dir.is_dir() {
             font_dirs.push(src_dir.clone());
-            copy_dir_filtered(&src_dir, &src_dir, dest_root, &tpl.entry, overwrite)?;
+            copy_dir_filtered(
+                &src_dir, &src_dir, dest_root, &tpl.entry, overwrite, reserved,
+            )?;
         }
         Ok(font_dirs)
     }
@@ -295,126 +298,126 @@ impl TemplateManager {
             return Err(format!("模板压缩包条目过多（上限 {MAX_ZIP_ENTRIES}）。"));
         }
 
-        let stage_dir = self.user_dir.join(format!(".stage-{}", unique_suffix()));
-        fs::create_dir_all(&stage_dir).map_err(|e| e.to_string())?;
+        let stage = tempfile::Builder::new()
+            .prefix(".stage-")
+            .tempdir_in(&self.user_dir)
+            .map_err(|e| e.to_string())?;
+        let stage_dir = stage.path();
 
-        let result = (|| -> Result<TemplateConfig, String> {
-            let mut total_bytes = 0u64;
-            for i in 0..archive.len() {
-                let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
-                let rel_path = sanitize_zip_rel_path(entry.name())?;
-                if rel_path.as_os_str().is_empty() {
-                    continue;
-                }
-                let target = stage_dir.join(&rel_path);
-                if entry.is_dir() {
-                    fs::create_dir_all(&target).map_err(|e| e.to_string())?;
-                } else {
-                    if let Some(parent) = target.parent() {
-                        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-                    }
-                    let mut out = fs::File::create(&target).map_err(|e| e.to_string())?;
-                    let mut buf = [0u8; 16384];
-                    loop {
-                        let n = entry.read(&mut buf).map_err(|e| e.to_string())?;
-                        if n == 0 {
-                            break;
-                        }
-                        total_bytes = total_bytes
-                            .checked_add(n as u64)
-                            .ok_or_else(|| "模板压缩包解压体积过大。".to_string())?;
-                        if total_bytes > MAX_ZIP_BYTES {
-                            return Err("模板压缩包解压体积超过 32 MiB 上限。".into());
-                        }
-                        out.write_all(&buf[..n]).map_err(|e| e.to_string())?;
-                    }
-                }
+        let mut total_bytes = 0u64;
+        for i in 0..archive.len() {
+            let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
+            let rel_path = sanitize_zip_rel_path(entry.name())?;
+            if rel_path.as_os_str().is_empty() {
+                continue;
             }
-
-            let mut content_root = stage_dir.clone();
-            let top: Vec<_> = fs::read_dir(&stage_dir)
-                .map_err(|e| e.to_string())?
-                .flatten()
-                .filter(|e| e.file_name().to_string_lossy() != "__MACOSX")
-                .collect();
-            if top.len() == 1 && top[0].file_type().is_ok_and(|ft| ft.is_dir()) {
-                content_root = top[0].path();
-            }
-
-            let mut manifest: RawManifest = fs::read_to_string(content_root.join("template.json"))
-                .ok()
-                .and_then(|s| serde_json::from_str(&s).ok())
-                .unwrap_or_default();
-            if !manifest.id.trim().is_empty() && BUILTINS.iter().any(|b| b.id == manifest.id.trim())
-            {
-                return Err(crate::tr_format!(
-                    "模板 ID 与内置模板冲突: {}",
-                    "Template ID collides with built-in template: {}",
-                    manifest.id.trim()
-                ));
-            }
-
-            let entry_file = if let Some(safe_entry) = sanitize_entry_rel_path(&manifest.entry)
-                && content_root.join(&safe_entry).is_file()
-            {
-                safe_entry
-            } else if content_root.join("template.typ").is_file() {
-                "template.typ".to_string()
-            } else if let Some(found) = find_first_typ_in_dir(&content_root) {
-                found
+            let target = stage_dir.join(&rel_path);
+            if entry.is_dir() {
+                fs::create_dir_all(&target).map_err(|e| e.to_string())?;
             } else {
-                return Err(crate::tr_format!(
-                    "模板压缩包中未找到 .typ 模板文件。",
-                    "No .typ template file found inside the zip archive."
-                ));
-            };
+                if let Some(parent) = target.parent() {
+                    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                }
+                let mut out = fs::File::create_new(&target).map_err(|e| e.to_string())?;
+                let mut buf = [0u8; 16384];
+                loop {
+                    let n = entry.read(&mut buf).map_err(|e| e.to_string())?;
+                    if n == 0 {
+                        break;
+                    }
+                    total_bytes = total_bytes
+                        .checked_add(n as u64)
+                        .ok_or_else(|| "模板压缩包解压体积过大。".to_string())?;
+                    if total_bytes > MAX_ZIP_BYTES {
+                        return Err("模板压缩包解压体积超过 32 MiB 上限。".into());
+                    }
+                    out.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+                }
+            }
+        }
 
-            let zip_stem = zip_path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("template");
-            let base_slug = if manifest.id.trim().is_empty() {
-                zip_stem
-            } else {
+        let mut content_root = stage_dir.to_owned();
+        let top: Vec<_> = fs::read_dir(stage_dir)
+            .map_err(|e| e.to_string())?
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy() != "__MACOSX")
+            .collect();
+        if top.len() == 1 && top[0].file_type().is_ok_and(|ft| ft.is_dir()) {
+            content_root = top[0].path();
+        }
+
+        let mut manifest: RawManifest = fs::read_to_string(content_root.join("template.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        if !manifest.id.trim().is_empty() && BUILTINS.iter().any(|b| b.id == manifest.id.trim()) {
+            return Err(crate::tr_format!(
+                "模板 ID 与内置模板冲突: {}",
+                "Template ID collides with built-in template: {}",
                 manifest.id.trim()
-            };
-            let id = self.ensure_unique_id(base_slug);
-            let dest_dir = self.user_dir.join(&id);
-            copy_dir_recursive(&content_root, &dest_dir)?;
+            ));
+        }
 
-            manifest.id = id.clone();
-            if manifest.name.trim().is_empty() {
-                manifest.name = zip_stem.to_string();
-            }
-            if manifest.description.trim().is_empty() {
-                let zip_name = zip_path
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("bundle.zip");
-                manifest.description = format!("从 {zip_name} 导入的模板包");
-                if manifest.description_en.trim().is_empty() {
-                    manifest.description_en = format!("Template bundle imported from {zip_name}");
-                }
-            }
-            if manifest.version.trim().is_empty() {
-                manifest.version = "1.0.0".into();
-            }
-            if manifest.author.trim().is_empty() {
-                manifest.author = "用户导入".into();
-            }
-            if manifest.tags.is_empty() {
-                manifest.tags = vec!["模板包".into()];
-                if manifest.tags_en.is_empty() {
-                    manifest.tags_en = vec!["Bundle".into()];
-                }
-            }
-            manifest.entry = entry_file;
-            write_manifest(&dest_dir, &manifest)?;
-            self.get_template(&id)
-        })();
+        let entry_file = if let Some(safe_entry) = sanitize_entry_rel_path(&manifest.entry)
+            && content_root.join(&safe_entry).is_file()
+        {
+            safe_entry
+        } else if content_root.join("template.typ").is_file() {
+            "template.typ".to_string()
+        } else if let Some(found) = find_first_typ_in_dir(&content_root) {
+            found
+        } else {
+            return Err(crate::tr_format!(
+                "模板压缩包中未找到 .typ 模板文件。",
+                "No .typ template file found inside the zip archive."
+            ));
+        };
 
-        let _ = fs::remove_dir_all(&stage_dir);
-        result
+        let zip_stem = zip_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("template");
+        let base_slug = if manifest.id.trim().is_empty() {
+            zip_stem
+        } else {
+            manifest.id.trim()
+        };
+        let id = self.ensure_unique_id(base_slug);
+        let dest_dir = self.user_dir.join(&id);
+        // Publish a complete, readable template in one rename. A bad
+        // bundle must not leave a broken template or reserve its ID.
+        fs::read_to_string(content_root.join(&entry_file)).map_err(|e| e.to_string())?;
+
+        manifest.id = id.clone();
+        if manifest.name.trim().is_empty() {
+            manifest.name = zip_stem.to_string();
+        }
+        if manifest.description.trim().is_empty() {
+            let zip_name = zip_path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("bundle.zip");
+            manifest.description = format!("从 {zip_name} 导入的模板包");
+            if manifest.description_en.trim().is_empty() {
+                manifest.description_en = format!("Template bundle imported from {zip_name}");
+            }
+        }
+        if manifest.version.trim().is_empty() {
+            manifest.version = "1.0.0".into();
+        }
+        if manifest.author.trim().is_empty() {
+            manifest.author = "用户导入".into();
+        }
+        if manifest.tags.is_empty() {
+            manifest.tags = vec!["模板包".into()];
+            if manifest.tags_en.is_empty() {
+                manifest.tags_en = vec!["Bundle".into()];
+            }
+        }
+        manifest.entry = entry_file;
+        write_manifest(&content_root, &manifest)?;
+        fs::rename(&content_root, &dest_dir).map_err(|e| e.to_string())?;
+        self.get_template(&id)
     }
 
     pub fn duplicate_template(&self, source_id: &str) -> Result<TemplateConfig, String> {
@@ -475,12 +478,23 @@ impl TemplateManager {
 
     pub fn export_template_zip(&self, id: &str, dest_zip: &Path) -> Result<(), String> {
         let tpl = self.get_template(id)?;
-        if let Some(parent) = dest_zip.parent()
-            && !parent.as_os_str().is_empty()
+        let parent = dest_zip
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        if let Some(dir) = &tpl.dir_path
+            && parent
+                .canonicalize()
+                .map_err(|e| e.to_string())?
+                .starts_with(dir.canonicalize().map_err(|e| e.to_string())?)
         {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            return Err(crate::tr_format!(
+                "请将压缩包保存到该模板目录之外。",
+                "Save the ZIP outside this template folder."
+            ));
         }
-        let file = fs::File::create(dest_zip).map_err(|e| e.to_string())?;
+        let file = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
         let mut writer = zip::ZipWriter::new(file);
         let opts =
             SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
@@ -488,12 +502,17 @@ impl TemplateManager {
         if let Some(dir) = &tpl.dir_path {
             write_dir_to_zip(dir, dir, &mut writer, opts)?;
         } else if let Some(b) = BUILTINS.iter().find(|b| b.id == id) {
+            // The importer reserves built-in IDs. Give the exported copy
+            // its own ID so users can customize and re-import it.
+            let mut manifest: RawManifest =
+                serde_json::from_str(b.manifest).map_err(|e| e.to_string())?;
+            manifest.id = format!("{}-copy", b.id);
+            manifest.name.push_str(" (副本)");
+            manifest.name_en.push_str(" (Copy)");
             writer
                 .start_file("template.json", opts)
                 .map_err(|e| e.to_string())?;
-            writer
-                .write_all(b.manifest.as_bytes())
-                .map_err(|e| e.to_string())?;
+            serde_json::to_writer_pretty(&mut writer, &manifest).map_err(|e| e.to_string())?;
             writer
                 .start_file(&tpl.entry, opts)
                 .map_err(|e| e.to_string())?;
@@ -501,7 +520,11 @@ impl TemplateManager {
                 .write_all(b.template.as_bytes())
                 .map_err(|e| e.to_string())?;
         }
-        writer.finish().map_err(|e| e.to_string())?;
+        writer
+            .finish()
+            .map_err(|e| e.to_string())?
+            .persist(dest_zip)
+            .map_err(|e| e.to_string())?;
         Ok(())
     }
 }
@@ -753,6 +776,7 @@ fn copy_dir_filtered(
     dst: &Path,
     skip_entry: &str,
     overwrite: bool,
+    reserved: &[&Path],
 ) -> Result<(), String> {
     fs::create_dir_all(dst).map_err(|e| e.to_string())?;
     for entry in fs::read_dir(src).map_err(|e| e.to_string())? {
@@ -768,8 +792,16 @@ fn copy_dir_filtered(
         }
         let ty = entry.file_type().map_err(|e| e.to_string())?;
         let target = dst.join(entry.file_name());
+        // A bundle can include a sample PDF or Typst source. It must not
+        // populate this document's destinations before the compiler runs.
+        if reserved
+            .iter()
+            .any(|p| crate::session::same_path(p, &target))
+        {
+            continue;
+        }
         if ty.is_dir() {
-            copy_dir_filtered(root, &path, &target, skip_entry, overwrite)?;
+            copy_dir_filtered(root, &path, &target, skip_entry, overwrite, reserved)?;
         } else if ty.is_file() {
             if !overwrite && target.exists() {
                 continue;
@@ -780,10 +812,10 @@ fn copy_dir_filtered(
     Ok(())
 }
 
-fn write_dir_to_zip(
+fn write_dir_to_zip<W: Write + std::io::Seek>(
     root: &Path,
     cur: &Path,
-    writer: &mut zip::ZipWriter<fs::File>,
+    writer: &mut zip::ZipWriter<W>,
     opts: SimpleFileOptions,
 ) -> Result<(), String> {
     for entry in fs::read_dir(cur).map_err(|e| e.to_string())? {
@@ -799,8 +831,8 @@ fn write_dir_to_zip(
                 .to_string_lossy()
                 .replace('\\', "/");
             writer.start_file(rel, opts).map_err(|e| e.to_string())?;
-            let bytes = fs::read(&path).map_err(|e| e.to_string())?;
-            writer.write_all(&bytes).map_err(|e| e.to_string())?;
+            let mut file = fs::File::open(&path).map_err(|e| e.to_string())?;
+            std::io::copy(&mut file, writer).map_err(|e| e.to_string())?;
         }
     }
     Ok(())
@@ -839,6 +871,43 @@ mod tests {
 
         let compat = apply_template("#let project(title: \"\", body) = { body }", &meta, "正文");
         assert!(compat.contains("#show: project.with(\n  title: [测试 \\#标题],\n)"));
+    }
+
+    #[test]
+    fn builtins_round_trip_as_custom_templates_and_export_never_includes_itself() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = TemplateManager::with_user_dir(tmp.path().join("tpls")).unwrap();
+        let exported = tmp.path().join("template.zip");
+        for tpl in mgr.list_templates() {
+            mgr.export_template_zip(&tpl.id, &exported).unwrap();
+            let copy = mgr.import_zip_bundle(&exported).unwrap();
+            assert!(!copy.builtin);
+            assert_ne!(copy.id, tpl.id);
+            assert_eq!(copy.defaults, tpl.defaults);
+            assert_eq!(
+                mgr.read_template_source(&copy.id).unwrap(),
+                mgr.read_template_source(&tpl.id).unwrap()
+            );
+            let internal = copy.dir_path.as_ref().unwrap().join("keep.zip");
+            fs::write(&internal, b"existing ZIP").unwrap();
+            assert!(mgr.export_template_zip(&copy.id, &internal).is_err());
+            assert_eq!(fs::read(internal).unwrap(), b"existing ZIP");
+        }
+    }
+
+    #[test]
+    fn invalid_template_source_does_not_leave_a_partial_import() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = TemplateManager::with_user_dir(tmp.path().join("tpls")).unwrap();
+        let zip = tmp.path().join("bad.zip");
+        let mut writer = zip::ZipWriter::new(fs::File::create(&zip).unwrap());
+        writer
+            .start_file("bundle/template.typ", SimpleFileOptions::default())
+            .unwrap();
+        writer.write_all(&[0xff]).unwrap();
+        writer.finish().unwrap();
+        assert!(mgr.import_zip_bundle(&zip).is_err());
+        assert_eq!(fs::read_dir(mgr.user_dir()).unwrap().count(), 0);
     }
 
     #[test]

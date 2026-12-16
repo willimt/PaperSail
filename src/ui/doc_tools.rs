@@ -3,6 +3,7 @@ use crate::i18n::tr;
 pub(super) use crate::pdf::doc_tools::forms::edits::FormEdit;
 use crate::{
     find_input::FindInput,
+    pdf::OutputTarget,
     pdf::doc_tools::{Job, forms::edits::FormEdits, page_range},
 };
 use std::path::Path;
@@ -121,6 +122,13 @@ impl Reader {
             );
         }
         let (tx, rx) = futures_channel::oneshot::channel();
+        let output = match OutputTarget::capture(&path) {
+            Ok(output) => output,
+            Err(error) => {
+                let _ = tx.send(Err(error));
+                return rx;
+            }
+        };
         let tmp = match working_directory() {
             Ok(d) => d,
             Err(e) => {
@@ -170,7 +178,7 @@ impl Reader {
                             r.worker.document_tool(
                                 r.document_id,
                                 Some(staged),
-                                Job::Fill { updates, path },
+                                Job::Fill { updates, output },
                             )
                         })
                     })
@@ -186,15 +194,22 @@ impl Reader {
         rx
     }
     pub(super) fn prepare_tool_panel(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.prepare_reader_overlay(cx) {
+            return false;
+        }
+        self.stop_drawing();
+        true
+    }
+
+    pub(super) fn prepare_reader_overlay(&mut self, cx: &mut Context<Self>) -> bool {
         if (self.saving_annotations() && (self.note_draft_dirty() || self.text_box_dirty()))
             || !self.apply_annotation_drafts(cx)
         {
             return false;
         }
         self.notes = Default::default();
-        self.recent_open = false;
+        self.palette.mode = None;
         self.markup.close_panel();
-        self.stop_drawing();
         self.end_snapshot();
         self.cancel_page_interaction();
         true
@@ -283,7 +298,7 @@ impl Reader {
         }
         // The text controls receive native character/IME input. Keep navigation
         // shortcuts from flipping the underlying PDF while the tool has focus.
-        !k.modifiers.control || !matches!(k.key.as_str(), "tab" | "w" | "o" | "s")
+        !k.modifiers.control || !matches!(k.key.as_str(), "tab" | "w" | "o" | "s" | "k")
     }
     pub(super) fn print_document(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         if !self.can_start_document_tool(cx) {
@@ -619,7 +634,7 @@ impl Reader {
                         pages,
                         rotation,
                         append,
-                        path,
+                        output: OutputTarget::capture(&path)?,
                     })
                 })();
                 match job {
@@ -651,9 +666,7 @@ impl Reader {
             return;
         }
         let doc_id = self.document_id;
-        let needs_snapshot = matches!(job, Job::Assemble { .. })
-            || self.annotations.has_annotations()
-            || self.has_form_changes();
+        let needs_snapshot = self.annotations.has_annotations() || self.has_form_changes();
         let dir = if needs_snapshot {
             match working_directory() {
                 Ok(d) => Some(d),

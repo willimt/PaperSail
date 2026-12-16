@@ -13,8 +13,9 @@ use super::highlights::TextBoxId;
 use text_box::PageTextEditor;
 mod tools;
 
-type SummaryCacheKey = (u64, usize, usize, u8);
-type SummaryCacheEntry = (SummaryCacheKey, Vec<(usize, String)>);
+type SummaryCacheKey = (u64, usize, usize, u8, crate::i18n::Language);
+type SummaryRows = Rc<[(usize, String)]>;
+type SummaryCacheEntry = (SummaryCacheKey, SummaryRows);
 type VectorCacheKey = (
     usize,
     usize,

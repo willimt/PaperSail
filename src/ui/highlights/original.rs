@@ -3,6 +3,14 @@ use crate::i18n::tr;
 
 impl Reader {
     pub(in crate::ui) fn save_original(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.draft_recovery_blocked() {
+            self.annotations.save_error = Some(crate::tr_format!(
+                "原批注草稿未能恢复，写回会使它失效。请将当前修改另存为副本。",
+                "The original draft could not be restored. Save a copy to keep that draft recoverable."
+            ));
+            cx.notify();
+            return;
+        }
         if self.tools.export.is_some() {
             self.message = tr("请在当前导出完成后保存到原文件。").into();
             cx.notify();
@@ -31,7 +39,9 @@ impl Reader {
             ],
             cx,
         );
-        self.annotations.saving = true;
+        self.annotations.saving = Some(SaveTarget::Original);
+        self.annotations.save_error = None;
+        self.message.clear();
         self.next_id += 1;
         let next_id = self.next_id;
         cx.notify();
@@ -82,7 +92,7 @@ impl Reader {
             }
             .await;
             let _ = this.update_in(cx, |r, w, cx| {
-                r.annotations.saving = false;
+                r.annotations.saving = None;
                 match result {
                     Ok(Some((properties, next_draft))) => {
                         let old_store = r.markup.recovery.clone();
@@ -101,20 +111,22 @@ impl Reader {
                         r.tools = Default::default();
                         r.selection = Default::default();
                         r.dismiss_search(cx);
+                        r.message.clear();
                         r.restore_markup_draft(next_draft, cx);
-                        r.message = cleanup.map_or_else(
-                            |e| {
-                                crate::tr_format!(
-                                    "已保存到原文件。{e}",
-                                    "Saved to the original file. {e}"
-                                )
-                            },
-                            |_| tr("已保存到原文件。").into(),
-                        );
-                        cx.emit(TabRequest::AnnotationsChanged(false));
+                        let mut message = tr("已保存到原文件。").to_owned();
+                        if let Err(error) = cleanup {
+                            message.push(' ');
+                            message.push_str(&error);
+                        }
+                        if !r.message.is_empty() {
+                            message.push(' ');
+                            message.push_str(&r.message);
+                        }
+                        r.message = message;
+                        cx.emit(TabRequest::AnnotationsChanged(r.annotations_dirty()));
                     }
                     Ok(None) => {}
-                    Err(e) => r.message = crate::tr_format!("保存失败：{e}", "Could not save: {e}"),
+                    Err(e) => r.annotations.save_error = Some(e),
                 }
                 cx.notify();
             });

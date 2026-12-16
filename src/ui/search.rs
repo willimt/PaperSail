@@ -2,14 +2,33 @@ use super::{Colors, Reader};
 use crate::i18n::tr;
 use crate::{
     find_input::{FindInput, QueryChanged},
-    pdf::{MAX_SEARCH_HITS, SearchHit, SearchOptions, SearchRect},
+    pdf::{MAX_SEARCH_HITS, SearchHit, SearchOptions, SearchRect, selection::TextSelection},
 };
 use gpui::{prelude::*, *};
+use order::SearchOrder;
 use std::time::{Duration, Instant};
+mod order;
 mod results;
 
 pub(super) const BAR_HEIGHT: f32 = 42.;
 pub(super) const RESULTS_WIDTH: f32 = 264.;
+
+fn compact_filters(width: Pixels, rem: Pixels) -> bool {
+    // Leave room for the query, navigation, and a full match counter before
+    // expanding the two filter buttons from their short labels.
+    width < px(380.) + rem * 15.
+}
+
+fn selected_query(selection: &TextSelection) -> Option<String> {
+    // A query is editable and copyable. Respect the same permission as Ctrl+C
+    // and don't silently replace the previous query with a clipped paragraph.
+    let text = &selection.text;
+    if !selection.can_copy || text.chars().take(257).count() > 256 || text.contains('\0') {
+        return None;
+    }
+    let query = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!query.is_empty()).then_some(query)
+}
 
 pub(super) fn paint_hit(
     bounds: Bounds<Pixels>,
@@ -41,6 +60,12 @@ pub(super) fn paint_hit(
     }
 }
 
+struct PendingStep {
+    backwards: bool,
+    interaction: u64,
+    scroll: Point<Pixels>,
+}
+
 pub(super) struct SearchState {
     pub(super) input: Entity<FindInput>,
     pub(super) visible: bool,
@@ -48,7 +73,11 @@ pub(super) struct SearchState {
     pub(super) results_open: bool,
     options: SearchOptions,
     results_scroll: UniformListScrollHandle,
+    order: SearchOrder,
     selected: usize,
+    pending_step: Option<PendingStep>,
+    selection_hint: Option<(usize, SearchRect)>,
+    last_jump: Option<u64>,
     pub(super) generation: u64,
     scanned: usize,
     skipped: usize,
@@ -74,7 +103,11 @@ impl SearchState {
             results_open: false,
             options: SearchOptions::default(),
             results_scroll: UniformListScrollHandle::new(),
+            order: SearchOrder::default(),
             selected: 0,
+            pending_step: None,
+            selection_hint: None,
+            last_jump: None,
             generation: 0,
             scanned: 0,
             skipped: 0,
@@ -90,6 +123,7 @@ impl SearchState {
         self.generation += 1;
         self.hits.clear();
         self.selected = 0;
+        self.pending_step = None;
         self.results_scroll = UniformListScrollHandle::new();
         self.scanned = 0;
         self.skipped = 0;
@@ -98,12 +132,23 @@ impl SearchState {
         self.error = None;
     }
 
-    fn status(&self, count: usize) -> String {
+    fn show_selected_row(&self) {
+        if self.results_open && !self.hits.is_empty() {
+            self.results_scroll.scroll_to_item(
+                self.order.row(self.selected, self.hits.len()),
+                ScrollStrategy::Center,
+            );
+        }
+    }
+
+    fn status(&self, count: usize, compact: bool) -> String {
         if let Some(error) = self.error {
-            return tr(error).to_owned();
+            return tr(if compact { "查找失败" } else { error }).into();
         }
         let mut text = if self.hits.is_empty() {
-            if self.running {
+            if self.running && compact {
+                tr("查找中…").into()
+            } else if self.running {
                 crate::tr_format!(
                     "正在查找  {} / {} 页",
                     "Searching pages: {} / {}",
@@ -111,7 +156,12 @@ impl SearchState {
                     count
                 )
             } else if self.scanned > 0 && self.skipped == self.scanned {
-                return tr("所有页面均未能完成查找").into();
+                return tr(if compact {
+                    "查找失败"
+                } else {
+                    "所有页面均未能完成查找"
+                })
+                .into();
             } else if self.scanned > 0 {
                 tr("未找到匹配项").to_owned()
             } else {
@@ -119,18 +169,27 @@ impl SearchState {
             }
         } else {
             let suffix = if self.limited { "+" } else { "" };
-            let mut hits = format!("{} / {}{suffix}", self.selected + 1, self.hits.len());
+            let separator = if compact { "/" } else { " / " };
+            let mut hits = format!(
+                "{}{separator}{}{suffix}",
+                self.order.row(self.selected, self.hits.len()) + 1,
+                self.hits.len()
+            );
             if self.running {
-                hits.push_str(tr(" · 查找中"));
+                hits.push_str(if compact { "…" } else { tr(" · 查找中") });
             }
             hits
         };
         if self.skipped > 0 {
-            text.push_str(&crate::tr_format!(
-                " · {} 页未查找",
-                " · Pages skipped: {}",
-                self.skipped
-            ));
+            if compact {
+                text.push_str(" !");
+            } else {
+                text.push_str(&crate::tr_format!(
+                    " · {} 页未查找",
+                    " · Pages skipped: {}",
+                    self.skipped
+                ));
+            }
         }
         text
     }
@@ -138,15 +197,32 @@ impl SearchState {
 
 impl Reader {
     pub(super) fn show_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.opening || self.count == 0 || !self.prepare_tool_panel(cx) {
+        if self.opening || self.count == 0 || !self.prepare_reader_overlay(cx) {
             return;
         }
+        // Moving the document invalidates a stroke in progress, but the drawing
+        // tool can stay active while navigating search results.
+        self.cancel_interrupted_stroke(cx);
         self.dismiss_doc_tools();
-        if !self.search.visible {
-            self.search.visible = true;
+        let opening = !self.search.visible;
+        self.search.visible = true;
+        let input = self.search.input.focus_handle(cx);
+        if !input.is_focused(window)
+            && let Some(selection) = self.selection.result.as_ref()
+            && let Some((page, runs)) = selection.pages.first()
+            && self.visible.contains(page)
+            && let Some(value) = selected_query(selection)
+        {
+            self.search.selection_hint = runs.first().map(|run| (*page, run.ink));
+            self.selection = Default::default();
+            // set_value emits QueryChanged, which starts a single search.
+            self.search
+                .input
+                .update(cx, |input, cx| input.set_value(&value, cx));
+        } else if opening {
             self.start_search(cx);
         }
-        window.focus(&self.search.input.focus_handle(cx));
+        window.focus(&input);
         self.search
             .input
             .update(cx, |input, cx| input.select_all(cx));
@@ -156,6 +232,8 @@ impl Reader {
     pub(super) fn dismiss_search(&mut self, cx: &mut Context<Self>) {
         self.search.visible = false;
         self.search.results_open = false;
+        self.search.selection_hint = None;
+        self.search.last_jump = None;
         self.search.reset();
         if let Some(reference) = &mut self.reference {
             reference.hit_rects.clear();
@@ -193,19 +271,21 @@ impl Reader {
         let generation = self.search.generation;
         let options = self.search.options;
         let pages = self.count;
+        let hint = self.search.selection_hint.take();
+        let first_page = hint.map_or(self.page, |(page, _)| page).min(pages - 1);
+        self.search.order = SearchOrder::starting_at(first_page);
         let pause = cx.background_executor().timer(Duration::from_millis(180));
-        const BATCH_PAGES: usize = 16;
         self.search.task = Some(cx.spawn(async move |reader, cx| {
             pause.await;
             let mut last_refresh = Instant::now();
-            let mut next_page = 0usize;
-            while next_page < pages {
+            loop {
                 let Ok(Some(reply)) = reader.update(cx, |r, _| {
                     (r.document_id == document && r.search.generation == generation).then(|| {
+                        let batch = r.search.order.batch(r.search.scanned, pages);
                         r.worker.search_batch(
                             document,
-                            next_page,
-                            BATCH_PAGES,
+                            batch.start,
+                            batch.len(),
                             query.clone(),
                             options,
                             MAX_SEARCH_HITS - r.search.hits.len(),
@@ -217,14 +297,13 @@ impl Reader {
                 let result = reply.await;
                 let keep_searching = reader.update(cx, |r, cx| {
                     if r.document_id != document || r.search.generation != generation {
-                        return None;
+                        return false;
                     }
                     let first_new = r.search.hits.len();
-                    let mut advanced_to = next_page;
                     match result {
-                        Ok(Ok(batch)) => {
+                        Ok(Ok(batch)) if !batch.is_empty() => {
+                            r.search.scanned += batch.len();
                             for (page, outcome) in batch {
-                                advanced_to = page + 1;
                                 match outcome {
                                     Ok(matches) => {
                                         r.search.limited |= matches.truncated;
@@ -236,33 +315,49 @@ impl Reader {
                                 }
                             }
                         }
-                        Ok(Err(_)) => {
+                        Ok(_) => {
                             r.search.skipped += 1;
-                            advanced_to = (next_page + 1).min(pages);
+                            r.search.scanned += 1;
                         }
                         Err(_) => r.search.error = Some("PDF 工作线程已停止"),
                     }
-                    r.search.scanned = advanced_to.max(r.search.scanned);
                     let first_match = first_new == 0 && !r.search.hits.is_empty();
                     if first_match
                         && r.interaction_generation == interaction
                         && r.scroll.offset() == scroll_at_start
                     {
+                        if let Some(sheet) = r.layout.sheets.get(first_page) {
+                            let top = (-f32::from(scroll_at_start.y) - sheet.top) / sheet.height;
+                            r.search.selected = order::initial_hit(
+                                &r.search.hits,
+                                first_page,
+                                top,
+                                hint.map(|(_, rect)| rect),
+                            );
+                        }
                         r.reveal_search_hit(cx);
                     }
                     let done = r.search.scanned >= pages
                         || r.search.error.is_some()
                         || (r.search.hits.len() == MAX_SEARCH_HITS && r.search.limited);
                     r.search.running = !done;
+                    if done && r.search.order.finish(&r.search.hits) {
+                        r.search.show_selected_row();
+                    }
+                    if let Some(step) = r.search.pending_step.take()
+                        && r.interaction_generation == step.interaction
+                        && r.scroll.offset() == step.scroll
+                    {
+                        r.step_search(step.backwards, cx);
+                    }
                     if first_match || done || last_refresh.elapsed() >= Duration::from_millis(70) {
                         last_refresh = Instant::now();
                         cx.notify();
                     }
-                    (!done).then_some(advanced_to)
+                    !done
                 });
-                match keep_searching {
-                    Ok(Some(next)) if next > next_page => next_page = next,
-                    _ => break,
+                if !matches!(keep_searching, Ok(true)) {
+                    break;
                 }
             }
         }));
@@ -270,19 +365,23 @@ impl Reader {
 
     pub(super) fn step_search(&mut self, backwards: bool, cx: &mut Context<Self>) {
         let count = self.search.hits.len();
-        if count == 0 {
-            return;
+        if let Some(index) =
+            order::adjacent_hit(self.search.selected, count, self.search.running, backwards)
+        {
+            self.search.selected = index;
+            self.reveal_search_hit(cx);
+        } else if count > 0 {
+            // Keep just one request, and abandon it on manual navigation.
+            self.search.pending_step = Some(PendingStep {
+                backwards,
+                interaction: self.interaction_generation,
+                scroll: self.scroll.offset(),
+            });
         }
-        self.search.selected = if backwards {
-            self.search.selected.checked_sub(1).unwrap_or(count - 1)
-        } else {
-            (self.search.selected + 1) % count
-        };
-        self.reveal_search_hit(cx);
-        cx.notify();
     }
 
     fn reveal_search_hit(&mut self, cx: &mut Context<Self>) {
+        self.search.pending_step = None;
         let Some(&(page, ref hit)) = self.search.hits.get(self.search.selected) else {
             return;
         };
@@ -292,9 +391,27 @@ impl Reader {
         let Some(sheet) = self.layout.sheets.get(page) else {
             return;
         };
-        let Some(mut position) = self.current_position() else {
+        let Some(origin) = self.current_position() else {
             return;
         };
+        self.search.show_selected_row();
+        // Don't shift the text under the reader for every visible hit.
+        let offset = self.scroll.offset();
+        let left = sheet.screen_left(self.viewport_width, -f32::from(offset.x));
+        let top = sheet.top + f32::from(offset.y);
+        if self.page == page
+            && self.pending_position.is_none()
+            && hit.rects.iter().all(|r| {
+                left + r.left * sheet.width >= 0.
+                    && left + r.right * sheet.width <= self.viewport_width
+                    && top + r.top * sheet.height >= 0.
+                    && top + r.bottom * sheet.height <= self.viewport_height
+            })
+        {
+            cx.notify();
+            return;
+        }
+        let mut position = origin;
         let y = (sheet.top + rect.top * sheet.height - self.viewport_height * 0.32)
             .clamp(0., (self.layout.height - self.viewport_height).max(0.));
         let anchor = if self.view_mode == super::viewport::ViewMode::Single {
@@ -311,23 +428,34 @@ impl Reader {
         let pan = sheet.screen_left(self.viewport_width, 0.) + rect.left * sheet.width
             - self.viewport_width * 0.25;
         position.x = self.layout.destination_x(*sheet, self.viewport_width, pan);
+        // Treat repeated searches and stepping through hits as one jump until
+        // the reader performs a separate navigation or scrolls manually.
+        if position != origin
+            && (self.search.last_jump != Some(self.interaction_generation)
+                || self.navigation_target.is_none())
+        {
+            self.remember_jump();
+        }
         self.cancel_page_interaction();
+        self.search.last_jump = Some(self.interaction_generation);
         self.pending_position = Some(position);
         self.outline.clicked = None;
         self.navigation_target = Some(page);
         self.pages_scroll
             .scroll_to_item(page, ScrollStrategy::Center);
-        if self.search.results_open {
-            self.search
-                .results_scroll
-                .scroll_to_item(self.search.selected, ScrollStrategy::Center);
-        }
         cx.notify();
     }
 
-    pub(super) fn search_bar(&self, c: Colors, cx: &Context<Self>) -> Div {
+    pub(super) fn search_bar(&self, c: Colors, window: &Window, cx: &Context<Self>) -> Div {
         let enabled = !self.search.hits.is_empty();
-        let option_button = |id, label, active, toggle: fn(&mut SearchOptions)| {
+        let compact = compact_filters(window.viewport_size().width, window.rem_size());
+        let detail = self.search.status(self.count, false);
+        let status = if compact {
+            self.search.status(self.count, true)
+        } else {
+            detail.clone()
+        };
+        let option_button = |id, label, short, active, toggle: fn(&mut SearchOptions)| {
             self.header_control(
                 id,
                 label,
@@ -340,12 +468,20 @@ impl Reader {
                 },
                 cx,
             )
-            .px(px(6.))
+            .when(compact, |d| d.w(px(36.)))
+            .when(!compact, |d| d.px(px(6.)))
+            .min_h(rems(1.25))
             .text_xs()
             .whitespace_nowrap()
-            .child(SharedString::new_static(label))
+            .when(compact && short == "ab", |d| d.underline())
+            .child(SharedString::new_static(if compact {
+                short
+            } else {
+                label
+            }))
         };
         div()
+            .relative()
             .h(px(BAR_HEIGHT))
             .flex_none()
             .px(px(10.))
@@ -355,18 +491,35 @@ impl Reader {
             .bg(c.panel)
             .border_b_1()
             .border_color(c.line)
+            .when(self.search.running && self.search.scanned > 0, |bar| {
+                bar.child(
+                    div()
+                        .absolute()
+                        .bottom_0()
+                        .left_0()
+                        .h(px(2.))
+                        .w(relative(self.search.scanned as f32 / self.count as f32))
+                        .bg(c.accent),
+                )
+            })
             .child(
                 div()
                     .h(px(28.))
+                    .min_h(rems(1.25))
                     .flex()
                     .items_center()
                     .gap(px(6.))
                     .w(px(272.))
-                    .min_w(px(60.))
-                    .px_2()
+                    .min_w(px(144.))
+                    .pl(px(8.))
+                    .pr(px(4.))
                     .bg(c.paper)
                     .border_1()
-                    .border_color(c.line)
+                    .border_color(if self.search.input.focus_handle(cx).is_focused(window) {
+                        c.accent
+                    } else {
+                        c.line
+                    })
                     .rounded_md()
                     .text_sm()
                     .child(
@@ -376,28 +529,55 @@ impl Reader {
                             .text_color(c.muted)
                             .child("\u{e721}"),
                     )
-                    .child(div().flex_1().min_w_0().child(self.search.input.clone())),
+                    .child(div().flex_1().min_w_0().child(self.search.input.clone()))
+                    .when(!self.search.input.read(cx).value().is_empty(), |field| {
+                        field.child(
+                            self.header_control(
+                                "find-clear",
+                                tr("清空"),
+                                false,
+                                c,
+                                |r, w, cx| {
+                                    r.search.input.update(cx, |input, cx| input.clear(cx));
+                                    w.focus(&r.search.input.focus_handle(cx));
+                                },
+                                cx,
+                            )
+                            .size(px(20.))
+                            .font_family("Segoe MDL2 Assets")
+                            .text_size(rems(10. / 16.))
+                            .child("\u{e711}"),
+                        )
+                    }),
             )
             .child(option_button(
                 "find-case",
                 tr("区分大小写"),
+                "Aa",
                 self.search.options.match_case,
                 |o| o.match_case = !o.match_case,
             ))
             .child(option_button(
                 "find-whole-word",
                 tr("整词匹配"),
+                "ab",
                 self.search.options.whole_word,
                 |o| o.whole_word = !o.whole_word,
             ))
             .child(
                 div()
+                    .id("find-status")
                     .flex_1()
-                    .min_w(px(72.))
+                    .min_w((window.rem_size() * 5.5).max(px(96.)))
                     .truncate()
                     .text_xs()
                     .text_color(c.muted)
-                    .child(self.search.status(self.count)),
+                    .when(!detail.is_empty(), |d| {
+                        d.tooltip(move |_, cx| {
+                            cx.new(|_| super::tabs::HeaderTip(detail.clone(), c)).into()
+                        })
+                    })
+                    .child(status),
             )
             .when(!self.focus_mode, |bar| {
                 bar.child(self.header_button(
@@ -405,13 +585,10 @@ impl Reader {
                     None,
                     self.search.results_open,
                     c,
-                    |r, _, cx| {
+                    |r, w, cx| {
                         r.search.results_open = !r.search.results_open;
-                        if r.search.results_open && !r.search.hits.is_empty() {
-                            r.search
-                                .results_scroll
-                                .scroll_to_item(r.search.selected, ScrollStrategy::Center);
-                        }
+                        r.search.show_selected_row();
+                        w.focus(&r.search.input.focus_handle(cx));
                         cx.notify();
                     },
                     cx,
@@ -423,7 +600,10 @@ impl Reader {
                     None,
                     false,
                     c,
-                    |r, _, cx| r.step_search(true, cx),
+                    |r, w, cx| {
+                        r.step_search(true, cx);
+                        w.focus(&r.search.input.focus_handle(cx));
+                    },
                     cx,
                 )
                 .when(!enabled, |d| d.opacity(0.45)),
@@ -434,7 +614,10 @@ impl Reader {
                     None,
                     false,
                     c,
-                    |r, _, cx| r.step_search(false, cx),
+                    |r, w, cx| {
+                        r.step_search(false, cx);
+                        w.focus(&r.search.input.focus_handle(cx));
+                    },
                     cx,
                 )
                 .when(!enabled, |d| d.opacity(0.45)),
@@ -456,13 +639,9 @@ impl Reader {
             |_, _, _| (),
             move |bounds, (), window, cx| {
                 let search = &reader.read(cx).search;
-                let first = search.hits.partition_point(|(index, _)| *index < page);
-                for (offset, (_, hit)) in search.hits[first..]
-                    .iter()
-                    .take_while(|(index, _)| *index == page)
-                    .enumerate()
-                {
-                    let active = first + offset == search.selected;
+                for index in search.order.page_hits(&search.hits, page) {
+                    let hit = &search.hits[index].1;
+                    let active = index == search.selected;
                     for rect in &hit.rects {
                         paint_hit(bounds, *rect, active, window);
                     }
@@ -473,5 +652,36 @@ impl Reader {
         .inset_0()
         .size_full()
         .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TextSelection, compact_filters, px, selected_query};
+
+    #[test]
+    fn only_prefill_copyable_short_selections_and_normalize_line_breaks() {
+        let mut selection = TextSelection {
+            text: "   River\r\n  泥沙\t流域  ".into(),
+            ..Default::default()
+        };
+        assert!(selected_query(&selection).is_none());
+        selection.can_copy = true;
+        assert_eq!(
+            selected_query(&selection).as_deref(),
+            Some("River 泥沙 流域")
+        );
+        for text in ["  \r\n".into(), "x\0y".into(), "河".repeat(257)] {
+            selection.text = text;
+            assert!(selected_query(&selection).is_none());
+        }
+    }
+
+    #[test]
+    fn compact_filters_reserve_room_for_the_query_at_large_type_sizes() {
+        assert!(compact_filters(px(550.), px(16.)));
+        assert!(!compact_filters(px(720.), px(16.)));
+        assert!(compact_filters(px(720.), px(26.)));
+        assert!(!compact_filters(px(840.), px(26.)));
     }
 }

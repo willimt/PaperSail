@@ -437,68 +437,78 @@ pub fn download_typst(
 ) -> Result<PathBuf, String> {
     let tools_dir = data_tools_dir()?;
     fs::create_dir_all(&tools_dir).map_err(|e| e.to_string())?;
-    let dest_exe = tools_dir.join("typst.exe");
+    // Closing and reopening a converter can leave the first download winding
+    // down. Never share staging names between two downloads in one process.
+    let mut zip = tempfile::tempfile_in(&tools_dir).map_err(|e| e.to_string())?;
+    let http_opts = super::http::HttpRequestOptions {
+        user_agent: "PaperSail",
+        accept: None,
+        max_bytes: 64 * 1024 * 1024,
+        timeouts_ms: (10000, 15000, 15000, 30000),
+        bypass_proxy_for_loopback: false,
+        disallow_private_targets: false,
+    };
+    super::http::download_to_writer(
+        TYPST_DOWNLOAD_URL,
+        &http_opts,
+        cancel,
+        on_progress,
+        &mut zip,
+    )?;
+    install_typst_archive(zip, &tools_dir, TYPST_EXE_SHA256, cancel)
+}
 
-    let stage_zip = tools_dir.join(format!(".typst-{}.zip.part", std::process::id()));
-    let stage_exe = tools_dir.join(format!(".typst-{}.exe.part", std::process::id()));
-    let _ = fs::remove_file(&stage_zip);
-    let _ = fs::remove_file(&stage_exe);
-
-    let result = (|| -> Result<PathBuf, String> {
-        {
-            let mut zip_writer = fs::File::create(&stage_zip).map_err(|e| e.to_string())?;
-            let http_opts = super::http::HttpRequestOptions {
-                user_agent: "PaperSail",
-                accept: None,
-                max_bytes: 64 * 1024 * 1024,
-                timeouts_ms: (10000, 15000, 15000, 30000),
-                bypass_proxy_for_loopback: false,
-                disallow_private_targets: false,
-            };
-            super::http::download_to_writer(
-                TYPST_DOWNLOAD_URL,
-                &http_opts,
-                cancel,
-                on_progress,
-                &mut zip_writer,
-            )?;
+#[cfg(windows)]
+fn install_typst_archive(
+    zip: impl Read + std::io::Seek,
+    tools_dir: &Path,
+    digest: &str,
+    cancel: &AtomicBool,
+) -> Result<PathBuf, String> {
+    let mut archive = ZipArchive::new(zip).map_err(|e| e.to_string())?;
+    let check_cancel = || {
+        if cancel.load(Ordering::Relaxed) {
+            Err(crate::tr_format!("已取消下载。", "Download cancelled."))
+        } else {
+            Ok(())
         }
-
-        let zip_file = fs::File::open(&stage_zip).map_err(|e| e.to_string())?;
-        let mut archive = ZipArchive::new(zip_file).map_err(|e| e.to_string())?;
-        let mut found = false;
-        for i in 0..archive.len() {
-            let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
-            if entry.is_dir() {
-                continue;
-            }
-            let name = entry.name().replace('\\', "/");
-            if name == "typst.exe" || name.ends_with("/typst.exe") {
-                let mut out = fs::File::create(&stage_exe).map_err(|e| e.to_string())?;
-                std::io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
-                out.flush().map_err(|e| e.to_string())?;
-                found = true;
+    };
+    for i in 0..archive.len() {
+        check_cancel()?;
+        let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
+        let name = entry.name().replace('\\', "/");
+        if entry.is_dir() || !(name == "typst.exe" || name.ends_with("/typst.exe")) {
+            continue;
+        }
+        let mut out = tempfile::NamedTempFile::new_in(tools_dir).map_err(|e| e.to_string())?;
+        let mut bytes = 0;
+        let mut buf = [0; 32768];
+        loop {
+            check_cancel()?;
+            let n = entry.read(&mut buf).map_err(|e| e.to_string())?;
+            if n == 0 {
                 break;
             }
+            bytes += n;
+            if bytes > 256 * 1024 * 1024 {
+                return Err(crate::tr_format!(
+                    "解压后的 typst.exe 过大。",
+                    "Extracted typst.exe is too large."
+                ));
+            }
+            out.write_all(&buf[..n]).map_err(|e| e.to_string())?;
         }
-        if !found {
-            return Err(crate::tr_format!(
-                "下载包中未找到 typst.exe。",
-                "typst.exe was not found in the downloaded archive."
-            ));
-        }
-
-        verify_sha256_file(&stage_exe, TYPST_EXE_SHA256)?;
-        if dest_exe.exists() {
-            let _ = fs::remove_file(&dest_exe);
-        }
-        fs::rename(&stage_exe, &dest_exe).map_err(|e| e.to_string())?;
-        Ok(dest_exe.clone())
-    })();
-
-    let _ = fs::remove_file(&stage_zip);
-    let _ = fs::remove_file(&stage_exe);
-    result
+        out.flush().map_err(|e| e.to_string())?;
+        verify_sha256_file(out.path(), digest)?;
+        check_cancel()?;
+        let dest = tools_dir.join("typst.exe");
+        out.persist(&dest).map_err(|e| e.to_string())?;
+        return Ok(dest);
+    }
+    Err(crate::tr_format!(
+        "下载包中未找到 typst.exe。",
+        "typst.exe was not found in the downloaded archive."
+    ))
 }
 
 #[cfg(not(windows))]
@@ -545,6 +555,35 @@ error: unknown variable: foo
         assert_eq!(diags[1].file.as_deref(), Some("doc.typ"));
         assert_eq!(diags[1].line, Some(44));
         assert_eq!(diags[1].column, Some(9));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn interrupted_or_invalid_download_preserves_the_previous_installation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let dest = dir.join("typst.exe");
+        fs::write(&dest, b"old").unwrap();
+        let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        writer
+            .start_file(
+                "release/typst.exe",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+        writer.write_all(b"updated").unwrap();
+        let archive = writer.finish().unwrap();
+        let digest = sha256_hex(b"updated");
+        let cancel = AtomicBool::new(true);
+        assert!(install_typst_archive(archive.clone(), dir, &digest, &cancel).is_err());
+        cancel.store(false, Ordering::Relaxed);
+        assert!(install_typst_archive(archive.clone(), dir, "bad digest", &cancel).is_err());
+        assert_eq!(fs::read(&dest).unwrap(), b"old");
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 1);
+        let saved = install_typst_archive(archive, dir, &digest, &cancel).unwrap();
+        assert_eq!(saved, dest);
+        assert_eq!(fs::read(&dest).unwrap(), b"updated");
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 1);
     }
 
     #[test]

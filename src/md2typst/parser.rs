@@ -1,5 +1,5 @@
 use super::frontmatter::parse_frontmatter;
-use super::{DocumentMetadata, FileInspection, format_today_cn};
+use super::{DocumentMetadata, FileInspection, LayoutOverrides, format_today_cn};
 use comrak::nodes::{AlertType, AstNode, ListType, NodeValue, TableAlignment};
 use comrak::{Arena, Options, parse_document};
 use std::collections::{HashMap, HashSet};
@@ -499,7 +499,12 @@ pub fn inspect_markdown(markdown_text: &str, file_path: &Path) -> FileInspection
         file_path: file_path.to_path_buf(),
         file_name,
         metadata,
-        has_frontmatter: fm.has_frontmatter,
+        layout_overrides: LayoutOverrides {
+            show_cover: fm.show_cover.is_some(),
+            show_toc: fm.show_toc.is_some(),
+            toc_depth: fm.toc_depth.is_some(),
+            shift_headings: fm.shift_headings.is_some(),
+        },
         mermaid_count,
         image_count,
         word_count,
@@ -1844,6 +1849,34 @@ pub fn compile_markdown_to_typst_with_nonce(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn template_switch_respects_individual_layout_overrides() {
+        let mut inspected = inspect_markdown(
+            "---\ntitle: Title\nshow_toc: true\ntocDepth: 4\n---\nBody",
+            Path::new("notes.md"),
+        );
+        let brief = crate::md2typst::TemplateDefaults {
+            show_cover: false,
+            show_toc: false,
+            shift_headings: false,
+            ..Default::default()
+        };
+        let meta = &mut inspected.metadata;
+        let overrides = &mut inspected.layout_overrides;
+        overrides.apply_defaults(meta, &brief);
+        assert!(!meta.show_cover);
+        assert!(meta.show_toc);
+        assert_eq!(meta.toc_depth, 4);
+        assert!(!meta.shift_headings);
+        meta.shift_headings = true;
+        overrides.shift_headings = true;
+        overrides.apply_defaults(meta, &brief);
+        assert!(meta.shift_headings);
+        overrides.apply_defaults(meta, &Default::default());
+        assert!(meta.show_cover);
+        assert_eq!(meta.toc_depth, 4);
+    }
 
     #[test]
     fn shifts_headings_and_converts_review_nav() {

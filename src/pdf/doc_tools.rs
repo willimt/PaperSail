@@ -1,8 +1,5 @@
 use super::*;
 use crate::i18n::tr;
-use same_file::Handle;
-use std::io;
-use tempfile::NamedTempFile;
 pub(crate) mod forms;
 mod outlines;
 pub(crate) mod print;
@@ -17,11 +14,11 @@ pub(crate) enum Job {
         pages: Vec<usize>,
         rotation: i32,
         append: Vec<PathBuf>,
-        path: PathBuf,
+        output: OutputTarget,
     },
     Fill {
         updates: Vec<(usize, Vec<(i32, forms::FieldValue)>)>,
-        path: PathBuf,
+        output: OutputTarget,
     },
 }
 pub(crate) fn page_range(text: &str, count: usize) -> Result<Vec<usize>, String> {
@@ -61,82 +58,9 @@ pub(crate) fn page_range(text: &str, count: usize) -> Result<Vec<usize>, String>
     }
     Ok(result)
 }
-fn existing(path: &Path) -> Result<Option<Handle>, String> {
-    match Handle::from_path(path) {
-        Ok(h) => Ok(Some(h)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e.to_string()),
-    }
-}
 
-fn open_handles<'a>(
-    open: impl Iterator<Item = &'a PdfDocument>,
-) -> Result<Vec<(PathBuf, Handle)>, String> {
-    let mut protected = Vec::new();
-    for d in open {
-        let handle = d
-            ._memory
-            ._file
-            .try_clone()
-            .and_then(Handle::from_file)
-            .map_err(|e| e.to_string())?;
-        protected.push((d.path.clone(), handle));
-    }
-    Ok(protected)
-}
-
-struct OutputTarget {
-    path: PathBuf,
-    old: Option<Handle>,
-}
-impl OutputTarget {
-    fn new(path: &Path, protected: &[(PathBuf, Handle)]) -> Result<Self, String> {
-        let target = Self {
-            path: path.to_owned(),
-            old: existing(path)?,
-        };
-        target.check_open(protected)?;
-        Ok(target)
-    }
-    fn check_open(&self, protected: &[(PathBuf, Handle)]) -> Result<(), String> {
-        for (p, handle) in protected {
-            if crate::session::same_path(p, &self.path) || self.old.as_ref() == Some(handle) {
-                return Err(tr("输出文件与打开的文档或合并源文件相同，请选择新名称。").into());
-            }
-        }
-        Ok(())
-    }
-    fn write(
-        self,
-        canceled: &impl Fn() -> bool,
-        write: &mut dyn FnMut(&mut File) -> Result<(), String>,
-    ) -> Result<String, String> {
-        let path = self.path.as_path();
-        let old = self.old;
-        let mut temp = NamedTempFile::new_in(path.parent().ok_or(tr("输出路径无效"))?)
-            .map_err(|e| e.to_string())?;
-        write(temp.as_file_mut())?;
-        temp.as_file_mut().sync_all().map_err(|e| e.to_string())?;
-        if canceled() {
-            return Err(tr("操作已取消").into());
-        }
-        if existing(path)? != old {
-            return Err(tr("输出目标已变化，请重新选择文件").into());
-        }
-        let replace = old.is_some();
-        drop(old);
-        if replace {
-            temp.persist(path)
-        } else {
-            temp.persist_noclobber(path)
-        }
-        .map_err(|e| crate::tr_format!("保存失败：{}", "Could not save: {}", e.error))?;
-        Ok(crate::tr_format!(
-            "已保存：{}",
-            "Saved to {}",
-            path.display()
-        ))
-    }
+fn saved_message(path: &Path) -> String {
+    crate::tr_format!("已保存：{}", "Saved to {}", path.display())
 }
 
 impl PdfDocument {
@@ -160,22 +84,13 @@ impl PdfDocument {
         canceled: impl Fn() -> bool,
     ) -> Result<String, String> {
         let engine = PdfEngine(self.runtime.clone());
-        let source = snapshot
-            .map(|p| engine.open(p, self.password.as_ref().and_then(|p| p.to_str().ok())))
-            .transpose()?;
+        let source = match snapshot {
+            Some(path) => Some(engine.open(path, self.password_str())?),
+            None if matches!(job, Job::Assemble { .. }) => Some(self.working_copy()?),
+            None => None,
+        };
         let doc = source.as_ref().unwrap_or(self);
         let api = &doc.runtime.api;
-        let mut protected = open_handles(open)?;
-        if let Job::Assemble { append, .. } = &job {
-            for p in append {
-                protected.push((p.clone(), Handle::from_path(p).map_err(|e| e.to_string())?));
-            }
-        }
-        let output = |path: &Path,
-                      write: &mut dyn FnMut(&mut File) -> Result<(), String>|
-         -> Result<String, String> {
-            OutputTarget::new(path, &protected)?.write(&canceled, write)
-        };
         match job {
             Job::Split { pages, folder } => {
                 doc.permission(8 | 1024, tr("文档权限禁止拆分页面"))?;
@@ -243,7 +158,7 @@ impl PdfDocument {
                 pages,
                 rotation,
                 append,
-                path,
+                output,
             } => {
                 doc.permission(8 | 1024, tr("文档权限不允许整理页面"))?;
                 if pages.is_empty() || pages.iter().any(|&p| p >= doc.count) {
@@ -269,25 +184,15 @@ impl PdfDocument {
                     }
                     Ok(())
                 };
-                output(&path, &mut |file| {
+                let saved = output.write(open, &append, &canceled, |file| {
                     // Identity order can preserve all catalog objects and encryption.
                     if append.is_empty() && pages.iter().copied().eq(0..doc.count) {
-                        let copy;
-                        let target = if source.is_some() {
-                            doc
-                        } else {
-                            copy = engine.open(
-                                &self.path,
-                                self.password.as_ref().and_then(|p| p.to_str().ok()),
-                            )?;
-                            &copy
-                        };
                         if rotation != 0 {
                             for &p in &pages {
-                                rotate(target.handle.raw, p)?;
+                                rotate(doc.handle.raw, p)?;
                             }
                         }
-                        return highlights::save_document(api, target.handle.raw, file, true);
+                        return highlights::save_document(api, doc.handle.raw, file, true);
                     }
                     let raw = unsafe { (api.FPDF_CreateNewDocument)() };
                     if raw.is_null() {
@@ -347,14 +252,15 @@ impl PdfDocument {
                         count += other.count;
                     }
                     outline.save(api, dest.raw, file)
-                })
+                })?;
+                Ok(saved_message(&saved))
             }
-            Job::Fill { updates, path } => {
+            Job::Fill { updates, output } => {
                 if source.is_none() {
                     return Err(tr("缺少独立工作副本").into());
                 }
                 doc.permission(256 | 32, tr("文档权限不允许填写表单"))?;
-                output(&path, &mut |file| {
+                let saved = output.write(open, &[], &canceled, |file| {
                     for (page, values) in &updates {
                         if canceled() {
                             return Err(tr("操作已取消").into());
@@ -362,7 +268,8 @@ impl PdfDocument {
                         forms::fill(doc, *page, values)?;
                     }
                     highlights::save_document(api, doc.handle.raw, file, true)
-                })
+                })?;
+                Ok(saved_message(&saved))
             }
         }
     }
@@ -375,6 +282,33 @@ pub(super) fn check_workflows(engine: &PdfEngine, source: &PdfDocument) {
     let run = |d: &PdfDocument, s: Option<&Path>, job: Job| {
         d.run_document_tool(s, job, std::iter::once(d), || false)
     };
+    // Rotating the full document must neither mutate the live reader nor
+    // accidentally use a different file now occupying the original path.
+    let input = tmp.path().join("input.pdf");
+    std::fs::copy(&source.path, &input).unwrap();
+    let live = engine.open(&input, None).unwrap();
+    std::fs::rename(&input, tmp.path().join("moved.pdf")).unwrap();
+    std::fs::write(&input, b"replaced file").unwrap();
+    let rotated = tmp.path().join("rotated.pdf");
+    let (w, h) = live.page_size(0).unwrap();
+    run(
+        &live,
+        None,
+        Job::Assemble {
+            pages: (0..live.count).collect(),
+            rotation: 1,
+            append: Vec::new(),
+            output: OutputTarget::capture(&rotated).unwrap(),
+        },
+    )
+    .unwrap();
+    assert_eq!(live.page_size(0).unwrap(), (w, h));
+    assert_eq!(
+        engine.open(&rotated, None).unwrap().page_size(0).unwrap(),
+        (h, w)
+    );
+    assert_eq!(std::fs::read(&input).unwrap(), b"replaced file");
+
     let out = tmp.path().join("pages.pdf");
     let pages = vec![1, 0, 0];
     run(
@@ -384,7 +318,7 @@ pub(super) fn check_workflows(engine: &PdfEngine, source: &PdfDocument) {
             pages,
             rotation: 1,
             append: vec![source.path.clone()],
-            path: out.clone(),
+            output: OutputTarget::capture(&out).unwrap(),
         },
     )
     .unwrap();
@@ -470,7 +404,7 @@ pub(super) fn check_workflows(engine: &PdfEngine, source: &PdfDocument) {
         Some(&src),
         Job::Fill {
             updates: forms::edits::FormEdits::restore(d.count, updates, Vec::new()).updates(),
-            path: copy.clone(),
+            output: OutputTarget::capture(&copy).unwrap(),
         },
     )
     .unwrap();
@@ -515,7 +449,7 @@ pub(super) fn check_workflows(engine: &PdfEngine, source: &PdfDocument) {
         Some(&shared_path),
         Job::Fill {
             updates: edits.updates(),
-            path: saved.clone(),
+            output: OutputTarget::capture(&saved).unwrap(),
         },
     )
     .unwrap();
@@ -548,6 +482,7 @@ pub(super) fn check_workflows(engine: &PdfEngine, source: &PdfDocument) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn ranges_preserve_order_duplicates_and_validate_every_page() {
         assert_eq!(page_range("3-1, 2，4", 4).unwrap(), [2, 1, 0, 1, 3]);

@@ -1,15 +1,16 @@
 use super::Reader;
 use crate::find_input::{FindInput, QueryChanged};
 use crate::i18n::{Language, language, tr};
-use crate::md2typst::frontmatter::update_frontmatter;
+use crate::md2typst::frontmatter::{HeaderRevision, header_revision, write_frontmatter};
 use crate::md2typst::mermaid::MermaidSession;
 use crate::md2typst::parser::inspect_markdown;
 use crate::md2typst::pipeline::run_conversion_pipeline_with_mermaid;
 use crate::md2typst::templates::TemplateManager;
 use crate::md2typst::typst::{check_typst_version, download_typst, resolve_typst_binary};
 use crate::md2typst::{
-    ConversionOptions, ConversionResult, DiagnosticItem, DocumentMetadata, EventLevel, StageEvent,
-    StageKind, TemplateConfig, TypstSource, TypstStatus, is_markdown_path,
+    ConversionOptions, ConversionOutcome, ConversionResult, DocumentMetadata, EventLevel,
+    LayoutOverrides, StageEvent, StageKind, TemplateConfig, TypstSource, TypstStatus,
+    is_markdown_path,
 };
 use crate::preferences::{MarkdownPreferences, Preferences};
 use crate::settings_ui::{
@@ -28,9 +29,11 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+mod batch;
 mod logs;
 mod metadata;
 mod templates;
+use batch::{Batch, OutputPlan, Scope};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ActiveTab {
@@ -39,28 +42,56 @@ pub(super) enum ActiveTab {
     Logs,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum QueueStatus {
-    Pending,
-    Running,
-    Done,
-    Failed,
-}
-
 #[derive(Clone)]
 pub(super) struct QueuedFile {
     pub(super) path: PathBuf,
     pub(super) file_name: String,
     pub(super) metadata: DocumentMetadata,
-    pub(super) has_frontmatter: bool,
+    layout_overrides: LayoutOverrides,
+    source_header: HeaderRevision,
+    write_pending: Option<Arc<()>>,
     pub(super) mermaid_count: usize,
     pub(super) image_count: usize,
-    pub(super) status: QueueStatus,
     pub(super) last_result: Option<ConversionResult>,
+    outputs: Vec<PathBuf>,
+}
+
+impl QueuedFile {
+    // Changing folders or retrying a failed conversion does not relinquish
+    // this row's earlier results. Removing the row releases all of them.
+    fn record_result(&mut self, result: ConversionResult) {
+        for path in result
+            .pdf_path
+            .iter()
+            .chain(result.typ_path.as_ref().or(result.assets_dir.as_ref()))
+        {
+            if !self
+                .outputs
+                .iter()
+                .any(|p| crate::session::same_path(p, path))
+            {
+                self.outputs.push(path.clone());
+            }
+        }
+        self.last_result = Some(result);
+    }
+}
+
+// Removing an earlier row shifts the same document left. Only removing the
+// active row should select a neighbor (next, then previous at the end).
+fn selection_after_removal(selected: usize, removed: usize, remaining: usize) -> usize {
+    if removed < selected {
+        selected - 1
+    } else {
+        selected.min(remaining.saturating_sub(1))
+    }
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct ThemeColors {
+    pub(super) compact: bool,
+    dark: bool,
+    custom: bool,
     pub(super) paper: u32,
     pub(super) panel: u32,
     pub(super) ink: u32,
@@ -79,6 +110,9 @@ impl ThemeColors {
         ));
         let p = prefs.palette.resolve(&prefs.custom_theme, dark);
         Self {
+            compact: window.viewport_size().width < px(236.) + window.rem_size() * 26.,
+            dark,
+            custom: prefs.palette == crate::preferences::Palette::Custom,
             paper: p.paper,
             panel: p.panel,
             ink: p.ink,
@@ -108,11 +142,9 @@ pub(crate) struct MarkdownWindow {
     inspecting_count: usize,
     pub(super) downloading_typst: bool,
     pub(super) download_progress: Option<(u64, Option<u64>)>,
-    pub(super) converting: bool,
+    batch: Option<Batch>,
     pub(super) cancel_flag: Arc<AtomicBool>,
     pub(super) logs: Vec<StageEvent>,
-    pub(super) diagnostics: Vec<DiagnosticItem>,
-    pub(super) last_result: Option<ConversionResult>,
     pub(super) status_message: String,
     pub(super) title_input: Entity<FindInput>,
     pub(super) subtitle_input: Entity<FindInput>,
@@ -268,11 +300,9 @@ impl MarkdownWindow {
             inspecting_count: 0,
             downloading_typst: false,
             download_progress: None,
-            converting: false,
+            batch: None,
             cancel_flag: Arc::new(AtomicBool::new(false)),
             logs: Vec::new(),
-            diagnostics: Vec::new(),
-            last_result: None,
             status_message: init_tpl_err.unwrap_or_else(|| tr("就绪").into()),
             title_input,
             subtitle_input,
@@ -355,6 +385,9 @@ impl MarkdownWindow {
     }
 
     pub(super) fn add_files(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if paths.is_empty() {
+            return;
+        }
         let mut raw_candidates = Vec::new();
         for path in paths {
             if !is_markdown_path(&path) {
@@ -363,13 +396,19 @@ impl MarkdownWindow {
             raw_candidates.push(std::path::absolute(&path).unwrap_or(path));
         }
         if raw_candidates.is_empty() {
+            if !self.busy() {
+                self.status_message = tr("请选择 .md 或 .markdown 文件。").into();
+                cx.notify();
+            }
             return;
         }
         let existing_paths: Vec<PathBuf> =
             self.queue.iter().map(|item| item.path.clone()).collect();
 
         self.inspecting_count += 1;
-        self.status_message = tr("正在读取 Markdown 文件…").into();
+        if !self.busy() {
+            self.status_message = tr("正在读取 Markdown 文件…").into();
+        }
         cx.notify();
 
         cx.spawn(async move |this, cx| {
@@ -378,6 +417,7 @@ impl MarkdownWindow {
                     abs: PathBuf,
                     canon: PathBuf,
                     info: Box<crate::md2typst::FileInspection>,
+                    source_header: HeaderRevision,
                 },
                 Err(String),
             }
@@ -414,17 +454,20 @@ impl MarkdownWindow {
 
                     let mut results = Vec::with_capacity(candidates.len());
                     for (abs, canon) in candidates {
-                        if !abs.is_file() {
-                            continue;
-                        }
                         match std::fs::read_to_string(&abs) {
                             Ok(content) => {
                                 let info = Box::new(inspect_markdown(&content, &abs));
-                                results.push(Inspected::Ok { abs, canon, info });
+                                results.push(Inspected::Ok {
+                                    abs,
+                                    canon,
+                                    info,
+                                    source_header: header_revision(&content),
+                                });
                             }
                             Err(e) => {
-                                results.push(Inspected::Err(format!(
-                                    "读取失败 {}: {e}",
+                                results.push(Inspected::Err(crate::tr_format!(
+                                    "读取 {} 失败，{e}",
+                                    "Could not read {}. {e}",
                                     abs.display()
                                 )));
                             }
@@ -456,34 +499,38 @@ impl MarkdownWindow {
                 }
                 for item in outcome.results {
                     match item {
-                        Inspected::Ok { abs, canon, info } => {
+                        Inspected::Ok {
+                            abs,
+                            canon,
+                            info,
+                            source_header,
+                        } => {
                             if win.queue.iter().any(|q| q.path == abs)
                                 || !known_canons.insert(canon)
                             {
                                 continue;
                             }
                             let mut meta = info.metadata;
-                            if !info.has_frontmatter
-                                && let Some(tpl) = win
-                                    .templates
-                                    .iter()
-                                    .find(|t| t.id == win.selected_template_id)
+                            if let Some(tpl) = win
+                                .templates
+                                .iter()
+                                .find(|t| t.id == win.selected_template_id)
                             {
-                                meta.show_cover = tpl.defaults.show_cover;
-                                meta.show_toc = tpl.defaults.show_toc;
-                                meta.toc_depth = tpl.defaults.toc_depth;
-                                meta.shift_headings = tpl.defaults.shift_headings;
+                                info.layout_overrides
+                                    .apply_defaults(&mut meta, &tpl.defaults);
                             }
                             let idx = win.queue.len();
                             win.queue.push(QueuedFile {
                                 path: abs,
                                 file_name: info.file_name,
                                 metadata: meta,
-                                has_frontmatter: info.has_frontmatter,
+                                layout_overrides: info.layout_overrides,
+                                source_header,
+                                write_pending: None,
                                 mermaid_count: info.mermaid_count,
                                 image_count: info.image_count,
-                                status: QueueStatus::Pending,
                                 last_result: None,
+                                outputs: Vec::new(),
                             });
                             if first_new.is_none() {
                                 first_new = Some(idx);
@@ -503,7 +550,7 @@ impl MarkdownWindow {
                 {
                     win.select_queue_item(pos, cx);
                 }
-                if win.inspecting_count == 0 && !win.converting && !win.downloading_typst {
+                if win.inspecting_count == 0 && !win.busy() {
                     win.status_message = first_err.unwrap_or_else(|| tr("就绪").into());
                 }
                 cx.notify();
@@ -523,7 +570,7 @@ impl MarkdownWindow {
 
     pub(super) fn sync_inputs_from_selected(&mut self, cx: &mut Context<Self>) {
         self.syncing_inputs = true;
-        if let Some(item) = self.queue.get(self.selected).cloned() {
+        if let Some(item) = self.queue.get(self.selected) {
             self.title_input
                 .update(cx, |f, cx| f.set_value(&item.metadata.title, cx));
             self.subtitle_input
@@ -542,28 +589,30 @@ impl MarkdownWindow {
     }
 
     pub(super) fn remove_queue_item(&mut self, idx: usize, cx: &mut Context<Self>) {
-        if self.converting || idx >= self.queue.len() {
+        if self.batch.is_some() || idx >= self.queue.len() {
             return;
         }
-        self.queue.remove(idx);
-        if self.selected >= self.queue.len() && !self.queue.is_empty() {
-            self.selected = self.queue.len() - 1;
+        let removed = self.queue.remove(idx);
+        self.logs.retain(|evt| evt.file_path != removed.path);
+        if self.queue.is_empty() && !self.busy() {
+            self.status_message = tr("就绪").into();
         }
-        self.sync_inputs_from_selected(cx);
+        let switched = idx == self.selected;
+        self.selected = selection_after_removal(self.selected, idx, self.queue.len());
+        if switched {
+            self.sync_inputs_from_selected(cx);
+        }
         cx.notify();
     }
 
     pub(super) fn select_template(&mut self, id: String, cx: &mut Context<Self>) {
         self.selected_template_id = id.clone();
         self.update_md_prefs(cx, |p| p.default_template_id = id.clone());
-        if let Some(tpl) = self.templates.iter().find(|t| t.id == id).cloned()
-            && let Some(item) = self.queue.get_mut(self.selected)
-            && !item.has_frontmatter
-        {
-            item.metadata.show_cover = tpl.defaults.show_cover;
-            item.metadata.show_toc = tpl.defaults.show_toc;
-            item.metadata.toc_depth = tpl.defaults.toc_depth;
-            item.metadata.shift_headings = tpl.defaults.shift_headings;
+        if let Some(tpl) = self.templates.iter().find(|t| t.id == id) {
+            for item in &mut self.queue {
+                item.layout_overrides
+                    .apply_defaults(&mut item.metadata, &tpl.defaults);
+            }
         }
         cx.notify();
     }
@@ -584,36 +633,51 @@ impl MarkdownWindow {
     }
 
     pub(super) fn write_back_frontmatter(&mut self, cx: &mut Context<Self>) {
-        let Some(item) = self.queue.get(self.selected).cloned() else {
+        let Some(item) = self.queue.get_mut(self.selected) else {
             return;
         };
+        if item.write_pending.is_some() {
+            return;
+        }
+        let ticket = Arc::new(());
+        item.write_pending = Some(ticket.clone());
+        let expected = item.source_header;
         let path = item.path.clone();
         let metadata = item.metadata.clone();
+        cx.notify();
         cx.spawn(async move |this, cx| {
+            let source = path.clone();
             let res = cx
                 .background_executor()
-                .spawn(async move {
-                    std::fs::read_to_string(&path)
-                        .map_err(|e| e.to_string())
-                        .and_then(|raw| {
-                            let updated = update_frontmatter(&raw, &metadata);
-                            crate::preferences::write_atomic(&path, updated.as_bytes())
-                                .map_err(|e| e.to_string())?;
-                            Ok(path)
-                        })
-                })
+                .spawn(async move { write_frontmatter(&source, expected, &metadata) })
                 .await;
             let _ = this.update(cx, |win, cx| {
+                // A removed and re-added file has a new inspection and must
+                // never inherit the completion of the previous queue entry.
+                let Some(item) = win.queue.iter_mut().find(|q| {
+                    q.write_pending
+                        .as_ref()
+                        .is_some_and(|t| Arc::ptr_eq(t, &ticket))
+                }) else {
+                    return;
+                };
+                item.write_pending = None;
                 match res {
-                    Ok(saved_path) => {
-                        if let Some(q) = win.queue.iter_mut().find(|q| q.path == saved_path) {
-                            q.has_frontmatter = true;
-                        }
-                        win.status_message = tr("已写回 Markdown Frontmatter。").into();
+                    Ok(revision) => {
+                        item.source_header = revision;
+                        item.layout_overrides = LayoutOverrides::ALL;
+                        win.status_message = crate::tr_format!(
+                            "已将元数据写回 {}",
+                            "Saved metadata to {}",
+                            path.display()
+                        );
                     }
                     Err(e) => {
-                        win.status_message =
-                            crate::tr_format!("写回失败: {}", "Failed to update frontmatter: {}", e)
+                        win.status_message = crate::tr_format!(
+                            "写回失败（{}）　{e}",
+                            "Could not update {}. {e}",
+                            item.file_name
+                        )
                     }
                 }
                 cx.notify();
@@ -622,8 +686,12 @@ impl MarkdownWindow {
         .detach();
     }
 
-    pub(super) fn start_conversion(&mut self, all: bool, cx: &mut Context<Self>) {
-        if self.converting {
+    fn busy(&self) -> bool {
+        self.batch.is_some() || self.downloading_typst
+    }
+
+    fn start_conversion(&mut self, scope: Scope, cx: &mut Context<Self>) {
+        if self.busy() || self.inspecting_count != 0 {
             return;
         }
         if self.queue.is_empty() {
@@ -631,55 +699,48 @@ impl MarkdownWindow {
             cx.notify();
             return;
         }
-        let targets: Vec<(usize, PathBuf, DocumentMetadata)> = if all {
-            self.queue
-                .iter()
-                .enumerate()
-                .map(|(i, q)| (i, q.path.clone(), q.metadata.clone()))
-                .collect()
-        } else {
-            let Some(q) = self.queue.get(self.selected) else {
-                return;
-            };
-            vec![(self.selected, q.path.clone(), q.metadata.clone())]
-        };
-
         let md_prefs = self.md_prefs(cx);
-        if resolve_typst_binary(&md_prefs.typst_path).0.is_none() {
-            let err_msg: String =
-                tr("未找到 Typst（typst.exe），请先点击「自动下载 Typst」或手动指定路径。").into();
-            self.typst_status = TypstStatus {
-                available: false,
-                path: String::new(),
-                version: String::new(),
-                source: TypstSource::None,
-                error: Some(err_msg.clone()),
-            };
-            self.active_tab = ActiveTab::Metadata;
-            self.status_message = err_msg;
-            cx.notify();
+        let outputs = match OutputPlan::new(&self.queue, scope, &md_prefs) {
+            Ok(plan) => plan,
+            Err(error) => {
+                self.active_tab = ActiveTab::Metadata;
+                self.status_message = error;
+                cx.notify();
+                return;
+            }
+        };
+        let indices = outputs.indices();
+        if indices.is_empty() {
             return;
         }
+
         let tpl_id = self.selected_template_id.clone();
         let open_after = md_prefs.open_after_convert;
 
-        self.converting = true;
+        let targets: Vec<_> = indices
+            .iter()
+            .map(|&i| {
+                let q = &self.queue[i];
+                (i, q.path.clone(), q.metadata.clone())
+            })
+            .collect();
+        self.batch = Some(Batch::new(indices));
         self.cancel_flag = Arc::new(AtomicBool::new(false));
         let cancel = self.cancel_flag.clone();
-        self.logs.clear();
-        self.diagnostics.clear();
-        for (i, _, _) in &targets {
-            if let Some(q) = self.queue.get_mut(*i) {
-                q.status = QueueStatus::Pending;
-            }
-        }
         self.status_message = tr("转换中").into();
         cx.notify();
 
         enum Msg {
-            FileStart(PathBuf),
+            PreflightFailed(String),
+            FileStart(usize),
             Event(StageEvent),
-            FileDone(PathBuf, ConversionResult),
+            CheckTarget {
+                path: PathBuf,
+                identity: PathBuf,
+                reply: std::sync::mpsc::SyncSender<Result<(), String>>,
+            },
+            FileDone(usize, ConversionResult),
+            SetupFailed(StageEvent),
         }
 
         let (tx, rx) = async_channel::unbounded::<Msg>();
@@ -689,10 +750,23 @@ impl MarkdownWindow {
             .unwrap_or_default();
         cx.background_executor()
             .spawn(async move {
+                if let Err(error) = outputs.check(&cancel) {
+                    let _ = tx.send_blocking(Msg::PreflightFailed(error));
+                    return;
+                }
+                if cancel.load(Ordering::Relaxed) {
+                    return;
+                }
+                if resolve_typst_binary(&md_prefs.typst_path).0.is_none() {
+                    let _ = tx.send_blocking(Msg::PreflightFailed(
+                        tr("未找到 Typst（typst.exe），请先点击「自动下载 Typst」或手动指定路径。").into()
+                    ));
+                    return;
+                }
                 let mgr = match TemplateManager::load_default() {
                     Ok(m) => m,
                     Err(e) => {
-                        let _ = tx.send_blocking(Msg::Event(StageEvent {
+                        let _ = tx.send_blocking(Msg::SetupFailed(StageEvent {
                             file_path: error_target,
                             stage: StageKind::Error,
                             message: crate::tr_format!(
@@ -706,11 +780,11 @@ impl MarkdownWindow {
                     }
                 };
                 let mut mermaid_session = MermaidSession::new(md_prefs.browser_path.clone());
-                for (_, path, meta) in targets {
+                for (i, path, meta) in targets {
                     if cancel.load(Ordering::Relaxed) {
                         break;
                     }
-                    let _ = tx.send_blocking(Msg::FileStart(path.clone()));
+                    let _ = tx.send_blocking(Msg::FileStart(i));
                     let opts = ConversionOptions {
                         template_id: tpl_id.clone(),
                         metadata: meta,
@@ -727,56 +801,102 @@ impl MarkdownWindow {
                         &mgr,
                         Some(&mut mermaid_session),
                         &cancel,
+                        &|target| {
+                            // Resolve filesystem aliases off the UI thread. Check live edits
+                            // right before replacing the PDF, even with auto-open disabled.
+                            let path = std::path::absolute(target).map_err(|e| e.to_string())?;
+                            let identity = path.canonicalize().unwrap_or_else(|_| path.clone());
+                            let (reply, answer) = std::sync::mpsc::sync_channel(1);
+                            tx.send_blocking(Msg::CheckTarget { path, identity, reply })
+                                .map_err(|_| tr("阅读窗口已经关闭").to_owned())?;
+                            answer.recv_timeout(std::time::Duration::from_secs(10)).map_err(|_| {
+                                crate::tr_format!(
+                                    "无法确认目标 PDF 的编辑状态，已停止写入。",
+                                    "Could not verify the editing state of the target PDF. No PDF was replaced."
+                                )
+                            })?
+                        },
                         &|evt| {
                             let _ = tx.send_blocking(Msg::Event(evt));
                         },
                     );
-                    let _ = tx.send_blocking(Msg::FileDone(path, res));
+                    let _ = tx.send_blocking(Msg::FileDone(i, res));
                 }
             })
             .detach();
 
         cx.spawn(async move |this, cx| {
+            let mut setup_failed = false;
             while let Ok(msg) = rx.recv().await {
                 let _ = this.update(cx, |win, cx| {
+                    let Some(batch) = &mut win.batch else { return };
                     match msg {
-                        Msg::FileStart(path) => {
-                            if let Some(q) = win.queue.iter_mut().find(|q| q.path == path) {
-                                q.status = QueueStatus::Running;
+                        Msg::PreflightFailed(error) => {
+                            setup_failed = true;
+                            win.active_tab = ActiveTab::Metadata;
+                            win.status_message = error;
+                        }
+                        Msg::FileStart(i) => {
+                            if batch.completed() == 0 {
+                                win.logs.clear();
                             }
+                            batch.running = Some(i);
+                        }
+                        Msg::CheckTarget {
+                            path,
+                            identity,
+                            reply,
+                        } => {
+                            let result = win
+                                .reader
+                                .read(cx)
+                                .workspace
+                                .upgrade()
+                                .ok_or_else(|| tr("阅读窗口已经关闭").to_owned())
+                                .and_then(|workspace| {
+                                    workspace
+                                        .read(cx)
+                                        .check_markdown_output(&path, &identity, cx)
+                                });
+                            let _ = reply.send(result);
+                        }
+                        Msg::SetupFailed(evt) => {
+                            setup_failed = true;
+                            win.status_message = evt.message.clone();
+                            win.logs.clear();
+                            win.logs.push(evt);
+                            win.active_tab = ActiveTab::Logs;
                         }
                         Msg::Event(evt) => {
-                            win.status_message = evt.message.clone();
+                            if !win.cancel_flag.load(Ordering::Relaxed) {
+                                win.status_message = evt.message.clone();
+                            }
                             win.logs.push(evt);
                         }
-                        Msg::FileDone(path, res) => {
-                            win.diagnostics.extend(res.diagnostics.clone());
-                            if let Some(q) = win.queue.iter_mut().find(|q| q.path == path) {
-                                q.status = if res.success {
-                                    QueueStatus::Done
-                                } else {
-                                    QueueStatus::Failed
-                                };
-                                q.last_result = Some(res.clone());
+                        Msg::FileDone(i, res) => {
+                            batch.record(i, &res);
+                            if open_after && let Some(pdf) = res.pdf_path.clone() {
+                                win.reader.update(cx, |r, cx| r.open_or_reload_pdf(pdf, cx));
                             }
-                            if res.success {
-                                if open_after && let Some(pdf) = res.pdf_path.clone() {
-                                    win.reader.update(cx, |r, cx| r.open_or_reload_pdf(pdf, cx));
-                                }
-                            } else {
-                                if let Some(err) = res.error_message.as_ref() {
-                                    win.status_message = err.clone();
-                                }
-                                win.active_tab = ActiveTab::Logs;
-                            }
-                            win.last_result = Some(res);
+                            win.queue[i].record_result(res);
                         }
                     }
                     cx.notify();
                 });
             }
             let _ = this.update(cx, |win, cx| {
-                win.converting = false;
+                if let Some(batch) = win.batch.take()
+                    && !setup_failed
+                {
+                    let cancelled = win.cancel_flag.load(Ordering::Relaxed);
+                    if batch.targets.len() > 1 || cancelled || batch.completed() == 0 {
+                        win.status_message = batch.summary(cancelled);
+                    }
+                    if let Some(i) = batch.first_failure {
+                        win.select_queue_item(i, cx);
+                        win.active_tab = ActiveTab::Logs;
+                    }
+                }
                 win.refresh_typst_status(cx);
                 cx.notify();
             });
@@ -785,7 +905,7 @@ impl MarkdownWindow {
     }
 
     pub(super) fn start_download_typst(&mut self, cx: &mut Context<Self>) {
-        if self.downloading_typst || self.converting {
+        if self.busy() {
             return;
         }
         self.downloading_typst = true;
@@ -847,7 +967,7 @@ impl MarkdownWindow {
     }
 
     pub(super) fn cancel_active(&mut self, cx: &mut Context<Self>) {
-        if self.converting || self.downloading_typst {
+        if self.busy() {
             self.cancel_flag.store(true, Ordering::Relaxed);
             self.status_message = tr("正在取消…").into();
             cx.notify();
@@ -867,6 +987,28 @@ impl MarkdownWindow {
             return;
         }
         match (m.control, m.shift, k.key.as_str()) {
+            (true, false, "o") => {
+                if !event.is_held {
+                    self.pick_markdown_files(cx);
+                }
+            }
+            (true, all, "enter") => {
+                if !event.is_held {
+                    self.start_conversion(
+                        if all {
+                            Scope::All
+                        } else {
+                            Scope::One(self.selected)
+                        },
+                        cx,
+                    );
+                }
+            }
+            (false, false, "escape") if self.busy() => {
+                if !event.is_held {
+                    self.cancel_active(cx);
+                }
+            }
             (false, false, "escape") | (true, false, "w") => {
                 if !event.is_held {
                     self.cancel_flag.store(true, Ordering::Relaxed);
@@ -912,6 +1054,24 @@ impl Render for MarkdownWindow {
 
         let queue_panel = self.render_queue_panel(c, cx);
         let tab_bar = self.render_tabs_bar(c, cx);
+        let current_file = self
+            .queue
+            .get(self.selected)
+            .filter(|_| self.active_tab != ActiveTab::Templates)
+            .map(|item| {
+                div()
+                    .id("md-current-file")
+                    .flex_none()
+                    .px(px(16.))
+                    .py(px(5.))
+                    .border_b_1()
+                    .border_color(rgb(c.line))
+                    .text_size(gpui::rems(12. / 16.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .truncate()
+                    .tooltip(self.path_tip(&item.path))
+                    .child(format!("{}  {}", tr("当前文件"), item.file_name))
+            });
         let right_body = match self.active_tab {
             ActiveTab::Metadata => metadata::render(self, &prefs.markdown, c, cx),
             ActiveTab::Templates => templates::render(self, c, cx),
@@ -941,6 +1101,7 @@ impl Render for MarkdownWindow {
                 div()
                     .id("markdown-content")
                     .tab_group()
+                    .track_focus(&self.focus)
                     .flex_1()
                     .min_h_0()
                     .flex()
@@ -955,14 +1116,18 @@ impl Render for MarkdownWindow {
                             .flex()
                             .flex_col()
                             .child(tab_bar)
+                            .children(current_file)
                             .child(
                                 div()
-                                    .id("md-right-scroll")
+                                    .id(("md-right-scroll", self.active_tab as usize))
                                     .flex_1()
                                     .min_h_0()
                                     .overflow_y_scroll()
-                                    .px(px(20.))
-                                    .py(px(14.))
+                                    .px(px(if c.compact { 12. } else { 20. }))
+                                    .when(self.active_tab == ActiveTab::Templates, |d| {
+                                        d.pt(px(14.))
+                                    })
+                                    .pb(px(14.))
                                     .child(right_body),
                             ),
                     ),
@@ -972,6 +1137,19 @@ impl Render for MarkdownWindow {
 }
 
 impl MarkdownWindow {
+    fn path_tip(&self, path: &Path) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + use<> {
+        self.text_tip(path.display().to_string())
+    }
+
+    fn text_tip(&self, text: String) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + use<> {
+        let reader = self.reader.clone();
+        move |window, cx| {
+            let colors = reader.read(cx).colors(window);
+            cx.new(|_| super::tabs::HeaderTip(text.clone(), colors))
+                .into()
+        }
+    }
+
     fn render_queue_panel(&self, c: ThemeColors, cx: &Context<Self>) -> Div {
         let mut list = div()
             .id("md-queue-list")
@@ -994,31 +1172,48 @@ impl MarkdownWindow {
         } else {
             for (i, item) in self.queue.iter().enumerate() {
                 let selected = i == self.selected;
-                let badge = match item.status {
-                    QueueStatus::Pending => tr("等待转换"),
-                    QueueStatus::Running => tr("转换中"),
-                    QueueStatus::Done => tr("已完成"),
-                    QueueStatus::Failed => tr("失败"),
+                let (badge, badge_color) =
+                    if self.batch.as_ref().is_some_and(|b| b.running == Some(i)) {
+                        (tr("转换中"), c.accent)
+                    } else if self.batch.as_ref().is_some_and(|b| b.pending(i)) {
+                        (tr("等待转换"), c.muted)
+                    } else if let Some(res) = &item.last_result {
+                        match res.outcome {
+                            ConversionOutcome::Done if !res.diagnostics.is_empty() => {
+                                (tr("有警告"), level_color(EventLevel::Warn, c))
+                            }
+                            ConversionOutcome::Done => {
+                                (tr("已完成"), level_color(EventLevel::Success, c))
+                            }
+                            ConversionOutcome::Cancelled => (tr("已取消"), c.muted),
+                            ConversionOutcome::Failed(_) => {
+                                (tr("失败"), level_color(EventLevel::Error, c))
+                            }
+                        }
+                    } else {
+                        (tr("等待转换"), c.muted)
+                    };
+                let detail = match (item.mermaid_count, item.image_count) {
+                    (0, 0) => String::new(),
+                    (n, 0) => format!("{n} Mermaid"),
+                    (0, n) => crate::tr_format!("{n} 张图片", "Images: {n}"),
+                    (m, n) => crate::tr_format!("{m} 图表 · {n} 图片", "{m} Mermaid · {n} img"),
                 };
-                let badge_color = match item.status {
-                    QueueStatus::Done => 0x2e7d32,
-                    QueueStatus::Failed => 0xc62828,
-                    QueueStatus::Running => c.accent,
-                    QueueStatus::Pending => c.muted,
-                };
-                let detail = format!("{} Mermaid · {} img", item.mermaid_count, item.image_count);
                 list = list.child(
                     div()
                         .id(("md-queue-item", i))
                         .tab_index(0)
                         .cursor_pointer()
+                        .flex_none()
+                        .tooltip(self.path_tip(&item.path))
                         .rounded(px(5.))
                         .px(px(9.))
                         .py(px(7.))
                         .border_1()
                         .border_color(rgb(if selected { c.accent } else { c.panel }))
                         .bg(rgb(if selected { c.selected } else { c.panel }))
-                        .hover(move |s| s.border_color(rgb(c.accent)))
+                        .when(!selected, |d| d.hover(move |s| s.bg(rgb(c.line))))
+                        .focus(move |s| s.border_color(rgb(c.accent)))
                         .on_click(cx.listener(move |w, _, _, cx| w.select_queue_item(i, cx)))
                         .flex()
                         .items_center()
@@ -1047,14 +1242,26 @@ impl MarkdownWindow {
                                         .items_center()
                                         .gap(px(6.))
                                         .text_size(gpui::rems(11. / 16.))
-                                        .child(div().text_color(rgb(badge_color)).child(badge))
-                                        .child(div().text_color(rgb(c.muted)).child(detail)),
+                                        .child(
+                                            div()
+                                                .flex_none()
+                                                .text_color(rgb(badge_color))
+                                                .child(badge),
+                                        )
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_color(rgb(c.muted))
+                                                .child(detail),
+                                        ),
                                 ),
                         )
-                        .when(!self.converting, |d| {
+                        .when(self.batch.is_none(), |d| {
                             d.child(
                                 div()
                                     .id(("md-queue-rm", i))
+                                    .tooltip(self.text_tip(tr("从队列中移除").into()))
                                     .px(px(5.))
                                     .py(px(2.))
                                     .rounded(px(3.))
@@ -1072,8 +1279,9 @@ impl MarkdownWindow {
             }
         }
 
+        let failed = self.queue.iter().filter(|q| q.failed()).count();
         div()
-            .w(px(236.))
+            .w(px(if c.compact { 200. } else { 236. }))
             .flex_none()
             .h_full()
             .flex()
@@ -1083,9 +1291,13 @@ impl MarkdownWindow {
             .border_color(rgb(c.line))
             .child(
                 div()
-                    .h(px(40.))
+                    .min_h(px(40.))
+                    .flex_none()
+                    .py(px(5.))
                     .px(px(10.))
                     .flex()
+                    .flex_wrap()
+                    .gap(px(4.))
                     .items_center()
                     .justify_between()
                     .border_b_1()
@@ -1094,7 +1306,7 @@ impl MarkdownWindow {
                         div()
                             .text_size(gpui::rems(12. / 16.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(tr("文件队列")),
+                            .child(format!("{}  {}", tr("文件队列"), self.queue.len())),
                     )
                     .child(
                         div()
@@ -1102,13 +1314,21 @@ impl MarkdownWindow {
                             .gap(px(5.))
                             .child(
                                 ui_button("md-add-files", tr("添加…"), false, c)
+                                    .tooltip(self.text_tip("Ctrl+O".into()))
                                     .on_click(cx.listener(|w, _, _, cx| w.pick_markdown_files(cx))),
                             )
-                            .when(!self.queue.is_empty() && !self.converting, |d| {
+                            .when(!self.queue.is_empty() && self.batch.is_none(), |d| {
                                 d.child(ui_button("md-clear-files", tr("清空"), false, c).on_click(
                                     cx.listener(|w, _, _, cx| {
+                                        if w.batch.is_some() {
+                                            return;
+                                        }
                                         w.queue.clear();
+                                        w.logs.clear();
                                         w.selected = 0;
+                                        if !w.busy() {
+                                            w.status_message = tr("就绪").into();
+                                        }
                                         w.sync_inputs_from_selected(cx);
                                         cx.notify();
                                     }),
@@ -1117,16 +1337,53 @@ impl MarkdownWindow {
                     ),
             )
             .child(list)
+            .when(
+                failed > 0 && !self.busy() && self.inspecting_count == 0,
+                |d| {
+                    d.child(
+                        div()
+                            .p(px(8.))
+                            .flex_none()
+                            .border_t_1()
+                            .border_color(rgb(c.line))
+                            .child(
+                                ui_button(
+                                    "md-retry-failed",
+                                    crate::tr_format!(
+                                        "重试失败项 ({failed})",
+                                        "Retry failed ({failed})"
+                                    ),
+                                    false,
+                                    c,
+                                )
+                                .on_click(
+                                    cx.listener(|w, _, _, cx| {
+                                        w.start_conversion(Scope::Failed, cx)
+                                    }),
+                                ),
+                            ),
+                    )
+                },
+            )
     }
 
     fn render_tabs_bar(&self, c: ThemeColors, cx: &Context<Self>) -> Div {
-        let tabs = [
-            (ActiveTab::Metadata, tr("排版与元数据")),
-            (ActiveTab::Templates, tr("模板管理")),
-            (ActiveTab::Logs, tr("日志与诊断")),
-        ];
+        let tabs = if c.compact {
+            [
+                (ActiveTab::Metadata, tr("排版")),
+                (ActiveTab::Templates, tr("模板")),
+                (ActiveTab::Logs, tr("日志")),
+            ]
+        } else {
+            [
+                (ActiveTab::Metadata, tr("排版与元数据")),
+                (ActiveTab::Templates, tr("模板管理")),
+                (ActiveTab::Logs, tr("日志与诊断")),
+            ]
+        };
         let mut bar = div()
             .h(px(40.))
+            .flex_none()
             .px(px(16.))
             .flex()
             .items_center()
@@ -1167,7 +1424,7 @@ impl MarkdownWindow {
     }
 
     fn render_footer(&self, c: ThemeColors, cx: &Context<Self>) -> Div {
-        let busy = self.converting || self.downloading_typst;
+        let busy = self.busy();
         let can_convert = !busy && self.inspecting_count == 0 && !self.queue.is_empty();
         div()
             .h(px(46.))
@@ -1180,13 +1437,44 @@ impl MarkdownWindow {
             .bg(rgb(c.panel))
             .border_t_1()
             .border_color(rgb(c.line))
+            .when_some(self.batch.as_ref(), |d, b| {
+                let total = b.targets.len();
+                let current = (b.completed() + usize::from(b.running.is_some())).min(total);
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .flex_none()
+                        .text_size(gpui::rems(12. / 16.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(c.ink))
+                        .child(format!("{current} / {total}"))
+                        .child(
+                            div()
+                                .w(px(if c.compact { 64. } else { 104. }))
+                                .h(px(4.))
+                                .rounded_full()
+                                .bg(rgb(c.line))
+                                .child(
+                                    div()
+                                        .w(gpui::relative(b.completed() as f32 / total as f32))
+                                        .h_full()
+                                        .rounded_full()
+                                        .bg(rgb(c.accent)),
+                                ),
+                        ),
+                )
+            })
             .child(
                 div()
+                    .id("md-status")
                     .flex_1()
                     .min_w_0()
                     .truncate()
                     .text_size(gpui::rems(12. / 16.))
                     .text_color(rgb(c.muted))
+                    .tooltip(self.text_tip(self.status_message.clone()))
                     .child(self.status_message.clone()),
             )
             .child(
@@ -1197,23 +1485,34 @@ impl MarkdownWindow {
                     .when(busy, |d| {
                         d.child(
                             ui_button("md-cancel-btn", tr("取消"), false, c)
+                                .tooltip(self.text_tip("Esc".into()))
                                 .on_click(cx.listener(|w, _, _, cx| w.cancel_active(cx))),
                         )
                     })
-                    .child(
-                        ui_button("md-convert-one", tr("转换当前"), false, c)
-                            .when(!can_convert, |d| d.opacity(0.5))
-                            .when(can_convert, |d| {
-                                d.on_click(cx.listener(|w, _, _, cx| w.start_conversion(false, cx)))
-                            }),
-                    )
-                    .child(
-                        ui_button("md-convert-all", tr("全部转换"), true, c)
-                            .when(!can_convert, |d| d.opacity(0.5))
-                            .when(can_convert, |d| {
-                                d.on_click(cx.listener(|w, _, _, cx| w.start_conversion(true, cx)))
-                            }),
-                    ),
+                    .when(!busy, |d| {
+                        d.child(
+                            ui_button("md-convert-one", tr("转换当前"), false, c)
+                                .tooltip(self.text_tip("Ctrl+Enter".into()))
+                                .when(!can_convert, |d| d.opacity(0.5))
+                                .when(can_convert, |d| {
+                                    d.on_click(cx.listener(|w, _, _, cx| {
+                                        w.start_conversion(Scope::One(w.selected), cx)
+                                    }))
+                                }),
+                        )
+                        .child(
+                            ui_button("md-convert-all", tr("全部转换"), true, c)
+                                .tooltip(self.text_tip("Ctrl+Shift+Enter".into()))
+                                .when(!can_convert, |d| d.opacity(0.5))
+                                .when(can_convert, |d| {
+                                    d.on_click(
+                                        cx.listener(|w, _, _, cx| {
+                                            w.start_conversion(Scope::All, cx)
+                                        }),
+                                    )
+                                }),
+                        )
+                    }),
             )
     }
 }
@@ -1303,12 +1602,209 @@ pub(super) fn open_with_system_path(path: &Path, cx: &mut App) {
     cx.open_with_system(path);
 }
 
-#[allow(dead_code)]
 pub(super) fn level_color(level: EventLevel, c: ThemeColors) -> u32 {
-    match level {
-        EventLevel::Info => c.muted,
-        EventLevel::Warn => 0xb45309,
-        EventLevel::Error => 0xc62828,
-        EventLevel::Success => 0x2e7d32,
+    // User-defined palettes can have any background. Prefer their
+    // contrast-corrected foreground colors over fixed semantic colors.
+    match (level, c.dark) {
+        (EventLevel::Info, _) => c.muted,
+        _ if c.custom => c.ink,
+        (EventLevel::Warn, true) => 0xffcf88,
+        (EventLevel::Warn, false) => 0x854309,
+        (EventLevel::Error, true) => 0xffa6a2,
+        (EventLevel::Error, false) => 0xac2229,
+        (EventLevel::Success, true) => 0x92dfa9,
+        (EventLevel::Success, false) => 0x226435,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        ConversionOutcome, ConversionResult, MarkdownPreferences, OutputPlan, QueuedFile, Scope,
+        selection_after_removal,
+    };
+    use crate::preferences::MarkdownOutputMode;
+    use std::sync::atomic::AtomicBool;
+
+    fn check_output_paths(
+        queue: &[QueuedFile],
+        scope: Scope,
+        prefs: &MarkdownPreferences,
+    ) -> Result<Vec<usize>, String> {
+        let outputs = OutputPlan::new(queue, scope, prefs)?;
+        let indices = outputs.indices();
+        outputs.check(&AtomicBool::new(false))?;
+        Ok(indices)
+    }
+
+    fn queued(path: &str) -> QueuedFile {
+        QueuedFile {
+            path: path.into(),
+            file_name: path.into(),
+            metadata: Default::default(),
+            layout_overrides: Default::default(),
+            source_header: None,
+            write_pending: None,
+            mermaid_count: 0,
+            image_count: 0,
+            last_result: None,
+            outputs: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn batch_preflight_uses_the_actual_output_folder_and_full_stem() {
+        let queue = [queued("a/spec.v1.md"), queued("b/spec.v1.markdown")];
+        let mut prefs = MarkdownPreferences::default();
+        assert!(check_output_paths(&queue, Scope::All, &prefs).is_ok());
+        let same_dir = [queued("a/spec.v1.md"), queued("a/spec.v1.markdown")];
+        assert!(check_output_paths(&same_dir, Scope::All, &prefs).is_err());
+        prefs.output_mode = MarkdownOutputMode::CustomDir;
+        assert!(check_output_paths(&queue, Scope::One(0), &prefs).is_err());
+        prefs.custom_output_dir = "shared".into();
+        let conflict = check_output_paths(&queue, Scope::All, &prefs).unwrap_err();
+        assert!(conflict.contains("a/spec.v1.md"));
+        assert!(conflict.contains("b/spec.v1.markdown"));
+        assert!(conflict.contains("spec.v1.pdf"));
+        let versions = [queued("a/spec.v1.md"), queued("b/spec.v2.md")];
+        assert!(check_output_paths(&versions, Scope::All, &prefs).is_ok());
+        #[cfg(windows)]
+        assert!(
+            check_output_paths(
+                &[queued("a/Spec.md"), queued("b/spec.md")],
+                Scope::All,
+                &prefs
+            )
+            .is_err()
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn aliases_cannot_claim_the_same_new_pdf_or_another_rows_previous_output() {
+        use std::fs;
+        let temp = tempfile::tempdir().unwrap();
+        let real = temp.path().join("reports");
+        let alias = temp.path().join("alias");
+        fs::create_dir(&real).unwrap();
+        // A regular Windows user may lack symlink privileges. The verbatim
+        // and DOS forms of the same directory still exercise alias resolution.
+        let alias = match std::os::windows::fs::symlink_dir(&real, &alias) {
+            Ok(()) => alias,
+            Err(_) => real.canonicalize().unwrap(),
+        };
+        assert!(!crate::session::same_path(&real, &alias));
+        let mut queue = [
+            queued(real.join("spec.v1.md").to_str().unwrap()),
+            queued(alias.join("spec.v1.markdown").to_str().unwrap()),
+        ];
+        let mut prefs = MarkdownPreferences::default();
+        let conflict = check_output_paths(&queue, Scope::All, &prefs).unwrap_err();
+        assert!(conflict.contains("spec.v1.md") && conflict.contains("spec.v1.markdown"));
+        assert!(!real.join("spec.v1.pdf").exists());
+
+        let pdf = real.join("spec.v1.pdf");
+        fs::write(&pdf, b"first result").unwrap();
+        queue[0].outputs.push(pdf.clone());
+        assert!(check_output_paths(&queue, Scope::One(1), &prefs).is_err());
+        assert!(check_output_paths(&queue, Scope::One(0), &prefs).is_ok());
+
+        // An earlier conversion in a different folder left only its source
+        // files. Protect those too, even if the folder needs to be recreated.
+        queue[0].outputs.push(real.join("new/sub/spec.v1.typ"));
+        prefs.output_mode = MarkdownOutputMode::CustomDir;
+        prefs.custom_output_dir = alias.join("new/sub").to_string_lossy().into_owned();
+        prefs.keep_typst = true;
+        assert!(check_output_paths(&queue, Scope::One(1), &prefs).is_err());
+        prefs.keep_typst = false;
+        assert!(check_output_paths(&queue, Scope::One(1), &prefs).is_ok());
+        assert!(!real.join("new").exists());
+        assert_eq!(fs::read(&pdf).unwrap(), b"first result");
+    }
+
+    #[test]
+    fn converting_one_file_can_refresh_its_own_results_but_not_other_rows() {
+        let mut queue = [queued("a/doc.md"), queued("b/doc.md")];
+        let mut prefs = MarkdownPreferences {
+            output_mode: MarkdownOutputMode::CustomDir,
+            custom_output_dir: "out".into(),
+            ..Default::default()
+        };
+        assert!(check_output_paths(&queue, Scope::One(1), &prefs).is_ok());
+        queue[1].record_result(ConversionResult {
+            outcome: ConversionOutcome::Failed("compile failed".into()),
+            pdf_path: None,
+            typ_path: Some("out/doc.typ".into()),
+            assets_dir: Some("out/doc.assets".into()),
+            diagnostics: Vec::new(),
+        });
+        assert!(check_output_paths(&queue, Scope::One(0), &prefs).is_err());
+        prefs.keep_typst = false;
+        assert!(check_output_paths(&queue, Scope::One(0), &prefs).is_ok());
+        let mut result = queue[1].last_result.take().unwrap();
+        result.outcome = ConversionOutcome::Done;
+        result.pdf_path = Some("out/doc.pdf".into());
+        queue[1].record_result(result);
+        assert!(check_output_paths(&queue, Scope::One(0), &prefs).is_err());
+        assert!(check_output_paths(&queue, Scope::One(1), &prefs).is_ok());
+        prefs.custom_output_dir = "elsewhere".into();
+        assert!(check_output_paths(&queue, Scope::One(0), &prefs).is_ok());
+    }
+
+    #[test]
+    fn retry_only_targets_failed_rows_and_protects_outputs_of_successful_rows() {
+        let mut queue = [
+            queued("a/doc.md"),
+            queued("b/doc.md"),
+            queued("c/test.md"),
+            queued("d/test.md"),
+        ];
+        let prefs = MarkdownPreferences {
+            output_mode: MarkdownOutputMode::CustomDir,
+            custom_output_dir: "out".into(),
+            ..Default::default()
+        };
+        let result = |outcome| ConversionResult {
+            outcome,
+            pdf_path: None,
+            typ_path: None,
+            assets_dir: None,
+            diagnostics: Vec::new(),
+        };
+        queue[1].record_result(result(ConversionOutcome::Failed("failed".into())));
+        queue[2].record_result(result(ConversionOutcome::Cancelled));
+        assert_eq!(
+            check_output_paths(&queue, Scope::Failed, &prefs).unwrap(),
+            [1]
+        );
+        queue[0].record_result(ConversionResult {
+            pdf_path: Some("out/doc.pdf".into()),
+            ..result(ConversionOutcome::Done)
+        });
+        assert!(check_output_paths(&queue, Scope::Failed, &prefs).is_err());
+        queue[0].record_result(result(ConversionOutcome::Cancelled));
+        assert!(check_output_paths(&queue, Scope::Failed, &prefs).is_err());
+        queue[0].record_result(ConversionResult {
+            pdf_path: Some("elsewhere/doc.pdf".into()),
+            ..result(ConversionOutcome::Done)
+        });
+        assert!(check_output_paths(&queue, Scope::Failed, &prefs).is_err());
+    }
+
+    #[test]
+    fn removing_other_rows_keeps_the_current_document() {
+        for removed in [0, 2] {
+            let mut queue = vec!["A", "B", "C"];
+            queue.remove(removed);
+            assert_eq!(queue[selection_after_removal(1, removed, queue.len())], "B");
+        }
+    }
+
+    #[test]
+    fn removing_current_row_selects_next_then_previous_or_empty() {
+        assert_eq!(selection_after_removal(0, 0, 2), 0);
+        assert_eq!(selection_after_removal(1, 1, 2), 1);
+        assert_eq!(selection_after_removal(2, 2, 2), 1);
+        assert_eq!(selection_after_removal(0, 0, 0), 0);
     }
 }

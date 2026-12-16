@@ -38,7 +38,7 @@ pub(super) fn editor(theme: &CustomTheme, c: Colors, cx: &Context<Reader>) -> Di
         let name = if dark { "深色配色" } else { "浅色配色" };
         let heading = div()
             .flex()
-            .h(px(22.))
+            .min_h(px(22.))
             .items_center()
             .justify_between()
             .child(
@@ -51,7 +51,7 @@ pub(super) fn editor(theme: &CustomTheme, c: Colors, cx: &Context<Reader>) -> Di
             .when(raw != defaults, |d| {
                 d.child(
                     super::button_style("还原颜色", false, c)
-                        .h(px(22.))
+                        .min_h(px(22.))
                         .px(px(6.))
                         .on_click(cx.listener(move |r, _, window, cx| {
                             // The reset disappears after activation. Its next tab stop is the surface swatch.
@@ -122,7 +122,7 @@ fn swatch(dark: bool, channel: Channel, color: u32, c: Colors) -> Stateful<Div> 
         .flex_none()
         .items_center()
         .gap(px(6.))
-        .h(px(28.))
+        .min_h(px(28.))
         .px(px(8.))
         .rounded(px(4.))
         .border_1()

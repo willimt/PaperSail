@@ -24,6 +24,33 @@ pub(super) struct OutlinePanel {
     scroll: UniformListScrollHandle,
 }
 
+impl OutlinePanel {
+    pub(super) fn empty_outline(&self) -> bool {
+        self.tab == NavigationTab::Outline
+            && matches!(&self.content, Some(Ok(chapters)) if chapters.outline.entries.is_empty())
+    }
+
+    pub(super) fn entries(&self) -> Result<&[crate::pdf::outline::OutlineEntry], &str> {
+        match &self.content {
+            Some(Ok(chapters)) => Ok(&chapters.outline.entries),
+            Some(Err(error)) => Err(error),
+            None => Err(tr("正在读取目录…")),
+        }
+    }
+
+    pub(super) fn loaded(&self) -> bool {
+        self.content.is_some()
+    }
+
+    pub(super) fn reveal(&mut self, index: usize) {
+        if let Some(Ok(chapters)) = &mut self.content
+            && let Some(row) = chapters.reveal(index)
+        {
+            self.scroll.scroll_to_item(row, ScrollStrategy::Center);
+        }
+    }
+}
+
 struct Chapters {
     outline: Outline,
     branches: Vec<usize>,
@@ -77,6 +104,11 @@ impl Chapters {
         let previous = rows.start.checked_sub(1).map(|i| self.page_order[i].1);
         let first = self.page_order[rows].first().map(|row| row.1);
         if let Some(anchors) = self.anchors.get(&page).filter(|a| !a.is_empty()) {
+            // In the top margin, keep a heading at the start of this page active.
+            // Later headings must still leave preceding body text in its chapter.
+            if y < anchors[0].0 && anchors[0].0 <= 0.15 {
+                return first;
+            }
             let end = anchors.partition_point(|(top, _)| *top <= y);
             return end
                 .checked_sub(1)
@@ -109,6 +141,26 @@ impl Chapters {
             .saturating_sub(1)
     }
 
+    // A title search can jump directly into a folded subtree. Expand only
+    // its ancestors, keeping the destination's own fold state and siblings.
+    fn reveal(&mut self, index: usize) -> Option<usize> {
+        let mut depth = self.outline.entries.get(index)?.depth;
+        if let Ok(row) = self.visible.binary_search(&index) {
+            return Some(row);
+        }
+        for (i, entry) in self.outline.entries[..index].iter().enumerate().rev() {
+            if entry.depth < depth {
+                self.collapsed.remove(&i);
+                depth = entry.depth;
+                if depth == 0 {
+                    break;
+                }
+            }
+        }
+        self.rebuild_visible();
+        Some(self.visible_row(index))
+    }
+
     fn rebuild_visible(&mut self) {
         self.visible.clear();
         let mut hidden_below = None;
@@ -132,17 +184,19 @@ impl Render for ChapterTip {
 impl Reader {
     pub(super) fn prepare_chapter_anchors(&mut self, cx: &mut Context<Self>) {
         let page = self.page;
-        if !self.pages_open
-            || self.outline.tab != NavigationTab::Outline
-            || self.search.results_open
-            || self.opening
-            || self.focus_mode
-        {
+        if self.opening || self.focus_mode {
             self.outline.anchors_load = None;
             return;
         }
+        // Keep initial loading lazy. Once available, the footer uses the
+        // same per-page anchors even when the outline sidebar is closed.
         if self.outline.content.is_none() {
-            self.request_outline(cx);
+            if self.pages_open
+                && self.outline.tab == NavigationTab::Outline
+                && !self.search.results_open
+            {
+                self.request_outline(cx);
+            }
             return;
         }
         if self
@@ -194,8 +248,8 @@ impl Reader {
         ));
     }
 
-    fn request_outline(&mut self, cx: &mut Context<Self>) {
-        if self.outline.load.is_some() {
+    pub(super) fn request_outline(&mut self, cx: &mut Context<Self>) {
+        if self.outline.loaded() || self.outline.load.is_some() {
             return;
         }
         let document = self.document_id;
@@ -208,6 +262,12 @@ impl Reader {
                 if reader.document_id == document {
                     reader.outline.load = None;
                     reader.outline.content = Some(result.map(Chapters::new));
+                    // In narrow windows the outline is first requested when
+                    // the user opens navigation, after the initial toggle.
+                    if reader.pages_open && reader.sidebar_manual && reader.outline.empty_outline()
+                    {
+                        reader.outline.tab = NavigationTab::Pages;
+                    }
                     cx.notify();
                 }
             });
@@ -215,10 +275,15 @@ impl Reader {
     }
 
     pub(super) fn navigation_tabs(&self, c: Colors, width: f32, cx: &Context<Self>) -> Div {
-        let compact = crate::i18n::language().is_english() && width < 260.;
+        let compact = if crate::i18n::language().is_english() {
+            width < 300.
+        } else {
+            width < 250. && self.prefs.ui_font_size > 13.
+        };
         let mut tabs = div()
             .flex_none()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap(px(2.))
             .pb(px(6.));
@@ -249,6 +314,7 @@ impl Reader {
                     .hover(move |d| d.bg(c.muted.opacity(0.10)))
                     .focus(move |d| d.border_color(c.accent))
                     .on_click(cx.listener(move |reader, _, _, cx| {
+                        reader.sidebar_manual = true;
                         reader.cancel_page_interaction();
                         reader.cancel_bookmark_rename();
                         if tab == NavigationTab::Bookmarks {
@@ -316,7 +382,7 @@ impl Reader {
         tabs
     }
 
-    fn active_chapter(&self) -> Option<usize> {
+    pub(super) fn active_chapter(&self) -> Option<usize> {
         self.outline.clicked.or_else(|| {
             let chapters = self.outline.content.as_ref()?.as_ref().ok()?;
             let sheet = self.layout.sheets.get(self.page)?;
@@ -535,6 +601,17 @@ mod tests {
     }
 
     #[test]
+    fn top_margin_belongs_to_the_heading_that_starts_the_page() {
+        let mut tree = chapters(&[0, 0, 1]);
+        tree.page_order = vec![(0, 0), (1, 1), (1, 2)];
+        tree.anchors.insert(1, vec![(0.09, 1), (0.42, 2)]);
+        assert_eq!(tree.chapter_at(1, 0.), Some(1));
+        assert_eq!(tree.chapter_at(1, 0.6), Some(2));
+        tree.anchors.insert(1, vec![(0.45, 1), (0.74, 2)]);
+        assert_eq!(tree.chapter_at(1, 0.01), Some(0));
+    }
+
+    #[test]
     fn initial_visibility_respects_nested_pdf_outline_counts() {
         let mut outline = chapters(&[0, 1, 2, 0]).outline;
         outline.entries[0].open = false;
@@ -545,6 +622,17 @@ mod tests {
         assert_eq!(tree.visible, [0, 1, 3]);
         tree.toggle(1);
         assert_eq!(tree.visible, [0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn revealing_a_search_result_opens_only_its_ancestors() {
+        let mut tree = chapters(&[0, 1, 2, 1, 2, 3, 0, 1]);
+        tree.set_all_expanded(false);
+        assert_eq!(tree.reveal(4), Some(3));
+        assert_eq!(tree.visible, [0, 1, 3, 4, 6]);
+        assert_eq!(tree.reveal(1), Some(1));
+        assert_eq!(tree.reveal(8), None);
+        assert_eq!(tree.visible, [0, 1, 3, 4, 6]);
     }
 
     #[test]

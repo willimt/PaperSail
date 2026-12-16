@@ -257,6 +257,16 @@ impl Reader {
                 cx.stop_propagation();
                 return;
             }
+            if r.reference_drag.is_some() {
+                if event.pressed_button == Some(MouseButton::Left) {
+                    r.resize_reference(event.position.x, w, cx);
+                } else {
+                    r.reference_drag = None;
+                    cx.notify();
+                }
+                cx.stop_propagation();
+                return;
+            }
             if r.sidebar_drag.is_some() {
                 if event.pressed_button == Some(MouseButton::Left) {
                     r.resize_sidebar(event.position.x, w, false, cx);
@@ -291,6 +301,12 @@ impl Reader {
         let on_up = cx.listener(|r, event: &MouseUpEvent, w, cx| {
             if event.button == MouseButton::Left && r.snapshot_dragging() {
                 r.update_snapshot_drag(event.position, true, cx);
+                cx.stop_propagation();
+                return;
+            }
+            if event.button == MouseButton::Left && r.reference_drag.is_some() {
+                r.resize_reference(event.position.x, w, cx);
+                r.reference_drag = None;
                 cx.stop_propagation();
                 return;
             }

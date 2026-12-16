@@ -54,7 +54,6 @@ impl Workspace {
 
     fn complete_window_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(target) = self.pending_restart.take() {
-            crate::persistence::flush_blocking();
             let args = if self.welcome.read(cx).prefs.restore_on_startup {
                 Vec::new()
             } else {
@@ -153,8 +152,8 @@ impl Workspace {
             .filter(|t| target.includes(t.reader.entity_id()))
         {
             let reader = tab.reader.read(cx);
-            if reader.saving_annotations() {
-                self.report(tr("正在保存批注副本，请在保存完成后关闭。").into(), cx);
+            if let Some(status) = reader.saving_status() {
+                self.report(format!("{status} {}", tr("请在保存完成后关闭。")), cx);
                 return false;
             }
             if reader.markup.draft_cleanup_pending && !reader.annotations_dirty() {
@@ -244,17 +243,19 @@ impl Workspace {
                     }
                     return;
                 }
-                // External open requests may have added a document while the dialog was open.
+                // Other tabs may have opened or queued a draft cleanup while
+                // the prompt or an export was pending.
                 if ws
                     .tabs
                     .iter()
                     .filter(|t| target.includes(t.reader.entity_id()))
                     .any(|t| {
                         let r = t.reader.read(cx);
+                        let edited = r.annotations_dirty();
                         r.tools.export.is_some()
                             || r.saving_annotations()
-                            || (r.annotations_dirty()
-                                && (choice != Some(1) || !dirty.contains(&t.reader)))
+                            || (!edited && r.markup.draft_cleanup_pending)
+                            || (edited && (choice != Some(1) || !dirty.contains(&t.reader)))
                     })
                 {
                     if ws.confirm_close(target, window, cx) && whole_window {
@@ -299,6 +300,10 @@ impl Workspace {
                 self.capture_placement(window);
                 self.save_placement();
                 self.flush_all(cx);
+                // A native close can drop this workspace before its weak
+                // on_app_quit observer runs. Drain the last position and tab
+                // updates while the window is still alive, also on restart.
+                crate::persistence::flush_blocking();
             }
             CloseTarget::Tabs(ids) => {
                 let closed = self

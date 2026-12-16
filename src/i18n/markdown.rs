@@ -8,6 +8,24 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "Typst 排版转换" => "Markdown → Typst / PDF",
         "Markdown 转 Typst / PDF" => "Markdown → Typst / PDF",
         "文件队列" => "Queue",
+        "当前文件" => "Current file",
+        "排版" => "Layout",
+        "模板" => "Templates",
+        "日志" => "Logs",
+        "当前文件诊断" => "Diagnostics for the current file",
+        "当前文件暂无转换结果。" => "No output for this file yet.",
+        "本次转换日志" => "Latest conversion log",
+        "复制日志" => "Copy log",
+        "转换日志已复制。" => "Conversion log copied.",
+        "从队列中移除" => "Remove from queue",
+        "已取消转换" => "Conversion cancelled",
+        "转换意外中断" => "Conversion interrupted",
+        "有警告" => "Warnings",
+        "输出文件" => "Output file",
+        "若文件已存在，转换成功后将替换该 PDF。" => {
+            "If this PDF already exists, a successful conversion will replace it."
+        }
+        "请选择 .md 或 .markdown 文件。" => "Select .md or .markdown files.",
         "添加…" => "Add…",
         "添加 Markdown 文件" => "Add Markdown files",
         "拖入 .md 文件或点击「添加…」" => "Drop .md files here or click Add…",
@@ -19,6 +37,8 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "模板管理" => "Templates",
         "日志与诊断" => "Logs & Diagnostics",
         "排版模板" => "Template",
+        "排版模板（整个队列）" => "Template for all files",
+        "排版与元数据（当前文件）" => "Layout & metadata for this file",
         "导入模板…" => "Import…",
         "文档标题" => "Title",
         "输入文档标题" => "Enter document title",
@@ -33,7 +53,13 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "标题自动上提一级" => "Shift headings up (H1 as cover)",
         "目录深度" => "TOC depth",
         "写回 Frontmatter" => "Save to Frontmatter",
-        "已写回 Markdown Frontmatter。" => "Saved metadata to Markdown frontmatter.",
+        "正在写回…" => "Saving…",
+        "写回期间源文件已被替换，已停止写入。" => {
+            "The source file was replaced during save. No changes were written."
+        }
+        "文件的元数据已更改，请重新添加文件后再写回。" => {
+            "The metadata has changed on disk. Re-add the file before saving."
+        }
         "输出设置" => "Output",
         "输出位置" => "Output folder",
         "与源文件同目录" => "Same folder as source",
@@ -74,7 +100,6 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "暂无日志。点击下方「转换当前」或「全部转换」开始生成。" => {
             "No logs yet. Click Convert Current or Convert All to start."
         }
-        "诊断信息" => "Diagnostics",
         "暂无诊断告警。" => "No diagnostics.",
         "在 PaperSail 打开 PDF" => "Open PDF in PaperSail",
         "打开输出目录" => "Open output folder",
@@ -86,6 +111,9 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "已导入自定义模板。" => "Custom template imported.",
         "已复制为自定义模板。" => "Duplicated as a custom template.",
         "已删除自定义模板。" => "Custom template deleted.",
+        "同时删除模板目录中的所有文件，此操作无法撤销。" => {
+            "This will permanently delete every file in the template folder."
+        }
         "目标 PDF 已在 PaperSail 中打开且包含未保存的批注修改，磁盘文件已更新，请先保存或放弃修改后再重新打开。" => {
             "The PDF was updated on disk, but this tab has unsaved edits. Save or discard your edits before reopening."
         }

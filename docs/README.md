@@ -9,7 +9,10 @@
 | 启动、窗口与持久化 | [应用入口](../src/main.rs)创建窗口，[标签管理](../src/ui/tabs.rs)处理文档切换，[会话](../src/session.rs)与[后台持久化队列](../src/persistence.rs)异步合并写入阅读进度、标签会话与窗口状态。 |
 | 界面主架构与分模块 | [阅读器 UI](../src/ui.rs)统筹文档视图状态；[渲染缓存](../src/ui/render_cache.rs)、[键盘分发](../src/ui/keyboard.rs)、[底部页码条](../src/ui/footer.rs)与 [UI 子模块](../src/ui/)拆分职责。 |
 | 页面绘制与优先级调度 | [PDF 工作线程](../src/reader.rs)使用 3 级优先级队列调度渲染与文档任务并调用 [PDFium 后端](../src/pdf.rs)。见[视口计算](../src/viewport.rs)与[分块绘制](../src/ui/tiles.rs)。 |
-| 对照阅读与查找 | [参考页](../src/ui/reference.rs)维护独立缩放与滚动。[查找界面](../src/ui/search.rs)组织命中结果，[PDF 搜索](../src/pdf/search.rs)处理文本匹配。 |
+| 欢迎页与快速导航 | [欢迎页](../src/ui/welcome.rs)显示最近文档和已保存的进度。[命令面板](../src/ui/commands.rs)解析页码和缩放比例。[文档和章节搜索](../src/ui/commands/picker.rs)复用键盘交互与虚拟列表，[历史记录](../src/ui/links.rs)保存跳转前的位置。 |
+| 对照阅读与查找 | [参考页](../src/ui/reference.rs)维护独立缩放与滚动。[查找界面](../src/ui/search.rs)与 [PDF 搜索](../src/pdf/search.rs)处理文本匹配。[结果顺序](../src/ui/search/order.rs)将从当前页开始的扫描结果映射回文档顺序，保持所选项和参考页目标稳定。 |
+| 导出与恢复 | [输出目标](../src/pdf/output.rs)在写入前记录目标文件身份，提交时复核并保护已有草稿。PDF 副本、页面导出和 Markdown 输出共用这条路径。[原件回写](../src/pdf/original.rs)另行验证页数、尺寸、加密状态和替换后的文件。 |
+| 转换队列 | [批处理](../src/ui/md2typst/batch.rs)汇总转换结果，在后台解析目标目录别名并检查队列中同名输出。[转换窗口](../src/ui/md2typst/mod.rs)在 PDF 提交前向工作区确认编辑状态。 |
 | 文字标记、文本框与草稿清理 | [文字标记](../src/ui/highlights.rs)、[DPAPI 草稿与清理](../src/ui/highlights/draft.rs)与[文本框编辑](../src/ui/markup/text_box.rs)处理页内交互；[截图工具](../src/ui/snapshot.rs)与[区域渲染](../src/pdf/snapshot.rs)导出图像。 |
 | 页序、表单与非阻塞打印 | [文档工具面板](../src/ui/doc_tools/panel.rs)提供页面整理与打印入口；[PDF 文档工具](../src/pdf/doc_tools.rs)及其[打印子模块](../src/pdf/doc_tools/print.rs)在独立系统线程打开打印对话框后提交作业。 |
 | 设置窗口与语言包 | [设置窗口](../src/settings_ui.rs)按分类拆分为 `appearance`/`reading`/`annotations`/`lookup`/`privacy`/`updates`/`shortcuts` 等[子模块](../src/settings_ui/)，配合[偏好存储](../src/preferences.rs)与[多语言字典](../src/i18n.rs)。 |
@@ -34,6 +37,12 @@ cargo run --locked
 仓库已配置 [GitHub Actions CI 工作流](../.github/workflows/ci.yml)，在每次推送 `main` 与 Pull Request 时于 `windows-latest` 自动执行格式检查、`clippy -- -D warnings` 与全量测试。
 
 - **PDF 测试样本**：位于 [测试样本目录](../src/pdf/fixtures/)。
+- **Typst 集成测试**使用临时目录生成中英文样稿，分别检查三套预设的输出、取消转换与覆盖保护。本机安装 Typst 后可单独执行。
+
+```powershell
+cargo test --locked -- --ignored exports_local_markdown_through_all_builtin_templates conversion_rechecks_live_edits_and_cancellation_after_compilation
+```
+
 - **真实词典回归测试**（可选）：将 `PAPERSAIL_TEST_SUMATRA_DIR` 设为 Sumatra PDF Plus 的 `dict` 目录绝对路径后运行：
 
 ```powershell

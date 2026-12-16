@@ -12,6 +12,9 @@ const HISTORY_LIMIT: usize = 20;
 #[serde(default)]
 pub(crate) struct ReadingPosition {
     pub page: usize,
+    /// Display only. The PDF itself is authoritative when reopening a document.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_count: Option<usize>,
     /// The viewport can start on an earlier sheet while a short or facing page is selected.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub viewport_page: Option<usize>,
@@ -115,10 +118,6 @@ impl TabSession {
             }
         }
         snapshot
-    }
-
-    pub fn save(&self) -> Result<(), String> {
-        Session::default().save_tabs(self)
     }
 
     fn contains(&self, path: &Path) -> bool {
@@ -263,28 +262,6 @@ impl Session {
             .position
     }
 
-    fn save_tabs(&mut self, tabs: &TabSession) -> Result<(), String> {
-        let tabs = TabSession {
-            paths: tabs
-                .paths
-                .iter()
-                .map(|path| absolute(path))
-                .collect::<Result<_, _>>()?,
-            active: tabs.active,
-        };
-        self.edit(|session| {
-            let previous_count = session.open_outside_recent.len();
-            session
-                .open_outside_recent
-                .retain(|entry| tabs.contains(&entry.path));
-            if session.tabs.as_ref() == Some(&tabs) {
-                return Ok(previous_count != session.open_outside_recent.len());
-            }
-            session.tabs = Some(tabs);
-            Ok(true)
-        })
-    }
-
     pub fn reopen_path(&self) -> Option<PathBuf> {
         self.recent
             .iter()
@@ -381,6 +358,7 @@ impl Session {
         &mut self,
         positions: &[(PathBuf, ReadingPosition)],
         tabs: Option<&TabSession>,
+        is_current: impl FnOnce() -> bool,
     ) -> Result<(), String> {
         if positions.is_empty() && tabs.is_none() {
             return Ok(());
@@ -401,6 +379,11 @@ impl Session {
             None => None,
         };
         self.edit(|session| {
+            // Check under session.lock. A queued batch may have waited for
+            // the lock while the user cleared their history in the UI.
+            if !is_current() {
+                return Ok(false);
+            }
             let mut changed = false;
             for (path, position) in &abs_positions {
                 if let Some(file) = session
@@ -434,29 +417,17 @@ impl Session {
     }
 
     #[cfg(test)]
+    fn save_tabs(&mut self, tabs: &TabSession) -> Result<(), String> {
+        self.apply_updates(&[], Some(tabs), || true)
+    }
+
+    #[cfg(test)]
     pub fn update_position(
         &mut self,
         path: &Path,
         position: ReadingPosition,
     ) -> Result<(), String> {
-        let path = absolute(path)?;
-        self.edit(|s| {
-            let Some(file) = s
-                .recent
-                .iter_mut()
-                .chain(&mut s.open_outside_recent)
-                .find(|e| same_path(&e.path, &path))
-            else {
-                // Clearing history must also discard pending saves from other windows.
-                return Ok(false);
-            };
-            let position = Some(position.normalized());
-            if file.position == position {
-                return Ok(false);
-            }
-            file.position = position;
-            Ok(true)
-        })
+        self.apply_updates(&[(path.to_path_buf(), position)], None, || true)
     }
 
     pub fn skip_auto(&mut self, path: &Path) -> Result<(), String> {
@@ -728,6 +699,47 @@ mod tests {
         fs::set_permissions(&lock, original).unwrap();
         result.unwrap();
         assert_eq!(fixture.load().reopen_path(), Some(pdf));
+    }
+
+    #[test]
+    fn history_clear_fences_queued_tab_and_position_updates_under_the_session_lock() {
+        let fixture = Fixture::new();
+        let path = fixture.pdf("private.pdf");
+        let snapshot = TabSession {
+            paths: vec![path.clone()],
+            active: 0,
+        };
+        let mut writer = fixture.load();
+        writer.opened(&path).unwrap();
+        writer.save_tabs(&snapshot).unwrap();
+        fixture.load().clear().unwrap();
+
+        let pending = [(path.clone(), mid_page())];
+        writer
+            .apply_updates(&pending, Some(&snapshot), || {
+                let sidecar = File::open(fixture.0.join("session.lock")).unwrap();
+                assert!(matches!(
+                    sidecar.try_lock(),
+                    Err(fs::TryLockError::WouldBlock)
+                ));
+                false
+            })
+            .unwrap();
+        let cleared = fixture.load();
+        assert!(cleared.recent.is_empty());
+        assert!(cleared.tabs().is_none());
+
+        // Reopening the same document after clearing must not allow an old
+        // position to replace the new session's progress.
+        writer.opened(&path).unwrap();
+        writer.apply_updates(&pending, None, || false).unwrap();
+        assert_eq!(fixture.load().position(&path), None);
+        writer
+            .apply_updates(&pending, Some(&snapshot), || true)
+            .unwrap();
+        let current = fixture.load();
+        assert_eq!(current.position(&path), Some(mid_page()));
+        assert_eq!(current.tabs(), Some(&snapshot));
     }
 
     #[test]
