@@ -12,6 +12,7 @@ pub(super) enum Command {
     Chapters,
     Shortcuts,
     ReopenClosed,
+    MoveTab(bool),
     Settings,
     Updates,
     Find,
@@ -115,6 +116,12 @@ fn numeric_command(query: &str, count: usize) -> Option<Item> {
 }
 
 impl Reader {
+    pub(super) fn can_move_tab(&self, back: bool, cx: &App) -> bool {
+        self.workspace
+            .upgrade()
+            .is_some_and(|workspace| workspace.read(cx).can_move_tab(back))
+    }
+
     fn commands(&self, cx: &App) -> Vec<Item> {
         let query = self.palette.input.read(cx).value().trim().to_lowercase();
         let mut rows = Vec::new();
@@ -144,6 +151,18 @@ impl Reader {
                 "文件",
                 "恢复刚关闭的标签",
                 Some(ShortcutAction::ReopenClosedTab),
+            ),
+            (
+                MoveTab(true),
+                "工作区",
+                ShortcutAction::MoveTabLeft.label(),
+                Some(ShortcutAction::MoveTabLeft),
+            ),
+            (
+                MoveTab(false),
+                "工作区",
+                ShortcutAction::MoveTabRight.label(),
+                Some(ShortcutAction::MoveTabRight),
             ),
             (
                 Settings,
@@ -289,6 +308,7 @@ impl Reader {
                     Open | MarkdownToPdf
                         | Recent
                         | ReopenClosed
+                        | MoveTab(_)
                         | Settings
                         | Shortcuts
                         | Updates
@@ -302,6 +322,11 @@ impl Reader {
                     .workspace
                     .upgrade()
                     .is_some_and(|workspace| workspace.read(cx).can_reopen_tab())
+            {
+                continue;
+            }
+            if let MoveTab(back) = cmd
+                && !self.can_move_tab(back, cx)
             {
                 continue;
             }
@@ -324,6 +349,8 @@ impl Reader {
             let (category, title) = (tr(group), tr(label));
             let alias = match cmd {
                 Recent => "最近打开 切换标签 recent documents tabs quick open",
+                MoveTab(true) => "左移标签 向左移动标签 排序 move current tab left reorder",
+                MoveTab(false) => "右移标签 向右移动标签 排序 move current tab right reorder",
                 FindInTabs => "跨标签 全文搜索 查找 所有文档 global search all tabs",
                 SmartCopy => "智能复制 smart copy",
                 Chapters => "搜索章节 outline chapters",
@@ -357,6 +384,7 @@ impl Reader {
             Chapters => self.chapter_picker(w, cx),
             Shortcuts => self.open_settings(Some(crate::settings_ui::SHORTCUTS_SECTION), cx),
             ReopenClosed => cx.emit(TabRequest::ReopenClosed),
+            MoveTab(back) => cx.emit(TabRequest::MoveTab(back)),
             Settings => self.open_settings(None, cx),
             Updates => self.open_settings(Some(crate::settings_ui::UPDATES_SECTION), cx),
             Find => self.show_search(w, cx),

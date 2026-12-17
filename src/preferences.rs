@@ -12,6 +12,8 @@ use std::{
 
 mod theme;
 pub(crate) use theme::CustomTheme;
+#[cfg(test)]
+pub(crate) use theme::has_text_contrast;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]

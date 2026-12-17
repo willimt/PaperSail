@@ -795,6 +795,8 @@ mod tests {
         assert_eq!(bindings("Alt + Left"), bindings("Alt+←"));
         assert!(bindings("Alt + Left").contains(&"Alt+←".to_owned()));
         assert!(bindings("PgDn").contains(&"Page Down".to_owned()));
+        assert_eq!(bindings("Ctrl+Shift+PgUp"), ["Ctrl+Shift+Page Up"]);
+        assert_eq!(bindings("Ctrl+Shift+PgDn"), ["Ctrl+Shift+Page Down"]);
     }
 
     #[test]

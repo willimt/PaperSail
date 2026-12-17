@@ -1,5 +1,5 @@
 use super::*;
-use crate::ui::header;
+use crate::ui::{commands, header};
 
 pub(super) struct TabList {
     selected: usize,
@@ -42,13 +42,8 @@ impl Workspace {
         cx.stop_propagation();
         match event.keystroke.key.as_str() {
             "escape" | "tab" => self.dismiss_tab_menu(window, cx),
-            "enter" | "space" => {
-                if let Some(tab) = self.tabs.get(list.selected) {
-                    self.activate_tab(tab.reader.entity_id(), window, cx);
-                }
-            }
             key => {
-                if let Some(next) = menu_index(key, Some(list.selected), self.tabs.len()) {
+                if let Some(next) = commands::next_index(key, list.selected, self.tabs.len()) {
                     list.selected = next;
                     list.scroll.scroll_to_item(next, ScrollStrategy::Center);
                     cx.notify();
@@ -61,17 +56,44 @@ impl Workspace {
         &self,
         i: usize,
         selected: bool,
-        row_height: Pixels,
+        size: Size<Pixels>,
         c: Colors,
+        w: &Window,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let tab = &self.tabs[i];
         let target = tab.reader.entity_id();
-        let tooltip = tab.tooltip();
+        let directory_colors = if selected {
+            Colors {
+                muted: c.muted_on_selection(),
+                ..c
+            }
+        } else {
+            c
+        };
+        let tooltip = tab.group.as_ref().map_or_else(
+            || tab.tooltip(),
+            |g| format!("{} · {} · {}", tr("标签组"), g.name, tab.tooltip()),
+        );
+        // The heading gets the entire first line. Place the group next to
+        // the directory so its name never displaces a revision suffix.
+        let rem = w.rem_size();
+        let font = font(self.current().read(cx).prefs.ui_font.clone());
+        let available = size.width
+            - rem * 2.7
+            - px(12.)
+            - if tab.dirty {
+                rem * 0.5 + px(6.)
+            } else {
+                px(0.)
+            };
+        let title = tab_label(&tab.name(), f32::from(available), |s| {
+            text_width(w, &font, rem * (13. / 16.), s)
+        });
         div()
             .id(("open-tab", target.as_u64()))
             .w_full()
-            .h(row_height)
+            .h(size.height)
             .flex()
             .items_center()
             .gap_2()
@@ -90,18 +112,48 @@ impl Workspace {
                     .min_w_0()
                     .flex()
                     .flex_col()
+                    .line_height(relative(1.35))
                     .child(
                         div()
                             .w_full()
                             .line_clamp(1)
                             .text_ellipsis()
                             .text_size(rems(13. / 16.))
-                            .child(tab.group.as_ref().map_or_else(
-                                || tab.name(),
-                                |g| format!("[{}]  {}", g.name, tab.name()),
-                            )),
+                            .child(title),
                     )
-                    .children(crate::ui::welcome::directory_line(&tab.path, c)),
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().flex_1().min_w_0().children(
+                                crate::ui::welcome::directory_line(&tab.path, directory_colors),
+                            ))
+                            .when_some(tab.group.as_ref(), |d, g| {
+                                let color = groups::color(g);
+                                d.child(
+                                    div()
+                                        .max_w(relative(0.34))
+                                        .flex_none()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .px_1()
+                                        .rounded_sm()
+                                        .bg(color.opacity(0.11))
+                                        .child(
+                                            div().size(px(6.)).flex_none().rounded_full().bg(color),
+                                        )
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_size(rems(11. / 16.))
+                                                .child(g.name.clone()),
+                                        ),
+                                )
+                            }),
+                    ),
             )
             .when(tab.dirty, |d| {
                 d.child(div().size(px(6.)).flex_none().rounded_full().bg(c.accent))
@@ -146,9 +198,9 @@ impl Workspace {
         let rows = uniform_list(
             "open-tab-rows",
             self.tabs.len(),
-            cx.processor(move |ws, range: std::ops::Range<usize>, _, cx| {
+            cx.processor(move |ws, range: std::ops::Range<usize>, w, cx| {
                 range
-                    .map(|i| ws.tab_list_row(i, i == selected, row_height, c, cx))
+                    .map(|i| ws.tab_list_row(i, i == selected, size(width, row_height), c, w, cx))
                     .collect()
             }),
         )
@@ -174,6 +226,21 @@ impl Workspace {
                     }
                 }))
                 .on_key_down(cx.listener(Self::tab_list_key))
+                // GPUI buttons activate on key-up. Commit here too, so a
+                // restored list button cannot immediately reopen the popup.
+                .on_key_up(cx.listener(|ws, e: &KeyUpEvent, w, cx| {
+                    if matches!(e.keystroke.key.as_str(), "enter" | "space")
+                        && let Some(TabMenu {
+                            kind: TabMenuKind::List(list),
+                            ..
+                        }) = &ws.tab_menu
+                        && let Some(tab) = ws.tabs.get(list.selected)
+                    {
+                        w.prevent_default();
+                        cx.stop_propagation();
+                        ws.activate_tab(tab.reader.entity_id(), w, cx);
+                    }
+                }))
                 .child(
                     div()
                         .px(px(13.))

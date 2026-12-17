@@ -12,14 +12,21 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "关闭整组" => "Close group",
         "移至已有标签组" => "Move to an existing group",
         "请输入 1 至 40 个字符的组名。" => "Use a name between 1 and 40 characters.",
+        "组名已存在，请换一个名称。" => {
+            "This group name is already in use. Try another name."
+        }
         "组名已存在，点选下方的组即可加入。" => {
             "Name in use. Select an existing group below."
         }
         "同步滚动" => "Sync scrolling",
         "停止同步滚动" => "Stop syncing scroll",
         "交换左右文档" => "Swap documents",
+        "请先结束批注编辑，再交换左右文档" => {
+            "Finish editing the annotation before swapping documents"
+        }
         "关闭文档分栏" => "Close split view",
-        "拖到右侧对照阅读" => "Drop on the right to compare",
+        "拖到标签栏排序，拖到正文分栏" => "Drop on tabs to reorder or page to split",
+        "拖到标签栏排序，Esc 取消" => "Drop on tabs to reorder · Esc to cancel",
         "已清除阅读记录。" => "Reading history cleared.",
         "缩小（Ctrl+−）" => "Zoom out (Ctrl+−)",
         "恢复 100%（Ctrl+0）" => "Reset to 100% (Ctrl+0)",
@@ -55,6 +62,7 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "Shift+Enter 在参考页打开" => "Shift+Enter Open in reference pane",
         "查看所有标签页" => "Show all tabs",
         "所有标签页" => "All tabs",
+        "末尾" => "End",
         "批注工具与签名" => "Annotation tools and signatures",
         "批注" => "Annotations",
         "添加便签（Ctrl+Shift+N）" => "Add a note (Ctrl+Shift+N)",

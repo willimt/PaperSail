@@ -69,6 +69,8 @@ pub(super) static GROUPS: &[Group] = &[
             custom(ShortcutAction::ReopenClosedTab),
             custom(ShortcutAction::NextTab),
             custom(ShortcutAction::PrevTab),
+            custom(ShortcutAction::MoveTabLeft),
+            custom(ShortcutAction::MoveTabRight),
             custom(ShortcutAction::SaveAnnotatedCopy),
             custom(ShortcutAction::PrintDocument),
             fixed(

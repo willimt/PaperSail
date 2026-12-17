@@ -131,10 +131,8 @@ impl Reader {
     fn set_link_position(&mut self, destination: LinkOrigin) {
         let LinkOrigin { position, chapter } = destination;
         let zoom = position.zoom_mode(self.prefs.default_zoom);
-        if zoom != self.zoom
-            && let Some(reference) = &mut self.reference
-        {
-            reference.fit_main = false;
+        if zoom != self.zoom || position.fit_page != self.fit_page {
+            self.clear_temporary_fit();
         }
         self.zoom = zoom;
         self.view_mode = position.view_mode.unwrap_or(self.view_mode);

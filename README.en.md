@@ -8,7 +8,7 @@
     <img src="https://img.shields.io/badge/Built%20with-Rust%20%2B%20GPUI%20%2B%20PDFium-1D4ED8?style=flat-square" alt="Built with Rust + GPUI + PDFium" />
     <img src="https://img.shields.io/badge/Portable%20ZIP-~28%20MB-059669?style=flat-square" alt="Portable ZIP ~28 MB" />
     <img src="https://img.shields.io/badge/Privacy-Offline%20First%20%2B%20Native%20Encryption-6D28D9?style=flat-square" alt="Privacy: Offline First + Native Encryption" />
-    <img src="https://img.shields.io/badge/Version-v1.9.0-334155?style=flat-square" alt="Version v1.9.0" />
+    <img src="https://img.shields.io/badge/Version-v1.9.1-334155?style=flat-square" alt="Version v1.9.1" />
   </p>
   <p>
     <a href="README.md">简体中文</a> ·
@@ -79,15 +79,27 @@ PaperSail is engineered for long technical manuals, academic papers, engineering
 
 ![PaperSail split reference pane showing Page 2 on the left and Page 1 pinned on the right with independent zoom and a draggable scrollbar](docs/design/reference-reading.png)
 
+#### Reorder tabs
+
+Drag a tab along the tab bar and release it at the insertion line. Drop it in empty space or on **End**, which appears at the far right while dragging, to put it last. When tabs overflow, hold the dragged tab over either arrow to reveal hidden tabs. Press `Esc` to cancel.
+
+Drop on either side of a grouped tab to join its group at the insertion line. The line takes the group's color. Drop on the left edge of the group heading to place the tab before the entire group, or beside an ungrouped tab to leave a group.
+
+Press `Ctrl+Shift+PageUp` or `Ctrl+Shift+PageDown` to move the current tab left or right. Grouped tabs move within their group. Ungrouped tabs step over an adjacent group in one move. Reordering keeps the current document and split view open. With session restore enabled, the new order survives a restart.
+
+**All tabs** at the right of the tab bar includes documents in collapsed groups. Use `↑` / `↓` to select a tab, `PageUp` / `PageDown` to move faster, and `Enter` to open it. A dot on a collapsed group means it contains unsaved annotations.
+
 #### Compare two documents
 
-Open both PDFs and drag the second tab onto the reading area, or right-click it and choose **Read in right pane**. The right pane uses that tab's document. Scroll, turn pages and zoom independently. Drag the divider to resize the panes, or double-click it to split the space evenly. Use **Swap documents** to select text or annotate the other PDF in the main pane. Switching tabs ends the comparison. Closing the split leaves both tabs open and restores any previously pinned reference page.
+Open both PDFs and drag the second tab onto the reading area, or right-click it and choose **Read in right pane**. Scroll, turn pages and zoom independently. Click the zoom percentage in the right pane to return to 100%. Drag the divider to resize the panes, or double-click it to split the space evenly. Use **Swap documents** to select text or annotate the other PDF in the main pane.
+
+Drag a third tab onto the reading area to replace the right document while keeping the main pane's zoom and width. Clicking a different tab ends the comparison. Closing the split leaves both tabs open and restores any previously pinned reference page.
 
 To compare editions with different front matter, line up the two passages first and turn on **Sync scrolling** in the right toolbar. Moving either pane preserves the starting offset in pages and the position within each page. Turn sync off and realign when a chapter changes length.
 
 #### Find a passage and keep related PDFs together
 
-- **Search open PDFs** with `Ctrl+Shift+F`. Start with selected text or type a query. Results are grouped by file and show the folder, page and surrounding text. Move between hits with `↑` / `↓`, switch documents with `Ctrl+↑` / `Ctrl+↓`, and press `Enter` to jump. Case and whole-word filters are available. Search uses the text layer of unlocked PDFs. Each tab gets a share of the 5,000-hit budget. A `+` means the list was truncated. Narrow the query or use `Ctrl+F` in that document.
+- **Search open PDFs** with `Ctrl+Shift+F`. Start with selected text or type a query. Results show the folder, page and surrounding text, with numbered matches on the same page. Move between hits with `↑` / `↓`, switch documents with `Ctrl+↑` / `Ctrl+↓`, and press `Enter` to jump. Use `Tab` to reach the case and whole-word filters, then press Space to toggle them. Press `Esc` to return to the previous control. Search uses the text layer of unlocked PDFs. Each tab gets a share of the 5,000-hit budget. A `+` means the list was truncated. Narrow the query or use `Ctrl+F` in that document.
 - **Create a tab group** from a tab's context menu. Choose a name and color, then drag other tabs onto the group heading. Click the heading to collapse it or right-click to rename, recolor, ungroup or close it. `Ctrl+Shift+T` restores a group closed together. Startup session restore preserves group membership and collapsed state.
 - **Quick open** with `Ctrl+K` searches file names and folders in open and recent documents. `Ctrl+Shift+O` searches the current outline, including collapsed sections. Press `Shift+Enter` to open a section in the same-document reference pane.
 
@@ -282,6 +294,7 @@ Press `Ctrl+,` to open the native Settings window. Its top search bar filters ca
 | --- | --- |
 | Open PDF / close tab / reopen closed tab | `Ctrl+O` / `Ctrl+W` / `Ctrl+Shift+T` |
 | Next tab / previous tab | `Ctrl+Tab` / `Ctrl+Shift+Tab` |
+| Move current tab left / right | `Ctrl+Shift+PageUp` / `Ctrl+Shift+PageDown` |
 | Quick open / search outline | `Ctrl+K` / `Ctrl+Shift+O` |
 | Compare documents / manage groups | Right-click a tab |
 | Save annotated copy / print document | `Ctrl+S` / `Ctrl+P` |

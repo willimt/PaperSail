@@ -258,9 +258,7 @@ impl Reader {
         self.view_mode = p.view_mode.unwrap_or(self.view_mode);
         self.fit_page = p.fit_page;
         self.auto_crop.enabled = p.auto_crop;
-        if let Some(reference) = &mut self.reference {
-            reference.fit_main = false;
-        }
+        self.clear_temporary_fit();
         self.zoom = p.zoom_mode(self.prefs.default_zoom);
         self.pending_position = Some(p);
         if w.viewport_size().width < px(820.) {

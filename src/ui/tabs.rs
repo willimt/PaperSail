@@ -12,13 +12,15 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
 };
+use unicode_segmentation::UnicodeSegmentation;
 
 mod actions;
 mod groups;
+mod reorder;
 mod split;
 use crate::session::TabGroup;
 use groups::{GroupMenu, StripEntry};
-use split::DraggedTab;
+use reorder::{DraggedTab, DropSite};
 pub(super) use split::Split;
 mod closing;
 mod context_menu;
@@ -42,13 +44,50 @@ fn tab_chrome(icon_width: f32, dirty: bool) -> f32 {
     12. + 4. + icon_width + 8. + TAB_CLOSE_WIDTH + 2. + if dirty { 10. } else { 0. }
 }
 
+// File names can contain line breaks on Unix. Only normalize the displayed
+// title, never the path used to open a document or identify a session tab.
+fn file_label(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .replace(['\n', '\r', '\t'], " ")
+}
+
+fn text_width(w: &Window, font: &Font, size: Pixels, text: &str) -> f32 {
+    let mut run = w.text_style().to_run(text.len());
+    run.font = font.clone();
+    f32::from(w.text_system().layout_line(text, size, &[run], None).width)
+}
+
 fn tab_label(name: &str, available: f32, mut measure: impl FnMut(&str) -> f32) -> SharedString {
     if measure(name) <= available {
         return name.to_owned().into();
     }
+    let (label, tail) = middle_ellipsis(name, available, &mut measure);
+    // On very narrow tabs the extension can consume the entire suffix.
+    // Prefer the revision number when comparing similar PDF names.
+    if tail < 6
+        && let Some((stem, ext)) = name.rsplit_once('.')
+        && !stem.is_empty()
+        && ext.eq_ignore_ascii_case("pdf")
+    {
+        return if measure(stem) <= available {
+            stem.to_owned().into()
+        } else {
+            middle_ellipsis(stem, available, &mut measure).0
+        };
+    }
+    label
+}
+
+fn middle_ellipsis(
+    name: &str,
+    available: f32,
+    measure: &mut impl FnMut(&str) -> f32,
+) -> (SharedString, usize) {
     // Keep revision numbers as well as the extension. Measure with the same
     // shaping and fallback fonts as the actual label, including CJK names.
-    let mut boundaries: Vec<_> = name.char_indices().map(|(i, _)| i).collect();
+    let mut boundaries: Vec<_> = name.grapheme_indices(true).map(|(i, _)| i).collect();
     let count = boundaries.len();
     boundaries.push(name.len());
     let mut low = 0;
@@ -70,7 +109,47 @@ fn tab_label(name: &str, available: f32, mut measure: impl FnMut(&str) -> f32) -
             high = keep;
         }
     }
-    best.into()
+    (best.into(), low / 2)
+}
+
+// Avoid hiding whole tabs for a few pixels of overflow. Only shorten the
+// longest names, keeping group labels, short names and readable suffixes.
+fn fit_tab_widths(widths: &mut [f32], strip: &[StripEntry], bar_width: f32, font_size: f32) {
+    let budget = bar_width - TAB_LIST_WIDTH;
+    if widths.iter().sum::<f32>() <= budget {
+        return;
+    }
+    let fits = |cap: f32| {
+        widths
+            .iter()
+            .zip(strip)
+            .map(|(&width, entry)| match entry {
+                StripEntry::Tab(_) => width.min(cap),
+                StripEntry::Group(..) => width,
+            })
+            .sum::<f32>()
+            <= budget
+    };
+    let mut low = (tab_chrome(font_size, true) + 5. * font_size)
+        .ceil()
+        .max(TAB_MIN_WIDTH);
+    let mut high = TAB_MAX_WIDTH;
+    if !fits(low) {
+        return;
+    }
+    while high - low > 1. {
+        let mid = ((low + high) / 2.).floor();
+        if fits(mid) {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    for (width, entry) in widths.iter_mut().zip(strip) {
+        if matches!(entry, StripEntry::Tab(_)) {
+            *width = width.min(low);
+        }
+    }
 }
 
 fn visible_tab_range(
@@ -146,6 +225,7 @@ pub(super) enum TabRequest {
     Activate(EntityId),
     ToggleFullscreen,
     Cycle(bool),
+    MoveTab(bool),
     Close,
     RestartForUpdate(PathBuf),
     Opened,
@@ -203,11 +283,7 @@ impl DocumentTab {
     }
 
     fn name(&self) -> String {
-        self.path
-            .file_name()
-            .unwrap_or(self.path.as_os_str())
-            .to_string_lossy()
-            .into_owned()
+        file_label(&self.path)
     }
 
     fn tooltip(&self) -> String {
@@ -254,6 +330,7 @@ enum OpenOrigin<'a> {
 
 #[derive(Default)]
 struct TabBarCache {
+    drag: reorder::DragState,
     rem_bits: u32,
     font_family: String,
     entries: std::collections::HashMap<u64, CachedTabText>,
@@ -1050,6 +1127,11 @@ impl Workspace {
                 }
             }
             TabRequest::Cycle(back) => self.cycle(*back, window, cx),
+            TabRequest::MoveTab(back) => {
+                if self.is_active_tab(reader.entity_id()) {
+                    self.move_active_tab(*back, cx);
+                }
+            }
             TabRequest::Opened => {
                 self.include_loaded_tab(reader, cx);
                 if let Some(tab) = self.tabs.iter_mut().find(|tab| &tab.reader == reader) {
@@ -1099,6 +1181,14 @@ impl Render for Workspace {
             .size_full()
             .relative()
             .capture_key_down(cx.listener(|ws, e: &KeyDownEvent, window, cx| {
+                if e.keystroke.key == "escape"
+                    && ws.tab_bar_cache.borrow().drag.source.is_some()
+                    && cx.stop_active_drag(window)
+                {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                }
                 if ws.global_search.is_some() {
                     return;
                 }
@@ -1155,7 +1245,6 @@ impl Workspace {
         let bar_width = f32::from(window.viewport_size().width) - sidebar_width;
         let font_size = window.rem_size() * (12. / 16.);
         let tab_font = font(reader.prefs.ui_font.clone());
-        let text_system = window.text_system();
         let rem_bits = f32::from(window.rem_size()).to_bits();
         let mut cache = self.tab_bar_cache.borrow_mut();
         if cache.rem_bits != rem_bits || cache.font_family != reader.prefs.ui_font {
@@ -1171,21 +1260,7 @@ impl Workspace {
                 .collect();
             cache.entries.retain(|k, _| live.contains(k));
         }
-        let measure = |text: &str| {
-            let run = TextRun {
-                len: text.len(),
-                font: tab_font.clone(),
-                color: c.ink,
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            };
-            f32::from(
-                text_system
-                    .shape_line(text.to_owned().into(), font_size, &[run], None)
-                    .width,
-            )
-        };
+        let measure = |text: &str| text_width(window, &tab_font, font_size, text);
         let tab_widths: Vec<f32> = self
             .tabs
             .iter()
@@ -1215,16 +1290,34 @@ impl Workspace {
             .collect();
         let membership: Vec<_> = self.tabs.iter().map(|tab| tab.group.as_ref()).collect();
         let (strip, selected) = groups::strip(&membership, self.active);
-        let widths: Vec<_> = strip
+        let mut widths: Vec<_> = strip
             .iter()
             .map(|entry| match *entry {
                 StripEntry::Tab(i) => tab_widths[i],
-                StripEntry::Group(i, _) => {
-                    (measure(&membership[i].unwrap().name) + 68.).clamp(92., 184.)
+                StripEntry::Group(i, count) => {
+                    let g = membership[i].unwrap();
+                    let dirty = g.collapsed && self.tabs[i..i + count].iter().any(|t| t.dirty);
+                    let chrome = f32::from(window.rem_size()) * 2.85
+                        + measure(&count.to_string())
+                        + if dirty { 12. } else { 0. };
+                    (measure(&g.name) + chrome).ceil().clamp(92., 184.)
                 }
             })
             .collect();
-        let (range, overflow) = visible_tab_range(&widths, selected, bar_width);
+        fit_tab_widths(&mut widths, &strip, bar_width, f32::from(font_size));
+        let (mut range, overflow) = visible_tab_range(&widths, selected, bar_width);
+        if !cx.has_active_drag() {
+            cache.drag = Default::default();
+        }
+        let from = cache
+            .drag
+            .source
+            .and_then(|id| self.tabs.iter().position(|t| t.reader.entity_id() == id));
+        if overflow && from.is_some() {
+            range = cache
+                .drag
+                .visible(&widths, range, overflow_tab_width(bar_width), window);
+        }
         let max_single = if overflow {
             overflow_tab_width(bar_width)
         } else {
@@ -1250,10 +1343,24 @@ impl Workspace {
                     let target = self.tabs[start].reader.entity_id();
                     let dest = handle.clone();
                     let label = group.name.clone();
-                    let tip = group.name.clone();
+                    let active = selected == slot;
+                    let dirty =
+                        group.collapsed && self.tabs[start..start + count].iter().any(|t| t.dirty);
+                    let mut tip = format!("{} ({count})", group.name);
+                    if active {
+                        tip.push_str(&format!(" · {}", self.tabs[self.active].name()));
+                    }
+                    if dirty {
+                        tip = crate::tr_format!(
+                            "{} · 有未保存的批注",
+                            "{} · Unsaved annotations",
+                            tip
+                        );
+                    }
                     bar = bar.child(
                         div()
                             .id(("tab-group", start))
+                            .relative()
                             .h_full()
                             .w(px(tab_width))
                             .flex_none()
@@ -1263,6 +1370,18 @@ impl Workspace {
                             .items_center()
                             .px_1()
                             .cursor_pointer()
+                            .when(active, |d| {
+                                d.bg(c.canvas).child(
+                                    div()
+                                        .absolute()
+                                        .top_0()
+                                        .left_0()
+                                        .right_0()
+                                        .h(px(2.))
+                                        .bg(c.accent),
+                                )
+                            })
+                            .when(!active, |d| d.hover(move |d| d.bg(c.muted.opacity(0.08))))
                             .on_click(move |_, _, cx| {
                                 let _ = owner.update(cx, |ws, cx| ws.toggle_group(&name, cx));
                             })
@@ -1274,7 +1393,7 @@ impl Workspace {
                                     if let Some(i) =
                                         ws.tabs.iter().position(|t| t.reader.entity_id() == target)
                                     {
-                                        ws.edit_group(i, w, cx);
+                                        ws.edit_group(i, groups::Scope::Group, w, cx);
                                     }
                                 });
                             })
@@ -1293,8 +1412,8 @@ impl Workspace {
                                     .gap_1()
                                     .px_1()
                                     .w_full()
-                                    .h(px(24.))
-                                    .bg(color.opacity(if selected == slot { 0.30 } else { 0.14 }))
+                                    .h((window.rem_size() * 1.35).clamp(px(24.), px(28.)))
+                                    .bg(color.opacity(if active { 0.22 } else { 0.12 }))
                                     .rounded_md()
                                     .child(super::header::symbol(
                                         if group.collapsed {
@@ -1314,13 +1433,29 @@ impl Workspace {
                                             .truncate()
                                             .child(group.name.clone()),
                                     )
+                                    .when(dirty, |d| {
+                                        d.child(
+                                            div()
+                                                .size(px(6.))
+                                                .flex_none()
+                                                .rounded_full()
+                                                .bg(c.accent),
+                                        )
+                                    })
                                     .child(
                                         div()
+                                            .flex_none()
                                             .text_size(rems(11. / 16.))
-                                            .text_color(c.muted)
+                                            .text_color(c.ink)
                                             .child(count.to_string()),
                                     ),
-                            ),
+                            )
+                            .child(reorder::drop_zone(
+                                div().absolute().left_0().top_0().bottom_0().w(px(14.)),
+                                handle,
+                                DropSite::BeforeGroup(target),
+                                c.accent,
+                            )),
                     );
                     continue;
                 }
@@ -1345,6 +1480,9 @@ impl Workspace {
                 }
             };
             let select = handle.clone();
+            let drag_owner = handle.clone();
+            let drag_name = tab.name();
+            let drag_font = tab_font.clone();
             let close = handle.clone();
             let middle_close = handle.clone();
             let menu = handle.clone();
@@ -1354,14 +1492,36 @@ impl Workspace {
             bar = bar.child(
                 div()
                     .id(("tab", id))
-                    .on_drag(
-                        DraggedTab {
-                            id: target,
-                            name: tab.name(),
-                            colors: c,
-                        },
-                        |drag, _, _, cx| cx.new(|_| drag.clone()),
-                    )
+                    .when(self.tabs.len() > 1 || tab.group.is_some(), |d| {
+                        d.on_drag(
+                            DraggedTab {
+                                id: target,
+                                can_split: Cell::new(false),
+                            },
+                            move |drag, offset, w, cx| {
+                                let _ = drag_owner.update(cx, |ws, cx| {
+                                    let source = ws
+                                        .tabs
+                                        .iter()
+                                        .position(|t| t.reader.entity_id() == drag.id);
+                                    drag.can_split
+                                        .set(source.is_some_and(|i| ws.can_split(i, cx)));
+                                    ws.tab_bar_cache.borrow_mut().drag.begin(drag.id);
+                                    cx.notify();
+                                });
+                                cx.new(|_| {
+                                    reorder::Preview::new(
+                                        &drag_name,
+                                        &drag_font,
+                                        c,
+                                        offset,
+                                        drag.can_split.get(),
+                                        w,
+                                    )
+                                })
+                            },
+                        )
+                    })
                     .relative()
                     .when_some(tab.group.as_ref(), |d, g| {
                         d.child(
@@ -1455,6 +1615,7 @@ impl Workspace {
                             .text_color(c.muted)
                             .hover(move |d| d.bg(c.muted.opacity(0.16)).text_color(c.ink))
                             .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(move |_, window, cx| {
                                 cx.stop_propagation();
                                 let _ = close.update(cx, |ws, cx| {
@@ -1468,13 +1629,27 @@ impl Workspace {
                                 });
                             })
                             .child(crate::icons::icon("\u{e711}", 9.)),
-                    ),
+                    )
+                    .child(reorder::tab_zones(
+                        handle,
+                        target,
+                        tab.group.as_ref().map_or(c.accent, groups::color),
+                        from,
+                        index,
+                    )),
             );
         }
-        bar = bar.child(div().flex_1().h_full().border_b_1().border_color(c.line));
+        bar = bar.child(reorder::drop_zone(
+            div().flex_1().h_full().border_b_1().border_color(c.line),
+            handle,
+            // Blank space always means the end, never a hidden group member.
+            DropSite::End,
+            c.accent,
+        ));
         if overflow {
             for (back, label) in [(true, "‹"), (false, "›")] {
                 let owner = handle.clone();
+                let scroll = handle.clone();
                 bar = bar.child(
                     div()
                         .id(if back { "previous-tab" } else { "next-tab" })
@@ -1489,6 +1664,19 @@ impl Workspace {
                         .cursor_pointer()
                         .text_color(c.muted)
                         .hover(move |d| d.bg(c.canvas))
+                        .drag_over::<DraggedTab>(move |d, _, _, _| {
+                            d.bg(c.accent.opacity(0.16)).text_color(c.accent)
+                        })
+                        .on_drag_move::<DraggedTab>(move |event, _, cx| {
+                            if event.bounds.contains(&event.event.position) {
+                                let _ = scroll.update(cx, |ws, _| {
+                                    ws.tab_bar_cache
+                                        .borrow_mut()
+                                        .drag
+                                        .hover_arrow(back, event.bounds)
+                                });
+                            }
+                        })
                         .on_click(move |_, w, cx| {
                             let _ = owner.update(cx, |ws, cx| ws.cycle(back, w, cx));
                         })
@@ -1496,23 +1684,74 @@ impl Workspace {
                 );
             }
         }
-        bar.child(
-            div()
-                .w(px(TAB_LIST_WIDTH))
-                .h_full()
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .border_b_1()
-                .border_color(c.line)
-                .child(reader.tab_list_button(self.tab_list_open(), c, cx)),
-        )
+        // Tight layouts can leave no blank space after the last tab. Reuse
+        // the list button's footprint during a drag so targets never shift.
+        let end = div()
+            .w(px(TAB_LIST_WIDTH))
+            .h_full()
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .border_b_1()
+            .border_color(c.line);
+        bar.child(if from.is_some() {
+            reorder::drop_zone(
+                end.bg(c.selection_background(0.08))
+                    .text_color(c.accent_on_selection())
+                    .text_size((window.rem_size() * 0.7).clamp(px(10.), px(13.)))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(tr("末尾")),
+                handle,
+                DropSite::End,
+                c.accent,
+            )
+        } else {
+            end.child(reader.tab_list_button(self.tab_list_open(), c, cx))
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn small_labels_stay_readable_on_selected_and_hovered_surfaces() {
+        use super::{Colors, Hsla};
+        use crate::preferences::{Palette, Preferences, has_text_contrast};
+        let rgb = |color: Hsla| u32::from(color.to_rgb()) >> 8;
+        for palette in [Palette::Zed, Palette::Fresh, Palette::Ink, Palette::Custom] {
+            let prefs = Preferences {
+                palette,
+                ..Preferences::default()
+            };
+            for dark in [false, true] {
+                let c = Colors::new(&prefs, dark);
+                let check = |text, background| {
+                    assert!(
+                        has_text_contrast(rgb(text), rgb(background)),
+                        "{palette:?} dark={dark}, text #{:06x} on #{:06x}",
+                        rgb(text),
+                        rgb(background)
+                    );
+                };
+                check(
+                    c.muted_on_selection(),
+                    c.paper.blend(c.selection_background(0.13)),
+                );
+                check(c.muted_on_selection(), c.canvas);
+                check(
+                    c.accent_on_selection(),
+                    c.panel.blend(c.selection_background(0.14)),
+                );
+                check(
+                    c.accent_on_selection(),
+                    c.paper.blend(c.selection_background(0.22)),
+                );
+                check(c.on_accent, c.accent);
+            }
+        }
+    }
+
     #[test]
     fn titles_preserve_short_names_and_distinguishing_suffixes() {
         let measure = |s: &str| s.chars().count() as f32 * 7.3;
@@ -1530,6 +1769,46 @@ mod tests {
             let label = super::tab_label(&long, 104., measure);
             assert!(label.starts_with("控制器") && label.ends_with(suffix));
             assert!(measure(&label) <= 104.);
+        }
+    }
+
+    #[test]
+    fn narrow_titles_keep_revision_numbers_and_complete_graphemes() {
+        use unicode_segmentation::UnicodeSegmentation;
+        let measure = |s: &str| s.graphemes(true).count() as f32;
+        for revision in ["01", "02"] {
+            let name = format!("e\u{301}👩‍🔬实验室测量记录-版本{revision}.PDF");
+            let label = super::tab_label(&name, 5., measure);
+            assert_eq!(label.as_ref(), format!("e\u{301}👩‍🔬…{revision}"));
+        }
+        assert_eq!(super::tab_label("A.pdf", 5., measure).as_ref(), "A.pdf");
+        assert_eq!(super::tab_label("ABC.PDF", 4., measure).as_ref(), "ABC");
+        assert_eq!(super::tab_label("ABC.txt", 5., measure).as_ref(), "AB…xt");
+    }
+
+    #[test]
+    fn file_titles_are_always_single_line_and_preserve_the_original_path() {
+        let path = std::path::Path::new("docs/one\ntwo\tthree\rfour.pdf");
+        assert_eq!(super::file_label(path), "one two three four.pdf");
+        assert_eq!(path.file_name().unwrap(), "one\ntwo\tthree\rfour.pdf");
+    }
+
+    #[test]
+    fn fitting_shortens_long_titles_only_if_every_tab_can_stay_readable() {
+        use super::{StripEntry::*, TAB_LIST_WIDTH, fit_tab_widths, visible_tab_range};
+        let entries = [Tab(0), Group(1, 2), Tab(1), Tab(2)];
+        let original = [112., 184., 220., 194.];
+        let mut widths = original;
+        fit_tab_widths(&mut widths, &entries, 650. + TAB_LIST_WIDTH, 12.);
+        assert_eq!(widths, [112., 184., 177., 177.]);
+        assert_eq!(
+            visible_tab_range(&widths, 2, 650. + TAB_LIST_WIDTH),
+            (0..4, false)
+        );
+        for (budget, font) in [(740., 12.), (480., 12.), (630., 20.)] {
+            let mut widths = original;
+            fit_tab_widths(&mut widths, &entries, budget + TAB_LIST_WIDTH, font);
+            assert_eq!(widths, original);
         }
     }
 

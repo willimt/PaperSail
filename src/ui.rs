@@ -115,6 +115,20 @@ impl Colors {
         self.custom_selection
             .unwrap_or_else(|| self.accent.opacity(opacity))
     }
+
+    // Small text on a tint of its own accent needs more contrast. Custom
+    // palettes already resolve an accent against the exact selection color.
+    fn accent_on_selection(self) -> Hsla {
+        if self.custom_selection.is_some() {
+            self.accent
+        } else {
+            self.accent.blend(self.ink.opacity(0.25))
+        }
+    }
+
+    fn muted_on_selection(self) -> Hsla {
+        self.muted.blend(self.ink.opacity(0.15))
+    }
 }
 
 #[derive(Default)]
@@ -710,6 +724,14 @@ impl Reader {
     }
 
     fn current_position(&self) -> Option<ReadingPosition> {
+        let mut position = self.viewport_position()?;
+        if let Some(split) = &self.split {
+            split.suspended.restore_pan(&mut position);
+        }
+        Some(position)
+    }
+
+    fn viewport_position(&self) -> Option<ReadingPosition> {
         if let Some(mut position) = self.pending_position {
             position.page_count = Some(self.count);
             position.view_mode = Some(self.view_mode);
@@ -830,15 +852,20 @@ impl Reader {
             }
             layout_view.available_width = w;
         }
-        if self.layout_dirty
+        let needs_layout = self.layout_dirty
             || self.page_sizes.needs_layout(self.visible.clone())
             || self.page_sizes.needs_layout(single..single + 1)
             || self.view.is_none()
             || self.layout_view != Some((layout_view, fit_height))
             || self.viewport_width != width
-            || self.layout.mode != self.view_mode
-        {
-            let mut anchor = self.current_position();
+            || self.layout.mode != self.view_mode;
+        let before_reflow = if needs_layout || self.viewport_height != height {
+            self.split_anchor()
+        } else {
+            None
+        };
+        if needs_layout {
+            let mut anchor = self.viewport_position();
             let local_x = self.pending_position.and_then(|p| {
                 // An explicit layout switch carries the old layout's position.
                 // Sessions and bookmarks already contain pan for their own layout.
@@ -932,7 +959,7 @@ impl Reader {
             self.pages_scroll
                 .scroll_to_item(current, ScrollStrategy::Top);
         }
-        self.follow_split(cx);
+        self.follow_split(before_reflow, cx);
         self.track_position(cx);
         self.prepare_rasters(layout_view, fit_height, window, cx);
         self.prepare_tiles(layout_view, fit_height, window, cx);
@@ -1023,16 +1050,8 @@ impl Reader {
         if self.path.is_none() || self.opening {
             return;
         }
-        // A zoom command in the main pane always overrides temporary split fitting.
-        if let Some(split) = &mut self.split
-            && split.temporary_fit
-        {
-            split.temporary_fit = false;
-        } else if let Some(reference) = &mut self.reference
-            && reference.fit_main
-        {
-            reference.fit_main = false;
-        } else if self.zoom == zoom && self.fit_page == fit_page {
+        let was_fitted = self.clear_temporary_fit();
+        if !was_fitted && self.zoom == zoom && self.fit_page == fit_page {
             return;
         }
         self.cancel_page_interaction();

@@ -5,11 +5,11 @@ use crate::pdf::{
 };
 
 const MARGIN: f32 = 12.;
-const CONTROL: f32 = 24.;
-const GROUP_GAP: f32 = 8.;
-const TOOLBAR_ROW: f32 = 28.;
-const ROW_GAP: f32 = 4.;
-const TOOLBAR_PADDING: f32 = 5.;
+pub(super) const CONTROL: f32 = 24.;
+pub(super) const GROUP_GAP: f32 = 8.;
+pub(super) const TOOLBAR_ROW: f32 = 28.;
+pub(super) const ROW_GAP: f32 = 4.;
+pub(super) const TOOLBAR_PADDING: f32 = 5.;
 
 fn split_width(available: f32, ratio: f32) -> f32 {
     let min = 240_f32.min(available / 2.);
@@ -17,21 +17,21 @@ fn split_width(available: f32, ratio: f32) -> f32 {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum ToolbarLayout {
+pub(super) enum ToolbarLayout {
     Inline,
     TwoRows,
     Stacked,
 }
 
 impl ToolbarLayout {
-    fn counter_width(rem: f32, count: usize) -> f32 {
+    pub(super) fn counter_width(rem: f32, count: usize) -> f32 {
         // Reserve both numbers at the document's full digit count, including
         // the slash and its two 3 px gaps, so the next-page button stays put.
         let digits = count.max(1).ilog10() as f32 + 1.;
         rem * 0.75 * (digits * 1.25 + 0.5) + 6.
     }
 
-    fn for_width(width: f32, rem: f32, count: usize) -> Self {
+    pub(super) fn for_width(width: f32, rem: f32, count: usize) -> Self {
         let font = rem * 0.75;
         let page_group = 2. * CONTROL + 4. + Self::counter_width(rem, count);
         let zoom_group = 3. * CONTROL + 11. + 3. * font;
@@ -45,7 +45,7 @@ impl ToolbarLayout {
         }
     }
 
-    fn height(self) -> f32 {
+    pub(super) fn height(self) -> f32 {
         let rows = match self {
             Self::Inline => 1.,
             Self::TwoRows => 2.,
@@ -79,6 +79,53 @@ pub(super) struct ReferencePage {
     pub(super) tiles: tiles::TileCache,
     destination: Option<LinkLocation>,
     pub(super) hit_rects: Vec<SearchRect>,
+}
+
+// While two documents share the viewport, the manual zoom remains the one
+// written to reading history. Keep its horizontal pan with it, even though
+// the temporary fit-width layout has no horizontal scroll range.
+pub(super) struct SuspendedView {
+    reference: Option<ReferenceSnapshot>,
+    manual_x: Option<f32>,
+    // Highlights belong to a live search, never to a reopened tab snapshot.
+    highlights: Option<(u64, Vec<SearchRect>)>,
+}
+
+impl SuspendedView {
+    pub(super) fn new(
+        reference: Option<ReferenceSnapshot>,
+        zoom: Zoom,
+        fit_page: bool,
+        position: Option<ReadingPosition>,
+    ) -> Self {
+        Self {
+            reference,
+            manual_x: (!zoom.is_fit_width() && !fit_page).then(|| position.map_or(0., |p| p.x)),
+            highlights: None,
+        }
+    }
+
+    fn into_highlights(self, active_search: Option<u64>) -> Vec<SearchRect> {
+        self.highlights
+            .filter(|(generation, _)| Some(*generation) == active_search)
+            .map(|(_, rects)| rects)
+            .unwrap_or_default()
+    }
+
+    pub(super) fn restore_pan(&self, position: &mut ReadingPosition) {
+        if let Some(x) = self.manual_x {
+            position.x = x;
+        }
+    }
+
+    fn clear_fit(&mut self) -> bool {
+        // The pinned reference will be restored later. It must also respect
+        // a zoom selected while this document was in the split.
+        if let Some(reference) = &mut self.reference {
+            reference.fit_main = false;
+        }
+        self.manual_x.take().is_some()
+    }
 }
 
 /// Use the same geometry to place the sheet and request its visible native-resolution tiles.
@@ -191,9 +238,23 @@ fn fit_on_split(page_width: f32, before: f32, after: f32) -> bool {
 }
 
 impl Reader {
+    pub(super) fn clear_temporary_fit(&mut self) -> bool {
+        if let Some(split) = &mut self.split {
+            return split.suspended.clear_fit();
+        }
+        self.reference
+            .as_mut()
+            .is_some_and(|reference| std::mem::take(&mut reference.fit_main))
+    }
+
     pub(super) fn effective_zoom(&self) -> Zoom {
         match self.zoom {
-            Zoom::Percent(_) if self.split.as_ref().is_some_and(|p| p.temporary_fit) => {
+            Zoom::Percent(_)
+                if self
+                    .split
+                    .as_ref()
+                    .is_some_and(|p| p.suspended.manual_x.is_some()) =>
+            {
                 self.zoom.toggle_fit_width()
             }
             Zoom::Percent(_) if self.reference.as_ref().is_some_and(|p| p.fit_main) => {
@@ -222,7 +283,39 @@ impl Reader {
         self.reference
             .as_ref()
             .map(|r| ReferenceSnapshot::capture(r, self.reference_ratio))
-            .or_else(|| self.split.as_ref().and_then(|p| p.reference))
+            .or_else(|| self.split.as_ref().and_then(|p| p.suspended.reference))
+    }
+
+    pub(super) fn suspend_reference(
+        &mut self,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> SuspendedView {
+        let mut view = SuspendedView::new(
+            self.reference_snapshot(),
+            self.zoom,
+            self.fit_page,
+            self.pending_position,
+        );
+        if let Some(mut reference) = self.reference.take() {
+            reference.tiles.clear(Some(w), cx);
+            if !reference.hit_rects.is_empty() {
+                view.highlights = Some((self.search.generation, reference.hit_rects));
+            }
+        }
+        view
+    }
+
+    pub(super) fn resume_reference(&mut self, view: SuspendedView) {
+        self.restore_reference(view.reference);
+        if let Some(reference) = self.reference.as_mut()
+            && view
+                .reference
+                .is_some_and(|saved| saved.page == reference.page)
+        {
+            reference.hit_rects =
+                view.into_highlights(self.search.visible.then_some(self.search.generation));
+        }
     }
 
     pub(super) fn restore_reference(&mut self, snapshot: Option<ReferenceSnapshot>) {
@@ -765,7 +858,76 @@ impl Reader {
 
 #[cfg(test)]
 mod tests {
-    use super::{Geometry, LinkLocation, MARGIN, Point, ToolbarLayout, Zoom, point, px};
+    use super::{
+        Geometry, LinkLocation, MARGIN, Point, ReadingPosition, SuspendedView, ToolbarLayout, Zoom,
+        point, px,
+    };
+
+    #[test]
+    fn returning_to_a_reference_restores_only_the_same_live_search() {
+        let suspended = || {
+            let mut view = SuspendedView::new(None, Zoom::Percent(100), false, None);
+            view.highlights = Some((
+                7,
+                vec![super::SearchRect {
+                    left: 0.2,
+                    top: 0.1,
+                    right: 0.5,
+                    bottom: 0.3,
+                }],
+            ));
+            view
+        };
+        assert_eq!(suspended().into_highlights(Some(7)).len(), 1);
+        assert!(suspended().into_highlights(Some(8)).is_empty());
+        assert!(suspended().into_highlights(None).is_empty());
+    }
+
+    #[test]
+    fn temporary_document_fit_keeps_manual_pan_while_reading_other_pages() {
+        let zoom = Zoom::Percent(250);
+        let before = ReadingPosition {
+            x: 1.,
+            ..Default::default()
+        }
+        .with_zoom(zoom);
+        let mut suspended = SuspendedView::new(None, zoom, false, Some(before));
+        let mut current = ReadingPosition {
+            page: 7,
+            y: 0.4,
+            x: 0.,
+            ..before
+        };
+        suspended.restore_pan(&mut current);
+        assert_eq!(
+            (current.page, current.y, current.x, current.zoom),
+            (7, 0.4, 1., Some(250))
+        );
+
+        assert!(suspended.clear_fit());
+        current.x = 0.25;
+        suspended.restore_pan(&mut current);
+        assert_eq!(current.x, 0.25);
+        for (mode, fit_page) in [(zoom.toggle_fit_width(), false), (zoom, true)] {
+            let already_fitted = SuspendedView::new(None, mode, fit_page, Some(before));
+            already_fitted.restore_pan(&mut current);
+            assert_eq!(current.x, 0.25);
+        }
+    }
+
+    #[test]
+    fn explicit_zoom_clears_suspended_reference_fitting_but_preserves_its_own_scale() {
+        let mut pinned = super::ReferenceSnapshot::initial(3, 0.36);
+        pinned.fit_main = true;
+        pinned.zoom = Zoom::Percent(175);
+        let mut split = SuspendedView::new(Some(pinned), Zoom::Percent(120), false, None);
+        assert!(split.clear_fit());
+        assert!(!split.clear_fit());
+        let (restored, ratio) = split.reference.unwrap().restore(12);
+        assert!(!restored.fit_main);
+        assert_eq!(restored.zoom, Zoom::Percent(175));
+        assert_eq!((restored.page, ratio), (3, 0.36));
+    }
 
     #[test]
     fn split_fits_the_main_page_only_if_opening_the_pane_would_crop_it() {

@@ -3,9 +3,11 @@ use crate::{
     find_input::{FindInput, QueryChanged},
     pdf::{MAX_SEARCH_HITS, SearchBatch, SearchHit, SearchOptions},
     shortcuts::ShortcutAction,
-    ui::{commands, header, search, welcome},
+    ui::commands,
 };
 use std::time::{Duration, Instant};
+
+mod panel;
 
 // Keep one bounded set of results per tab, and schedule a short batch at a time
 // so a long first PDF cannot starve the others or fill the entire hit budget.
@@ -21,21 +23,21 @@ struct Group {
 }
 
 impl Group {
-    fn opened(tab: &DocumentTab, cx: &App) -> Option<Self> {
+    fn snapshot(tab: &DocumentTab, cx: &App) -> Self {
         let r = tab.reader.read(cx);
-        if tab.pending_open || r.opening || r.unlock.is_some() || r.count == 0 {
-            return None;
-        }
-        Some(Self {
+        // Keep an empty slot for loading or locked PDFs. Filling a slot later
+        // preserves tab order and never shifts a queued batch or selected row.
+        let available = !tab.pending_open && !r.opening && r.unlock.is_none();
+        Self {
             tab: tab.reader.entity_id(),
             document: r.document_id,
             path: tab.path.clone(),
-            pages: r.count,
+            pages: if available { r.count } else { 0 },
             scanned: 0,
             skipped: 0,
             limited: false,
             hits: Vec::new(),
-        })
+        }
     }
 
     fn ready(&self) -> bool {
@@ -70,9 +72,27 @@ impl Group {
         }
     }
 
+    fn page_hits(&self, page: usize) -> std::ops::Range<usize> {
+        let start = self.hits.partition_point(|(p, _)| *p < page);
+        let end = self.hits.partition_point(|(p, _)| *p <= page);
+        start..end
+    }
+
+    fn occurrence(&self, index: usize) -> Option<String> {
+        let page = self.hits.get(index)?.0;
+        let hits = self.page_hits(page);
+        // A full batch may have been followed by a later page with no budget
+        // left. Only mark this page as partial if the scan stopped here.
+        let partial = self.limited && self.scanned == page + 1;
+        (hits.len() > 1 || partial).then(|| {
+            let suffix = if partial { "+" } else { "" };
+            format!("{}/{}{suffix}", index - hits.start + 1, hits.len())
+        })
+    }
+
     fn target(&self, index: usize) -> Option<(usize, usize, f32)> {
         let (page, hit) = self.hits.get(index)?;
-        let start = self.hits.partition_point(|(p, _)| p < page);
+        let start = self.page_hits(*page).start;
         Some((*page, index - start, hit.rects.first()?.top))
     }
 }
@@ -119,6 +139,9 @@ fn switch_document(rows: &[Row], selected: Row, key: &str) -> Option<(usize, Row
         .enumerate()
         .filter(|(_, row)| matches!(row, Row::Hit(_, 0)))
         .collect();
+    if first_hits.len() < 2 {
+        return None;
+    }
     let current = first_hits
         .iter()
         .position(|(_, row)| *row == Row::Hit(group, 0))?;
@@ -172,14 +195,127 @@ fn refresh_selection(
     None
 }
 
+#[derive(Default)]
+struct Summary {
+    matching: usize,
+    hits: usize,
+    scanned: usize,
+    total: usize,
+    skipped: usize,
+    unavailable: usize,
+    limited: bool,
+    running: bool,
+}
+
+impl Summary {
+    fn new(groups: &[Group], open_tabs: usize) -> Self {
+        // A failed background open can remove a pending tab from the workspace.
+        let mut summary = Self {
+            unavailable: open_tabs,
+            ..Self::default()
+        };
+        for group in groups {
+            if group.pages > 0 {
+                summary.unavailable = summary.unavailable.saturating_sub(1);
+            }
+            summary.matching += usize::from(!group.hits.is_empty());
+            summary.hits += group.hits.len();
+            summary.scanned += group.scanned;
+            summary.total += group.pages;
+            summary.skipped += group.skipped;
+            summary.limited |= group.limited;
+            summary.running |= group.ready();
+        }
+        summary
+    }
+
+    fn offer_reset(&self, options: SearchOptions) -> bool {
+        self.hits == 0
+            && !self.running
+            && self.scanned > self.skipped
+            && (options.match_case || options.whole_word)
+    }
+
+    fn status(&self, query: &str) -> String {
+        if query.contains('\0') {
+            return tr("查找文字包含无效字符").to_owned();
+        }
+        if query.trim().is_empty() {
+            return tr("输入关键词后显示结果").to_owned();
+        }
+        let unavailable = self.unavailable;
+        if self.total == 0 && unavailable > 0 {
+            let unit = if unavailable == 1 { "PDF" } else { "PDFs" };
+            return crate::tr_format!(
+                "等待 {unavailable} 份文档载入或解锁",
+                "Waiting for {unavailable} {unit} to load or unlock"
+            );
+        }
+        let mut text = if self.hits > 0 {
+            let documents = self.matching;
+            let hits = self.hits;
+            let suffix = if self.limited { "+" } else { "" };
+            let docs = if documents == 1 { "PDF" } else { "PDFs" };
+            let unit = if hits == 1 && !self.limited {
+                "match"
+            } else {
+                "matches"
+            };
+            let mut counts = crate::tr_format!(
+                "{documents} 份文档 · {hits}{suffix} 处匹配",
+                "{documents} {docs} · {hits}{suffix} {unit}"
+            );
+            if self.running {
+                counts.push_str(tr(" · 查找中"));
+            }
+            counts
+        } else if self.running {
+            crate::tr_format!(
+                "正在查找  {} / {} 页",
+                "Searching…  {} / {}",
+                self.scanned,
+                self.total
+            )
+        } else if self.scanned > 0 && self.skipped == self.scanned {
+            tr("所有页面均未能完成查找").to_owned()
+        } else {
+            tr("未找到匹配项").to_owned()
+        };
+        let skipped = self.skipped;
+        if skipped > 0 && (self.scanned > skipped || self.running) {
+            let unit = if skipped == 1 { "page" } else { "pages" };
+            text.push_str(&crate::tr_format!(
+                " · {skipped} 页未查找",
+                " · {skipped} {unit} skipped"
+            ));
+        }
+        if unavailable > 0 {
+            text.push_str(&crate::tr_format!(
+                " · {unavailable} 份尚未打开或解锁",
+                " · {unavailable} loading or locked"
+            ));
+        }
+        text
+    }
+}
+
+struct PreviousFocus {
+    tab: EntityId,
+    document: u64,
+    handle: WeakFocusHandle,
+}
+
 pub(super) struct GlobalSearch {
     input: Entity<FindInput>,
+    previous_focus: Option<PreviousFocus>,
+    case_focus: FocusHandle,
+    word_focus: FocusHandle,
+    reset_focus: FocusHandle,
     query: String,
     options: SearchOptions,
     revision: u64,
     task: Option<Task<()>>,
     groups: Vec<Group>,
-    unavailable: usize,
     // A row number would drift as earlier groups receive more results.
     selected: Option<Row>,
     follow: Follow,
@@ -191,57 +327,64 @@ impl GlobalSearch {
         (self.input.entity_id(), self.revision)
     }
 
-    fn status(&self) -> String {
-        let query = &self.query;
-        if query.contains('\0') {
-            return tr("查找文字包含无效字符").to_owned();
-        }
-        let mut status = if query.trim().is_empty() {
-            tr("输入关键词后显示结果").to_owned()
-        } else {
-            let hits: usize = self.groups.iter().map(|g| g.hits.len()).sum();
-            let documents = self.groups.iter().filter(|g| !g.hits.is_empty()).count();
-            let suffix = if self.groups.iter().any(|g| g.limited) {
-                "+"
-            } else {
-                ""
-            };
-            let running = self.groups.iter().any(Group::ready);
-            let mut text = if hits == 0 && !running {
-                tr("未找到匹配项").to_owned()
-            } else {
-                crate::tr_format!(
-                    "{documents} 份文档 · {hits}{suffix} 处匹配",
-                    "{documents} PDFs · {hits}{suffix} matches"
-                )
-            };
-            if running {
-                text.push_str(tr(" · 查找中"));
-            }
-            let skipped: usize = self.groups.iter().map(|g| g.skipped).sum();
-            if skipped > 0 {
-                text.push_str(&crate::tr_format!(
-                    " · {skipped} 页未查找",
-                    " · Pages skipped: {skipped}"
-                ));
-            }
-            text
-        };
-        if self.unavailable > 0 {
-            status.push_str(&crate::tr_format!(
-                " · {} 份尚未打开或解锁",
-                " · Loading or locked: {}",
-                self.unavailable
-            ));
-        }
-        status
+    fn show_reset(&self, summary: &Summary, w: &Window) -> bool {
+        // A late result must not remove the currently focused button.
+        self.reset_focus.is_focused(w) || summary.offer_reset(self.options)
     }
+
+    fn move_focus(&self, back: bool, summary: &Summary, w: &mut Window, cx: &App) {
+        let input = self.input.focus_handle(cx);
+        let fields = [
+            &input,
+            &self.case_focus,
+            &self.word_focus,
+            &self.reset_focus,
+        ];
+        let current = fields.iter().position(|f| f.is_focused(w)).unwrap_or(0);
+        let next = next_field(current, back, self.show_reset(summary, w));
+        w.focus(fields[next]);
+    }
+
+    fn reveal_selection(&self, index: usize) {
+        if matches!(self.selected, Some(Row::Hit(_, 0))) {
+            // Keep the heading visible even in a two-row list.
+            self.scroll
+                .scroll_to_item_with_offset(index, ScrollStrategy::Top, 1);
+        } else {
+            self.scroll.scroll_to_item(index, ScrollStrategy::Center);
+        }
+    }
+}
+
+fn next_field(current: usize, back: bool, reset: bool) -> usize {
+    let count = if reset { 4 } else { 3 };
+    (current + if back { count - 1 } else { 1 }) % count
+}
+
+fn fill_slot(groups: &mut [Group], group: Group) -> bool {
+    if group.pages == 0 {
+        return false;
+    }
+    let Some(slot) = groups
+        .iter_mut()
+        .find(|g| g.tab == group.tab && g.pages == 0)
+    else {
+        return false;
+    };
+    *slot = group;
+    true
 }
 
 impl Workspace {
     pub(super) fn open_global_search(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.dismiss_tab_menu(w, cx);
-        let (query, options) = self.current().read(cx).tab_search_seed(cx);
+        let tab = self.current();
+        let previous_focus = w.focused(cx).map(|focus| PreviousFocus {
+            tab: tab.entity_id(),
+            document: tab.read(cx).document_id,
+            handle: focus.downgrade(),
+        });
+        let (query, options) = tab.read(cx).tab_search_seed(cx);
         let input = cx.new(|cx| {
             let mut field = FindInput::with_hint(ShortcutAction::FindInTabs.label(), cx);
             field.set_value_at_top(&query, cx);
@@ -257,12 +400,15 @@ impl Workspace {
         w.focus(&input.focus_handle(cx));
         self.global_search = Some(GlobalSearch {
             input,
+            previous_focus,
+            case_focus: cx.focus_handle(),
+            word_focus: cx.focus_handle(),
+            reset_focus: cx.focus_handle(),
             query,
             options,
             revision: 0,
             task: None,
             groups: Vec::new(),
-            unavailable: 0,
             selected: None,
             follow: Follow::First,
             scroll: UniformListScrollHandle::new(),
@@ -271,8 +417,21 @@ impl Workspace {
     }
 
     fn dismiss_global_search(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.global_search.take().is_some() {
-            self.current().read(cx).restore_tab_focus(w, cx);
+        if let Some(state) = self.global_search.take() {
+            let tab = self.current();
+            let reader = tab.read(cx);
+            if let Some(origin) = state.previous_focus
+                && origin.tab == tab.entity_id()
+                && origin.document == reader.document_id
+                && !reader.opening
+                && reader.unlock.is_none()
+                && let Some(previous) = origin.handle.upgrade()
+                && (reader.search.visible || previous != reader.search.input.focus_handle(cx))
+            {
+                w.focus(&previous);
+            } else {
+                reader.restore_tab_focus(w, cx);
+            }
             cx.notify();
         }
     }
@@ -288,7 +447,6 @@ impl Workspace {
         state.selected = None;
         state.follow = Follow::First;
         state.scroll = UniformListScrollHandle::new();
-        state.unavailable = 0;
         state.query = state.input.read(cx).value().to_owned();
         cx.notify();
         if state.query.trim().is_empty() || state.query.contains('\0') {
@@ -296,9 +454,10 @@ impl Workspace {
         }
         state
             .groups
-            .extend(self.tabs.iter().filter_map(|tab| Group::opened(tab, cx)));
-        state.unavailable = self.tabs.len() - state.groups.len();
-        self.run_global_search(cx);
+            .extend(self.tabs.iter().map(|tab| Group::snapshot(tab, cx)));
+        if state.groups.iter().any(Group::ready) {
+            self.run_global_search(cx);
+        }
     }
 
     // Session tabs load one at a time. Include newly readable PDFs without
@@ -307,20 +466,13 @@ impl Workspace {
         let Some(state) = self.global_search.as_mut() else {
             return;
         };
-        if state.unavailable == 0 || state.groups.iter().any(|g| g.tab == reader.entity_id()) {
-            return;
-        }
-        let Some(group) = self
-            .tabs
-            .iter()
-            .find(|t| &t.reader == reader)
-            .and_then(|tab| Group::opened(tab, cx))
-        else {
+        let Some(tab) = self.tabs.iter().find(|t| &t.reader == reader) else {
             return;
         };
         let running = state.groups.iter().any(Group::ready);
-        state.groups.push(group);
-        state.unavailable -= 1;
+        if !fill_slot(&mut state.groups, Group::snapshot(tab, cx)) {
+            return;
+        }
         if !running {
             self.run_global_search(cx);
         }
@@ -382,7 +534,7 @@ impl Workspace {
                     if let Some(index) =
                         refresh_selection(&state.groups, &mut state.selected, &mut state.follow)
                     {
-                        state.scroll.scroll_to_item(index, ScrollStrategy::Center);
+                        state.reveal_selection(index);
                     }
                     let more = state.groups.iter().any(Group::ready);
                     if !more
@@ -420,7 +572,9 @@ impl Workspace {
         let tab = group.tab;
         let options = state.options;
         let query = state.query.clone();
-        self.dismiss_global_search(w, cx);
+        // Opening a result gives focus to the destination's own find field.
+        self.global_search = None;
+        cx.notify();
         self.activate_tab(tab, w, cx);
         self.current()
             .update(cx, |r, cx| r.open_tab_hit(&query, options, target, w, cx));
@@ -430,22 +584,35 @@ impl Workspace {
         let Some(state) = &mut self.global_search else {
             return;
         };
-        if state.input.read(cx).is_composing() {
+        let input = state.input.focus_handle(cx);
+        let editing = input.is_focused(w);
+        if editing && state.input.read(cx).is_composing() {
             return;
         }
         let k = &event.keystroke;
-        let close = self.tabs.get(self.active).is_some_and(|t| {
-            t.reader.read(cx).prefs.shortcuts.matches_in_context(
-                ShortcutAction::FindInTabs,
-                k,
-                true,
-            )
+        let shortcut = self.tabs.get(self.active).and_then(|t| {
+            let shortcuts = &t.reader.read(cx).prefs.shortcuts;
+            [ShortcutAction::FindInTabs, ShortcutAction::Find]
+                .into_iter()
+                .find(|&action| shortcuts.matches_in_context(action, k, true))
         });
-        if close || matches!(k.key.as_str(), "escape" | "tab") {
+        if shortcut.is_some() || k.key == "escape" {
             if !event.is_held {
                 self.dismiss_global_search(w, cx);
+                if shortcut == Some(ShortcutAction::Find) {
+                    self.current().update(cx, |r, cx| r.show_search(w, cx));
+                }
             }
-        } else if k.key == "enter" {
+        } else if k.key == "tab"
+            && !k.modifiers.alt
+            && !k.modifiers.control
+            && !k.modifiers.platform
+        {
+            let summary = Summary::new(&state.groups, self.tabs.len());
+            state.move_focus(k.modifiers.shift, &summary, w, cx);
+            cx.notify();
+        } else if editing && k.key == "enter" {
+            // Focused controls receive GPUI's native Enter/Space click on key-up.
             if !event.is_held
                 && let Some(row) = state.selected
             {
@@ -466,9 +633,10 @@ impl Workspace {
                 navigate(&rows, state.selected, &k.key)
             };
             if let Some((index, row)) = next {
+                w.focus(&input);
                 state.selected = Some(row);
                 state.follow = Follow::Keyboard(index);
-                state.scroll.scroll_to_item(index, ScrollStrategy::Center);
+                state.reveal_selection(index);
                 cx.notify();
             }
         } else {
@@ -477,272 +645,13 @@ impl Workspace {
         w.prevent_default();
         cx.stop_propagation();
     }
-
-    fn global_search_row(
-        &self,
-        row: Row,
-        height: Pixels,
-        c: Colors,
-        cx: &Context<Self>,
-    ) -> Option<Stateful<Div>> {
-        let state = self.global_search.as_ref()?;
-        let base = div()
-            .w_full()
-            .min_w_0()
-            .flex()
-            .items_center()
-            .gap_2()
-            .h(height)
-            .px_2()
-            .rounded_sm();
-        match row {
-            Row::Heading(i) => {
-                let group = state.groups.get(i)?;
-                let path = group.path.display().to_string();
-                let suffix = if group.limited { "+" } else { "" };
-                Some(
-                    base.id(("global-heading", i))
-                        .bg(c.panel)
-                        .child(header::symbol("\u{e8a5}", 14., c.muted))
-                        .child(welcome::file_details(&group.path, c))
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_xs()
-                                .text_color(c.muted)
-                                .child(format!("{}{suffix}", group.hits.len())),
-                        )
-                        .tooltip(move |_, cx| cx.new(|_| HeaderTip(path.clone(), c)).into()),
-                )
-            }
-            Row::Hit(i, j) => {
-                let group = state.groups.get(i)?;
-                let (page, hit) = group.hits.get(j)?;
-                let token = state.token();
-                let selected = state.selected == Some(row);
-                let tip = hit.excerpt.clone();
-                Some(
-                    base.id((SharedString::from(format!("global-hit-{}", group.tab)), j))
-                        .cursor_pointer()
-                        .border_l_2()
-                        .border_color(if selected {
-                            c.accent
-                        } else {
-                            transparent_black()
-                        })
-                        .when(selected, |d| d.bg(c.selection_background(0.14)))
-                        .when(!selected, |d| d.hover(move |d| d.bg(c.canvas)))
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_xs()
-                                .text_color(c.muted)
-                                .child(crate::tr_format!("第 {} 页", "Page {}", page + 1)),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_sm()
-                                .child(search::preview_line(hit, c)),
-                        )
-                        .tooltip(move |_, cx| cx.new(|_| HeaderTip(tip.clone(), c)).into())
-                        .on_click(cx.listener(move |ws, _, w, cx| {
-                            if ws
-                                .global_search
-                                .as_ref()
-                                .is_some_and(|s| s.token() == token)
-                            {
-                                ws.accept_global_hit(row, w, cx);
-                            }
-                        })),
-                )
-            }
-        }
-    }
-
-    pub(super) fn render_global_search(
-        &self,
-        w: &Window,
-        cx: &Context<Self>,
-    ) -> Option<Stateful<Div>> {
-        let state = self.global_search.as_ref()?;
-        let c = self.current().read(cx).colors(w);
-        let viewport = w.viewport_size();
-        let top = (viewport.height * 0.12).clamp(px(40.), px(90.));
-        let width = (viewport.width - px(32.)).min((w.rem_size() * 39.).max(px(580.)));
-        let row_height = (w.rem_size() * 2.45 + px(6.)).max(px(44.));
-        let rows = result_rows(&state.groups);
-        let height = (row_height * rows.len() as f32)
-            .min((viewport.height - top - w.rem_size() * 6. - px(48.)).clamp(px(48.), px(440.)));
-        let count = rows.len();
-        let list = uniform_list(
-            "global-search-results",
-            count,
-            cx.processor(move |ws, range: std::ops::Range<usize>, _, cx| {
-                range
-                    .filter_map(|i| ws.global_search_row(rows[i], row_height, c, cx))
-                    .collect()
-            }),
-        )
-        .track_scroll(state.scroll.clone())
-        .w_full()
-        .h(height);
-        let button = |id: &'static str, label: &'static str, active: bool| {
-            div()
-                .id(id)
-                .flex_none()
-                .h(rems(1.65))
-                .min_h(px(24.))
-                .px(px(6.))
-                .rounded_sm()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_xs()
-                .text_color(if active { c.accent } else { c.muted })
-                .when(active, |d| d.bg(c.selection_background(0.15)))
-                .cursor_pointer()
-                .hover(move |d| d.bg(c.canvas))
-                .tooltip(move |_, cx| cx.new(|_| HeaderTip(label.to_owned(), c)).into())
-        };
-        let option = |id, label, short: &'static str, active, toggle: fn(&mut SearchOptions)| {
-            button(id, label, active)
-                .when(short == "ab", |d| d.underline())
-                .child(short)
-                .on_click(cx.listener(move |ws, _, w, cx| {
-                    if let Some(state) = &mut ws.global_search {
-                        toggle(&mut state.options);
-                        w.focus(&state.input.focus_handle(cx));
-                        ws.restart_global_search(cx);
-                    }
-                }))
-        };
-        let status = state.status();
-        let detail = status.clone();
-        Some(
-            c.popup()
-                .id("global-search")
-                .absolute()
-                .top(top)
-                .left((viewport.width - width) * 0.5)
-                .w(width)
-                .flex()
-                .flex_col()
-                .text_color(c.ink)
-                .rounded(px(9.))
-                .shadow_lg()
-                .occlude()
-                .on_mouse_down_out(cx.listener(|ws, _, w, cx| ws.dismiss_global_search(w, cx)))
-                .on_key_down(cx.listener(Self::global_search_key))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .px_3()
-                        .py_2()
-                        .border_b_1()
-                        .border_color(c.line)
-                        .child(header::symbol("\u{e721}", 15., c.accent))
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_xs()
-                                .text_color(c.muted)
-                                .child(tr("所有标签页")),
-                        )
-                        .child(div().flex_1().min_w_0().pl_1().child(state.input.clone()))
-                        .child(option(
-                            "global-case",
-                            tr("区分大小写"),
-                            "Aa",
-                            state.options.match_case,
-                            |o| o.match_case = !o.match_case,
-                        ))
-                        .child(option(
-                            "global-word",
-                            tr("整词匹配"),
-                            "ab",
-                            state.options.whole_word,
-                            |o| o.whole_word = !o.whole_word,
-                        ))
-                        .child(
-                            button("close-global-search", tr("关闭（Esc）"), false)
-                                .child(crate::icons::icon("\u{e711}", 12.))
-                                .on_click(
-                                    cx.listener(|ws, _, w, cx| ws.dismiss_global_search(w, cx)),
-                                ),
-                        ),
-                )
-                .when(count > 0, |d| {
-                    d.child(
-                        div()
-                            .p_1()
-                            .child(list)
-                            .on_scroll_wheel(cx.listener(|ws, _, _, _| {
-                                if let Some(state) = &mut ws.global_search {
-                                    state.follow = Follow::Scrolled;
-                                }
-                            })),
-                    )
-                })
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .px_3()
-                        .py_2()
-                        .border_t_1()
-                        .border_color(c.line)
-                        .text_color(c.muted)
-                        .text_xs()
-                        .child(
-                            div()
-                                .id("global-status")
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .tooltip(move |_, cx| {
-                                    cx.new(|_| HeaderTip(detail.clone(), c)).into()
-                                })
-                                .child(status),
-                        )
-                        .when(count > 0 && width > w.rem_size() * 26., |d| {
-                            d.child(tr("↑↓ 选择"))
-                                .when(
-                                    width > w.rem_size() * 34.
-                                        && state
-                                            .groups
-                                            .iter()
-                                            .filter(|g| !g.hits.is_empty())
-                                            .take(2)
-                                            .count()
-                                            > 1,
-                                    |d| {
-                                        let key = if cfg!(target_os = "macos") {
-                                            "Cmd"
-                                        } else {
-                                            "Ctrl"
-                                        };
-                                        d.child(crate::tr_format!(
-                                            "{key}+↑↓ 切换文档",
-                                            "{key}+↑↓ Switch PDF"
-                                        ))
-                                    },
-                                )
-                                .child(tr("Enter 确认"))
-                        }),
-                ),
-        )
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        EntityId, Group, PathBuf, Row, SearchHit, navigate, pending, result_rows, switch_document,
+        EntityId, Group, PathBuf, Row, SearchHit, SearchOptions, Summary, navigate, pending,
+        result_rows, switch_document, tr,
     };
     use crate::pdf::{PageMatches, SearchRect};
 
@@ -778,6 +687,51 @@ mod tests {
     }
 
     #[test]
+    fn tab_cycles_only_through_available_controls_in_both_directions() {
+        use super::next_field;
+        for (reset, last) in [(false, 2), (true, 3)] {
+            assert_eq!(next_field(0, true, reset), last);
+            assert_eq!(next_field(last, false, reset), 0);
+            for i in 0..last {
+                assert_eq!(next_field(i, false, reset), i + 1);
+                assert_eq!(next_field(i + 1, true, reset), i);
+            }
+        }
+    }
+
+    #[test]
+    fn distinguishes_pending_tabs_and_failed_pages_from_a_completed_empty_search() {
+        let options = SearchOptions {
+            match_case: true,
+            whole_word: false,
+        };
+        let mut groups = [group(0), group(1)];
+        let pending = Summary::new(&groups[..1], 1);
+        assert_ne!(pending.status("x"), tr("未找到匹配项"));
+        assert_eq!(pending.status(" "), tr("输入关键词后显示结果"));
+        assert_eq!(pending.status("\0"), tr("查找文字包含无效字符"));
+        assert!(!pending.offer_reset(options));
+
+        groups[1].append(None);
+        let failed = Summary::new(&groups, 1);
+        assert_eq!(failed.status("x"), tr("所有页面均未能完成查找"));
+        assert!(!failed.offer_reset(options));
+
+        groups[1] = group(1);
+        groups[1].append(Some(vec![(0, Ok(matches(0)))]));
+        let empty = Summary::new(&groups, 1);
+        assert_eq!(empty.status("x"), tr("未找到匹配项"));
+        assert!(!empty.offer_reset(SearchOptions::default()));
+        assert!(empty.offer_reset(options));
+        groups[0] = group(1);
+        assert!(!Summary::new(&groups, 2).offer_reset(options));
+        groups[0].append(Some(vec![(0, Ok(matches(2)))]));
+        let found = Summary::new(&groups, 2);
+        assert_eq!((found.matching, found.hits), (1, 2));
+        assert!(!found.offer_reset(options));
+    }
+
+    #[test]
     fn batches_rotate_across_documents_and_stop_after_error_or_truncation() {
         let mut groups = [group(9), group(3), group(2)];
         assert_eq!(pending(&[], 0), None);
@@ -792,6 +746,39 @@ mod tests {
         assert_eq!(pending(&groups, 2), Some(0));
         groups[0].append(Some(Vec::new()));
         assert_eq!(pending(&groups, 0), None);
+    }
+
+    #[test]
+    fn a_delayed_pdf_fills_its_tab_slot_without_stealing_a_keyboard_selection() {
+        use super::{Follow, fill_slot, refresh_selection};
+        let mut groups = [group(0), group(2)];
+        groups[0].tab = EntityId::from(2);
+        groups[1].append(Some(vec![(0, Ok(matches(3)))]));
+        let rows = result_rows(&groups);
+        assert_eq!(rows[0], Row::Heading(1));
+        let mut selected = Some(Row::Hit(1, 2));
+        let mut follow = Follow::Keyboard(3);
+        assert_eq!(switch_document(&rows, Row::Hit(1, 2), "down"), None);
+        assert_eq!(pending(&groups, 0), Some(1));
+
+        let mut delayed = group(1);
+        delayed.tab = EntityId::from(2);
+        assert!(fill_slot(&mut groups, delayed));
+        assert_eq!(pending(&groups, 0), Some(0));
+        groups[0].append(Some(vec![(0, Ok(matches(1)))]));
+        assert!(!fill_slot(&mut groups, group(2)));
+        assert_eq!(
+            refresh_selection(&groups, &mut selected, &mut follow),
+            Some(5)
+        );
+        assert_eq!(selected, Some(Row::Hit(1, 2)));
+        let rows = result_rows(&groups);
+        assert_eq!(rows[0], Row::Heading(0));
+        assert_eq!(rows[5], selected.unwrap());
+        assert_eq!(
+            switch_document(&rows, Row::Hit(1, 2), "up"),
+            Some((1, Row::Hit(0, 0)))
+        );
     }
 
     #[test]
@@ -831,6 +818,11 @@ mod tests {
             (2, Ok(matches(2))),
         ]));
         assert_eq!(groups[0].skipped, 1);
+        assert_eq!(groups[0].page_hits(0), 0..1);
+        assert_eq!(groups[0].page_hits(1), 1..1);
+        assert_eq!(groups[0].page_hits(2), 1..3);
+        assert_eq!(groups[0].occurrence(0), None);
+        assert_eq!(groups[0].occurrence(2).as_deref(), Some("2/2"));
         assert_eq!(groups[0].target(2), Some((2, 1, 0.1)));
         assert_eq!(groups[0].target(3), None);
         let rows = result_rows(&groups);
@@ -852,5 +844,22 @@ mod tests {
             switch_document(&rows, selected, "down"),
             Some((1, Row::Hit(0, 0)))
         );
+    }
+
+    #[test]
+    fn reaching_the_limit_on_another_page_does_not_mark_a_complete_page_as_partial() {
+        for (partial_page, expected) in [(true, "2/2+"), (false, "2/2")] {
+            let mut doc = group(2);
+            let mut page = matches(2);
+            page.truncated = partial_page;
+            doc.append(Some(vec![(0, Ok(page))]));
+            if !partial_page {
+                let mut next = matches(0);
+                next.truncated = true;
+                doc.append(Some(vec![(1, Ok(next))]));
+            }
+            assert!(doc.limited);
+            assert_eq!(doc.occurrence(1).as_deref(), Some(expected));
+        }
     }
 }

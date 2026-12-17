@@ -156,11 +156,6 @@ impl Workspace {
         let key = event.keystroke.key.as_str();
         match key {
             "escape" | "tab" => self.dismiss_tab_menu(window, cx),
-            "enter" | "space" => {
-                if let Some(action) = menu.selected {
-                    self.invoke_menu_item(action, window, cx);
-                }
-            }
             "home" | "end" | "up" | "down" => {
                 let Some(index) = self
                     .tabs
@@ -213,7 +208,16 @@ impl Workspace {
             .text_color(c.ink)
             .shadow_md()
             .on_mouse_down_out(cx.listener(|ws, _, w, cx| ws.dismiss_tab_menu(w, cx)))
-            .on_key_down(cx.listener(Self::on_menu_key));
+            .on_key_down(cx.listener(Self::on_menu_key))
+            .on_key_up(cx.listener(|ws, e: &KeyUpEvent, w, cx| {
+                if matches!(e.keystroke.key.as_str(), "enter" | "space")
+                    && let Some(action) = ws.tab_context_menu().and_then(|menu| menu.selected)
+                {
+                    w.prevent_default();
+                    cx.stop_propagation();
+                    ws.invoke_menu_item(action, w, cx);
+                }
+            }));
         for (position, (action, label)) in TabMenuAction::ITEMS.into_iter().enumerate() {
             let enabled = action.enabled(self, index, cx);
             if matches!(action, TabMenuAction::CopyPath | TabMenuAction::Close) {

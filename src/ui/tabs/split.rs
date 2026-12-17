@@ -1,30 +1,49 @@
 use super::*;
-use crate::ui::viewport::{ViewMode, spread};
-use crate::ui::{header, reference::ReferenceSnapshot};
+use crate::ui::reference::{
+    CONTROL, GROUP_GAP, ROW_GAP, SuspendedView, TOOLBAR_PADDING, TOOLBAR_ROW, ToolbarLayout,
+};
+use crate::ui::viewport::{ViewMode, spread, step_zoom};
 
-const TOOL_HEIGHT: f32 = 32.;
-
-#[derive(Clone)]
-pub(super) struct DraggedTab {
-    pub(super) id: EntityId,
-    pub(super) name: String,
-    pub(super) colors: Colors,
+// Keep the page and zoom groups aligned with the pinned reference toolbar.
+// Reserve space for all three actions even when the file name is very long.
+struct Toolbar {
+    layout: ToolbarLayout,
+    padding: f32,
+    title: f32,
+    counter: f32,
+    show_total: bool,
+    zoom: f32,
 }
-impl Render for DraggedTab {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        self.colors
-            .popup()
-            .p_2()
-            .shadow_md()
-            .max_w(px(290.))
-            .text_color(self.colors.ink)
-            .child(div().truncate().child(self.name.clone()))
-            .child(
-                div()
-                    .text_size(rems(11. / 16.))
-                    .text_color(self.colors.muted)
-                    .child(tr("拖到右侧对照阅读")),
+
+impl Toolbar {
+    fn new(width: f32, rem: f32, count: usize) -> Self {
+        let layout = ToolbarLayout::for_width(width, rem, count);
+        let stacked = layout == ToolbarLayout::Stacked;
+        let padding = if stacked { 4. } else { 8. };
+        let inner = width - 2. * padding;
+        let nav_buttons = 2. * CONTROL + 4.; // Border and padding on both sides.
+        let zoom_buttons = 3. * CONTROL + 4. + 5.; // Plus the divider.
+        let full_counter = ToolbarLayout::counter_width(rem, count);
+        let (counter, zoom) = if stacked {
+            (
+                (inner - nav_buttons).max(0.),
+                (inner - zoom_buttons).max(0.),
             )
+        } else {
+            (full_counter, rem * 0.75 * 3. + 2.)
+        };
+        let mut title = inner - 3. * CONTROL - GROUP_GAP;
+        if layout == ToolbarLayout::Inline {
+            title -= nav_buttons + counter + zoom_buttons + zoom + 2. * GROUP_GAP;
+        }
+        Self {
+            layout,
+            padding,
+            title: title.max(0.),
+            counter,
+            show_total: counter >= full_counter,
+            zoom,
+        }
     }
 }
 
@@ -35,17 +54,28 @@ struct Shared {
     // stay aligned. No need to change the physical page numbers.
     offset: Cell<Option<f64>>,
 }
+
+impl Shared {
+    fn swapped(&self) -> Self {
+        // Negate the original offset, even if one side has since reached the
+        // first or last page. Recalibrating at that point loses the alignment.
+        Self {
+            offset: Cell::new(self.offset.get().map(|offset| -offset)),
+            ..Self::default()
+        }
+    }
+}
+
 pub(in crate::ui) struct Split {
     peer: WeakEntity<Reader>,
     right: bool,
     shared: Rc<Shared>,
-    pub(in crate::ui) reference: Option<ReferenceSnapshot>,
+    pub(in crate::ui) suspended: SuspendedView,
     last: Option<f64>,
     receiving: bool,
     // A remote jump may land on the second sheet of a spread. Keep using
     // that column when the user resumes scrolling from this pane.
     column: usize,
-    pub(in crate::ui) temporary_fit: bool,
 }
 
 fn linked_page(mode: ViewMode, page: usize, count: usize, column: usize) -> usize {
@@ -58,6 +88,22 @@ fn map_position(value: f64, delta: f64, count: usize) -> (usize, f32) {
     let value = (value + delta).clamp(0., max as f64 + 0.999999);
     let index = value.floor() as usize;
     (index.min(max), (value - index as f64) as f32)
+}
+
+// Resizing or zooming may clamp the top of a short document to an earlier
+// page. Only propagate a change that was already present before reflow.
+// Always record the final anchor so the next wheel tick starts from there.
+fn reader_moved(
+    last: &mut Option<f64>,
+    before_reflow: Option<f64>,
+    value: f64,
+    receiving: bool,
+) -> bool {
+    let Some(previous) = last.replace(value) else {
+        return false;
+    };
+    let changed = |anchor: f64| (anchor - previous).abs() >= 0.000001;
+    !receiving && changed(value) && before_reflow.is_none_or(changed)
 }
 
 impl Workspace {
@@ -84,6 +130,17 @@ impl Workspace {
         if !self.can_split(index, cx) || self.confirming_close {
             return;
         }
+        if let Some(pair) = &self.current().read(cx).split {
+            if index == self.active {
+                let shared = pair.shared.clone();
+                self.swap_panes(&shared, w, cx);
+                return;
+            }
+            if pair.peer.entity_id() == self.tabs[index].reader.entity_id() {
+                self.dismiss_tab_menu(w, cx);
+                return;
+            }
+        }
         if index == self.active {
             let Some(other) = (0..self.tabs.len())
                 .filter(|&i| i != index && self.can_split(i, cx))
@@ -96,34 +153,85 @@ impl Workspace {
         let right = self.tabs[index].reader.clone();
         let left = self.current().clone();
         self.dismiss_tab_menu(w, cx);
-        left.update(cx, |r, cx| r.end_split(w, cx));
+        // Replacing only the right document must not restore and re-suspend
+        // the left document's pinned reference or reset the divider and zoom.
+        if let Some(pair) = &left.read(cx).split {
+            let previous = pair.peer.clone();
+            let _ = previous.update(cx, |r, cx| r.release_split(w, cx));
+        }
         self.standby.retain(|id| *id != right.entity_id());
         let shared = Rc::new(Shared::default());
         for (reader, peer, secondary) in [(&left, &right, false), (&right, &left, true)] {
             reader.update(cx, |r, cx| {
-                r.pending_position = r.current_position();
-                r.wheel_anchor = None;
-                r.navigation_target = Some(r.page);
-                r.cancel_page_interaction();
-                let reference = r.reference_snapshot();
-                if let Some(mut old) = r.reference.take() {
-                    old.tiles.clear(Some(w), cx);
-                }
+                r.prepare_split();
+                let suspended = if let Some(pair) = r.split.take() {
+                    pair.suspended
+                } else {
+                    r.suspend_reference(w, cx)
+                };
                 r.split = Some(Split {
                     peer: peer.downgrade(),
                     right: secondary,
                     shared: shared.clone(),
-                    reference,
+                    suspended,
                     last: None,
                     receiving: false,
                     column: 0,
-                    temporary_fit: !r.zoom.is_fit_width() && !r.fit_page,
                 });
                 cx.notify();
             });
         }
         left.read(cx).restore_tab_focus(w, cx);
         cx.notify();
+    }
+
+    fn swap_panes(&mut self, expected: &Rc<Shared>, w: &mut Window, cx: &mut Context<Self>) {
+        let left = self.current().clone();
+        let Some(pair) = &left.read(cx).split else {
+            return;
+        };
+        // This may be a deferred click. A different pair can now own the same tabs.
+        if self.confirming_close || pair.right || !Rc::ptr_eq(expected, &pair.shared) {
+            return;
+        }
+        let Some(index) = self
+            .tabs
+            .iter()
+            .position(|t| t.reader.entity_id() == pair.peer.entity_id())
+        else {
+            return;
+        };
+        let right = self.tabs[index].reader.clone();
+        if !self.can_split(index, cx)
+            || !right.read(cx).split.as_ref().is_some_and(|p| {
+                p.right && p.peer.entity_id() == left.entity_id() && Rc::ptr_eq(expected, &p.shared)
+            })
+        {
+            return;
+        }
+
+        // Normal tab activation ends a split. Set the panes aside so each
+        // document keeps its manual zoom, spread column and pinned reference.
+        let ratio = 1. - left.read(cx).reference_ratio;
+        let old_left = left.update(cx, |r, _| r.detach_split().unwrap());
+        let old_right = right.update(cx, |r, _| r.detach_split().unwrap());
+        self.activate(index, w, cx);
+        self.standby.retain(|id| *id != left.entity_id());
+        let shared = Rc::new(expected.swapped());
+        for (reader, mut pane) in [(left, old_left), (right, old_right)] {
+            reader.update(cx, |r, cx| {
+                r.prepare_split();
+                pane.right = !pane.right;
+                if !pane.right {
+                    r.reference_ratio = ratio;
+                }
+                pane.shared = shared.clone();
+                pane.last = None;
+                pane.receiving = false;
+                r.split = Some(pane);
+                cx.notify();
+            });
+        }
     }
 
     pub(in crate::ui) fn drop_target(
@@ -133,6 +241,9 @@ impl Workspace {
         c: Colors,
     ) -> Stateful<Div> {
         body.on_drop(move |drag: &DraggedTab, w, cx| {
+            if !drag.can_split.get() {
+                return;
+            }
             let _ = handle.update(cx, |ws, cx| {
                 if let Some(i) = ws
                     .tabs
@@ -143,11 +254,25 @@ impl Workspace {
                 }
             });
         })
-        .drag_over::<DraggedTab>(move |d, _, _, _| d.border_r_4().border_color(c.accent))
+        .drag_over::<DraggedTab>(move |d, drag, _, _| {
+            if drag.can_split.get() {
+                d.border_r_4().border_color(c.accent)
+            } else {
+                d
+            }
+        })
     }
 }
 
 impl Reader {
+    fn prepare_split(&mut self) {
+        self.pending_position = self.current_position();
+        self.navigation_target = Some(self.pending_position.map_or(self.page, |p| p.page));
+        self.wheel_anchor = None;
+        self.page_wheel = Default::default();
+        self.cancel_page_interaction();
+    }
+
     pub(in crate::ui) fn secondary(&self) -> bool {
         self.split.as_ref().is_some_and(|p| p.right)
     }
@@ -157,23 +282,17 @@ impl Reader {
             .filter(|p| p.right)
             .map(|p| (p.shared.size.get().width - 1.).max(1.))
     }
-    fn compact_split_toolbar(&self, w: &Window) -> bool {
-        let digits = self.count.max(1).ilog10() as f32 + 1.;
-        self.split_width().unwrap_or_default() < 270. + (digits + 3.) * f32::from(w.rem_size())
+    fn split_toolbar(&self, w: &Window) -> Toolbar {
+        Toolbar::new(
+            self.split_width().unwrap_or_default(),
+            f32::from(w.rem_size()),
+            self.count,
+        )
     }
     pub(in crate::ui) fn split_height(&self, w: &Window) -> f32 {
         self.split.as_ref().filter(|p| p.right).map_or_else(
             || (f32::from(w.viewport_size().height) - self.chrome_height()).max(1.),
-            |p| {
-                (p.shared.size.get().height
-                    - TOOL_HEIGHT
-                        * if self.compact_split_toolbar(w) {
-                            2.
-                        } else {
-                            1.
-                        })
-                .max(1.)
-            },
+            |p| (p.shared.size.get().height - self.split_toolbar(w).layout.height()).max(1.),
         )
     }
     pub(in crate::ui) fn split_panel(&self, w: &Window) -> Option<Div> {
@@ -190,13 +309,18 @@ impl Reader {
                 .child(p.peer.upgrade()?),
         )
     }
-    fn release_split(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(p) = self.split.take() else { return };
+    fn detach_split(&mut self) -> Option<Split> {
+        // Capture the manual pan before removing its temporary fit state.
         self.pending_position = self.current_position();
+        self.split.take()
+    }
+    fn release_split(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = self.detach_split() else { return };
         self.reference_drag = None;
         self.scrollbar_drag = None;
         self.wheel_anchor = None;
-        self.restore_reference(p.reference);
+        self.page_wheel = Default::default();
+        self.resume_reference(p.suspended);
         if p.right {
             self.flush_position();
             self.clear_page_images(Some(w), cx);
@@ -217,15 +341,11 @@ impl Reader {
         });
     }
 
-    fn split_anchor(&self) -> Option<f64> {
-        let pos = self.current_position()?;
+    pub(in crate::ui) fn split_anchor(&self) -> Option<f64> {
+        let column = self.split.as_ref()?.column;
+        let pos = self.viewport_position()?;
         let selected = pos.viewport_page.unwrap_or(pos.page);
-        let page = linked_page(
-            self.view_mode,
-            selected,
-            self.count,
-            self.split.as_ref()?.column,
-        );
+        let page = linked_page(self.view_mode, selected, self.count, column);
         // Selection changes to the row's first page on the first wheel tick.
         // Never interpret a change of focus on the same row as a page turn.
         let fraction = if page != selected && self.pending_position.is_none() {
@@ -239,6 +359,10 @@ impl Reader {
     }
     fn toggle_sync(&mut self, cx: &mut Context<Self>) {
         let Some(p) = &self.split else { return };
+        if p.shared.offset.take().is_some() {
+            cx.notify();
+            return;
+        }
         let Some(peer) = p.peer.upgrade() else { return };
         let Some(left) = peer.read(cx).split_anchor() else {
             return;
@@ -246,27 +370,26 @@ impl Reader {
         let Some(right) = self.split_anchor() else {
             return;
         };
-        let sync = p.shared.offset.get().is_none();
-        p.shared.offset.set(sync.then_some(right - left));
+        p.shared.offset.set(Some(right - left));
         cx.notify();
     }
 
-    pub(in crate::ui) fn follow_split(&mut self, cx: &mut Context<Self>) {
-        if self.split.is_none() {
-            return;
-        }
+    pub(in crate::ui) fn follow_split(
+        &mut self,
+        before_reflow: Option<f64>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(value) = self.split_anchor() else {
             return;
         };
         let Some(p) = self.split.as_mut() else { return };
-        let old = p.last.replace(value);
         let receiving = std::mem::take(&mut p.receiving);
+        if !reader_moved(&mut p.last, before_reflow, value, receiving) {
+            return;
+        }
         let Some(offset) = p.shared.offset.get() else {
             return;
         };
-        if receiving || old.is_none_or(|old| (value - old).abs() < 0.000001) {
-            return;
-        }
         let delta = if p.right { -offset } else { offset };
         let peer = p.peer.clone();
         let shared = p.shared.clone();
@@ -276,7 +399,7 @@ impl Reader {
             let _ = peer.update(cx, |r, cx| {
                 let Some(pair) = r.split.as_ref() else { return };
                 if !Rc::ptr_eq(&shared, &pair.shared)
-                    || shared.offset.get().is_none()
+                    || shared.offset.get() != Some(offset)
                     || r.count == 0
                 {
                     return;
@@ -305,140 +428,192 @@ impl Reader {
             return;
         };
         let owner = self.workspace.clone();
-        let id = pair.peer.entity_id();
-        let sync = pair.shared.offset.get().is_some();
-        let ratio = pair
-            .peer
-            .upgrade()
-            .map(|r| r.read(cx).reference_ratio)
-            .unwrap_or(0.5);
+        let shared = pair.shared.clone();
         w.defer(cx, move |w, cx| {
-            let _ = owner.update(cx, |ws, cx| {
-                let Some(i) = ws.tabs.iter().position(|t| t.reader.entity_id() == id) else {
-                    return;
-                };
-                let Some(peer) = ws
-                    .current()
-                    .read(cx)
-                    .split
-                    .as_ref()
-                    .map(|p| p.peer.entity_id())
-                else {
-                    return;
-                };
-                let Some(j) = ws.tabs.iter().position(|t| t.reader.entity_id() == peer) else {
-                    return;
-                };
-                if !ws.can_split(j, cx) || ws.active != i {
-                    return;
-                }
-                ws.activate(j, w, cx);
-                ws.current()
-                    .update(cx, |r, _| r.reference_ratio = 1. - ratio);
-                ws.split_right(i, w, cx);
-                if sync {
-                    ws.tabs[i].reader.update(cx, |r, cx| r.toggle_sync(cx));
-                }
-            });
+            let _ = owner.update(cx, |ws, cx| ws.swap_panes(&shared, w, cx));
         });
     }
     pub(in crate::ui) fn secondary_view(&self, w: &Window, cx: &Context<Self>) -> Stateful<Div> {
         let c = self.colors(w);
+        let editing = self
+            .split
+            .as_ref()
+            .and_then(|p| p.peer.upgrade())
+            .is_some_and(|primary| primary.read(cx).has_active_draft());
         let sync = self
             .split
             .as_ref()
             .is_some_and(|p| p.shared.offset.get().is_some());
-        let name = self
-            .path
-            .as_deref()
-            .and_then(Path::file_name)
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
-        let tip = self
-            .path
-            .as_deref()
-            .unwrap_or(Path::new(""))
-            .display()
-            .to_string();
-        let width = self.split_width().unwrap_or_default();
-        let button =
-            |id, glyph, tip, checked, run: fn(&mut Self, &mut Window, &mut Context<Self>)| {
-                div()
-                    .id(id)
-                    .size(px(if width < 280. { 20. } else { 24. }))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_sm()
-                    .cursor_pointer()
-                    .hover(move |d| d.bg(c.muted.opacity(0.13)))
-                    .when(checked, |d| d.bg(c.accent.opacity(0.16)))
-                    .tooltip(move |_, cx| cx.new(|_| HeaderTip(String::from(tip), c)).into())
-                    .on_click(cx.listener(move |r, _, w, cx| run(r, w, cx)))
-                    .child(header::symbol(
-                        glyph,
-                        12.,
-                        if checked { c.accent } else { c.ink },
-                    ))
-            };
-        let compact = self.compact_split_toolbar(w);
+        let toolbar = self.split_toolbar(w);
+        let font_size = w.rem_size() * 0.75;
+        let path = self.path.as_deref().unwrap_or(Path::new(""));
+        let tip = path.display().to_string();
+        let ui_font = font(self.prefs.ui_font.clone());
+        let mut bold = ui_font.clone();
+        bold.weight = FontWeight::SEMIBOLD;
+        let label = tab_label(&file_label(path), toolbar.title - 1., |text| {
+            text_width(w, &bold, font_size, text)
+        });
+        // Unusually wide digits and four-digit fit percentages must not push
+        // the buttons around or get clipped in a narrow pane.
+        let number_size = |text: &str, width: f32, font: &Font| {
+            let measured = text_width(w, font, font_size, text);
+            font_size * (width / measured.max(1.)).clamp(0.5, 1.)
+        };
         let title = div()
             .id("companion-title")
             .flex_1()
             .min_w_0()
             .truncate()
+            .font_weight(FontWeight::SEMIBOLD)
             .tooltip(move |_, cx| cx.new(|_| HeaderTip(tip.clone(), c)).into())
-            .child(name);
-        let nav = div()
-            .flex()
-            .items_center()
-            .min_w_0()
-            .when(compact, |d| d.w_full().justify_center())
+            .child(label);
+
+        let control = |id: &'static str,
+                       tip: &'static str,
+                       enabled: bool,
+                       checked: bool,
+                       run: fn(&mut Self, &mut Window, &mut Context<Self>)| {
+            div()
+                .id(id)
+                .size(px(CONTROL))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(4.))
+                .border_1()
+                .border_color(transparent_black())
+                .text_color(if checked {
+                    c.accent_on_selection()
+                } else {
+                    c.muted
+                })
+                .tooltip(move |_, cx| cx.new(|_| HeaderTip(tip.into(), c)).into())
+                .when(checked, |d| d.bg(c.selection_background(0.13)))
+                .when(!enabled, |d| d.text_color(c.muted.opacity(0.4)))
+                .when(enabled, |d| {
+                    d.tab_index(0)
+                        .focus(move |d| d.border_color(c.accent))
+                        .cursor_pointer()
+                        .hover(move |d| {
+                            if checked {
+                                d.bg(c.selection_background(0.18))
+                            } else {
+                                d.bg(c.muted.opacity(0.12)).text_color(c.ink)
+                            }
+                        })
+                        .on_click(cx.listener(move |r, _, w, cx| run(r, w, cx)))
+                })
+        };
+        let button = |id, glyph, tip, enabled, checked, run| {
+            control(id, tip, enabled, checked, run).child(crate::icons::icon_px(glyph, 13.))
+        };
+        let group = || {
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .h(px(TOOLBAR_ROW))
+                .px(px(1.))
+                .border_1()
+                .border_color(c.line)
+                .rounded(px(6.))
+                .bg(c.paper)
+        };
+        let page = self.page.saturating_add(1).min(self.count);
+        let page_tip = format!("{page} / {}", self.count);
+        let page_size = if toolbar.show_total {
+            number_size(
+                &format!("{page}/{}", self.count),
+                toolbar.counter - 6.,
+                &bold,
+            )
+        } else {
+            number_size(&page.to_string(), toolbar.counter, &bold)
+        };
+        let nav = group()
             .child(button(
                 "compare-prev",
                 "\u{e76b}",
                 tr("上一页"),
+                page > 1,
                 false,
                 |r, w, cx| r.turn(-1, w, cx),
             ))
             .child(
                 div()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(c.muted)
-                    .child(format!("{}/{}", self.page + 1, self.count)),
+                    .id("compare-page-number")
+                    .w(px(toolbar.counter))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(3.))
+                    .text_size(page_size)
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .tooltip(move |_, cx| cx.new(|_| HeaderTip(page_tip.clone(), c)).into())
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(page.to_string()),
+                    )
+                    .when(toolbar.show_total, |d| {
+                        d.child(div().text_color(c.muted).child("/"))
+                            .child(div().text_color(c.muted).child(self.count.to_string()))
+                    }),
             )
             .child(button(
                 "compare-next",
                 "\u{e76c}",
                 tr("下一页"),
+                page < self.count,
                 false,
                 |r, w, cx| r.turn(1, w, cx),
-            ))
+            ));
+        let percent = self.percent();
+        let zoom_label = format!("{percent}%");
+        let reset = if crate::i18n::language().is_english() {
+            "Reset to 100%"
+        } else {
+            "恢复 100%"
+        };
+        let zoom = group()
             .child(button(
                 "compare-out",
                 "\u{e738}",
                 tr("缩小"),
+                step_zoom(percent, -25).is_some(),
                 false,
                 |r, w, cx| r.resize_page(-25, w, cx),
             ))
-            .when(width > 360., |d| {
-                d.child(div().flex_none().child(format!("{}%", self.percent())))
-            })
+            .child(
+                control("compare-reset", reset, true, false, |r, _, cx| {
+                    r.reset_zoom(cx)
+                })
+                .w(px(toolbar.zoom))
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .text_size(number_size(&zoom_label, toolbar.zoom - 2., &ui_font))
+                .text_color(c.ink)
+                .child(zoom_label),
+            )
             .child(button(
                 "compare-in",
                 "\u{e710}",
                 tr("放大"),
+                step_zoom(percent, 25).is_some(),
                 false,
                 |r, w, cx| r.resize_page(25, w, cx),
             ))
+            .child(div().flex_none().mx(px(2.)).w(px(1.)).h(px(12.)).bg(c.line))
             .child(button(
                 "compare-fit",
                 "\u{e9a6}",
                 tr("适合宽度"),
-                self.effective_zoom().is_fit_width(),
+                true,
+                !self.fit_page && self.effective_zoom().is_fit_width(),
                 |r, _, cx| r.toggle_fit_width(cx),
             ));
         let actions = div()
@@ -453,13 +628,19 @@ impl Reader {
                 } else {
                     tr("同步滚动")
                 },
+                true,
                 sync,
                 |r, _, cx| r.toggle_sync(cx),
             ))
             .child(button(
                 "compare-swap",
                 "\u{e8ab}",
-                tr("交换左右文档"),
+                if editing {
+                    tr("请先结束批注编辑，再交换左右文档")
+                } else {
+                    tr("交换左右文档")
+                },
+                !editing,
                 false,
                 Self::swap_split,
             ))
@@ -467,31 +648,43 @@ impl Reader {
                 "compare-close",
                 "\u{e711}",
                 tr("关闭文档分栏"),
+                true,
                 false,
                 Self::end_split,
             ));
-        let toolbar = div()
+        let row = || {
+            div()
+                .h(px(TOOLBAR_ROW))
+                .w_full()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(GROUP_GAP))
+        };
+        let header = div()
+            .h(px(toolbar.layout.height()))
             .flex()
+            .flex_col()
             .flex_none()
-            .px_1()
+            .gap(px(ROW_GAP))
+            .px(px(toolbar.padding))
+            .py(px(TOOLBAR_PADDING))
             .bg(c.panel)
             .border_b_1()
             .border_color(c.line)
-            .text_size(rems(12. / 16.));
-        let toolbar = if compact {
-            toolbar
-                .flex_col()
-                .h(px(TOOL_HEIGHT * 2.))
-                .justify_around()
-                .child(div().flex().items_center().child(title).child(actions))
+            .line_height(relative(1.1))
+            .text_size(font_size);
+        let toolbar = match toolbar.layout {
+            ToolbarLayout::Inline => {
+                header.child(row().child(title).child(nav).child(zoom).child(actions))
+            }
+            ToolbarLayout::TwoRows => header
+                .child(row().child(title).child(actions))
+                .child(row().justify_center().child(nav).child(zoom)),
+            ToolbarLayout::Stacked => header
+                .child(row().child(title).child(actions))
                 .child(nav)
-        } else {
-            toolbar
-                .items_center()
-                .h(px(TOOL_HEIGHT))
-                .child(title)
-                .child(nav)
-                .child(actions)
+                .child(zoom),
         };
         div()
             .id(("companion", cx.entity_id().as_u64()))
@@ -510,7 +703,78 @@ impl Reader {
 
 #[cfg(test)]
 mod tests {
-    use super::{ViewMode, linked_page, map_position};
+    use super::{
+        CONTROL, GROUP_GAP, Shared, Toolbar, ToolbarLayout, ViewMode, linked_page, map_position,
+        reader_moved,
+    };
+
+    #[test]
+    fn a_clamped_peer_does_not_pull_the_source_back_during_resize_or_zoom() {
+        let mut last = None;
+        assert!(!reader_moved(&mut last, None, 0., false));
+        let (page, _) = map_position(59., 0., 5);
+        assert_eq!(page, 4);
+        assert!(!reader_moved(&mut last, None, 4.25, true));
+        assert!(!reader_moved(&mut last, Some(4.25), 3.5, false));
+        assert!(!reader_moved(&mut last, Some(3.5), 2.75, false));
+        assert!(!reader_moved(&mut last, None, 2.75, false));
+        assert!(reader_moved(&mut last, None, 2.5, false));
+        // A jump before a new layout is still intentional.
+        assert!(reader_moved(&mut last, Some(1.), 1.125, false));
+    }
+
+    #[test]
+    fn split_toolbar_keeps_every_button_visible_between_layout_breakpoints() {
+        use ToolbarLayout::*;
+        for rem in [13.1, 16.4, 26.3] {
+            for count in [1, 99, 1_000, 99_999] {
+                let mut layouts = Vec::new();
+                for width in 129..=700 {
+                    let t = Toolbar::new(width as f32, rem, count);
+                    if layouts.last() != Some(&t.layout) {
+                        layouts.push(t.layout);
+                    }
+                    let inner = width as f32 - 2. * t.padding;
+                    let title = t.title + GROUP_GAP + 3. * CONTROL;
+                    let nav = 2. * CONTROL + 4. + t.counter;
+                    let zoom = 3. * CONTROL + 9. + t.zoom;
+                    let controls = nav + GROUP_GAP + zoom;
+                    let widest = match t.layout {
+                        Inline => title + GROUP_GAP + controls,
+                        TwoRows => title.max(controls),
+                        Stacked => title.max(nav).max(zoom),
+                    };
+                    assert!((widest - inner).abs() < 0.001);
+                    assert!(t.title >= rem && t.counter >= rem && t.zoom >= rem);
+                }
+                assert_eq!(layouts, [Stacked, TwoRows, Inline]);
+            }
+        }
+    }
+
+    #[test]
+    fn narrow_split_prefers_current_page_to_a_clipped_total() {
+        let narrow = Toolbar::new(129., 26.3, 99_999);
+        assert!(!narrow.show_total);
+        let wider = Toolbar::new(239., 26.3, 99_999);
+        assert!(wider.show_total);
+        assert_eq!(narrow.layout, wider.layout);
+        assert!(Toolbar::new(129., 26.3, 9).show_total);
+    }
+
+    #[test]
+    fn swapping_after_the_shorter_document_reaches_its_end_keeps_the_link() {
+        let pair = Shared::default();
+        assert_eq!(pair.swapped().offset.get(), None);
+        pair.offset.set(Some(2.5));
+        assert_eq!(map_position(17., pair.offset.get().unwrap(), 6).0, 5);
+        let swapped = pair.swapped();
+        assert_eq!(
+            map_position(4.75, swapped.offset.get().unwrap(), 40),
+            (2, 0.25)
+        );
+        assert_eq!(swapped.swapped().offset.get(), pair.offset.get());
+    }
 
     #[test]
     fn scrolling_after_selecting_the_second_page_does_not_reverse_the_other_pane() {

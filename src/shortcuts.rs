@@ -27,6 +27,8 @@ pub enum ShortcutAction {
     ReopenClosedTab,
     NextTab,
     PrevTab,
+    MoveTabLeft,
+    MoveTabRight,
     SaveAnnotatedCopy,
     PrintDocument,
     OpenSettings,
@@ -78,6 +80,8 @@ impl ShortcutAction {
         Self::ReopenClosedTab,
         Self::NextTab,
         Self::PrevTab,
+        Self::MoveTabLeft,
+        Self::MoveTabRight,
         Self::SaveAnnotatedCopy,
         Self::PrintDocument,
         Self::OpenSettings,
@@ -129,6 +133,8 @@ impl ShortcutAction {
             Self::ReopenClosedTab => "reopen_closed_tab",
             Self::NextTab => "next_tab",
             Self::PrevTab => "prev_tab",
+            Self::MoveTabLeft => "move_tab_left",
+            Self::MoveTabRight => "move_tab_right",
             Self::SaveAnnotatedCopy => "save_annotated_copy",
             Self::PrintDocument => "print_document",
             Self::OpenSettings => "open_settings",
@@ -193,6 +199,8 @@ impl ShortcutAction {
             Self::ReopenClosedTab => "恢复刚关闭的标签",
             Self::NextTab => "切换到下一个标签",
             Self::PrevTab => "切换到上一个标签",
+            Self::MoveTabLeft => "向左移动当前标签",
+            Self::MoveTabRight => "向右移动当前标签",
             Self::SaveAnnotatedCopy => "另存批注副本",
             Self::PrintDocument => "打印文档",
             Self::OpenSettings => "打开设置",
@@ -245,6 +253,8 @@ impl ShortcutAction {
             Self::ReopenClosedTab => "Reopen closed tab",
             Self::NextTab => "Switch to next tab",
             Self::PrevTab => "Switch to previous tab",
+            Self::MoveTabLeft => "Move current tab left",
+            Self::MoveTabRight => "Move current tab right",
             Self::SaveAnnotatedCopy => "Save annotated copy",
             Self::PrintDocument => "Print document",
             Self::OpenSettings => "Open settings",
@@ -307,6 +317,8 @@ impl ShortcutAction {
                 Self::ReopenClosedTab => &["Cmd+Shift+T"],
                 Self::NextTab => &["Ctrl+Tab"],
                 Self::PrevTab => &["Ctrl+Shift+Tab"],
+                Self::MoveTabLeft => &["Ctrl+Shift+PageUp"],
+                Self::MoveTabRight => &["Ctrl+Shift+PageDown"],
                 Self::SaveAnnotatedCopy => &["Cmd+S"],
                 Self::PrintDocument => &["Cmd+P"],
                 Self::OpenSettings => &["Cmd+,"],
@@ -358,6 +370,8 @@ impl ShortcutAction {
             Self::ReopenClosedTab => &["Ctrl+Shift+T"],
             Self::NextTab => &["Ctrl+Tab"],
             Self::PrevTab => &["Ctrl+Shift+Tab"],
+            Self::MoveTabLeft => &["Ctrl+Shift+PageUp"],
+            Self::MoveTabRight => &["Ctrl+Shift+PageDown"],
             Self::SaveAnnotatedCopy => &["Ctrl+S"],
             Self::PrintDocument => &["Ctrl+P"],
             Self::OpenSettings => &["Ctrl+,"],
@@ -769,6 +783,8 @@ impl<'de> Deserialize<'de> for ShortcutOverrides {
                 ShortcutAction::SearchOutline,
                 ShortcutAction::FindInTabs,
                 ShortcutAction::SmartCopySelection,
+                ShortcutAction::MoveTabLeft,
+                ShortcutAction::MoveTabRight,
             ] {
                 if !settings.is_customized(action)
                     && !settings
@@ -825,6 +841,19 @@ impl ShortcutOverrides {
         self.bindings(action)
             .iter()
             .any(|chord| (!typing || chord.is_non_typing()) && chord.matches_keystroke(ks))
+    }
+
+    // Even modified navigation keys belong to the editor while entering text.
+    pub(crate) fn tab_move_direction(&self, ks: &Keystroke, typing: bool) -> Option<bool> {
+        if typing {
+            None
+        } else if self.matches(ShortcutAction::MoveTabLeft, ks) {
+            Some(true)
+        } else if self.matches(ShortcutAction::MoveTabRight, ks) {
+            Some(false)
+        } else {
+            None
+        }
     }
 
     pub fn matches_for_capture(
@@ -1060,6 +1089,56 @@ mod tests {
         assert_eq!(upgraded.bindings(ShortcutAction::OpenPdf), keys);
         assert!(upgraded.bindings(ShortcutAction::FindInTabs).is_empty());
         assert!(!upgraded.bindings(ShortcutAction::QuickOpen).is_empty());
+    }
+
+    #[test]
+    fn move_tab_shortcuts_respect_direction_text_focus_and_custom_bindings() {
+        let mut shortcuts = ShortcutOverrides::default();
+        for (key, back) in [("pageup", true), ("pagedown", false)] {
+            let movement = ks(true, false, true, key);
+            assert_eq!(shortcuts.tab_move_direction(&movement, false), Some(back));
+            assert_eq!(shortcuts.tab_move_direction(&movement, true), None);
+            for (ctrl, shift) in [(false, false), (true, false), (false, true)] {
+                assert_eq!(
+                    shortcuts.tab_move_direction(&ks(ctrl, false, shift, key), false),
+                    None
+                );
+            }
+        }
+
+        shortcuts.set_bindings(
+            ShortcutAction::MoveTabLeft,
+            vec![KeyChord::parse("L").unwrap()],
+        );
+        shortcuts.clear(ShortcutAction::MoveTabRight);
+        let restored: ShortcutOverrides =
+            serde_json::from_value(serde_json::to_value(&shortcuts).unwrap()).unwrap();
+        assert_eq!(restored, shortcuts);
+        let key = ks(false, false, false, "l");
+        assert_eq!(restored.tab_move_direction(&key, false), Some(true));
+        assert_eq!(restored.tab_move_direction(&key, true), None);
+        for key in ["pageup", "pagedown"] {
+            assert_eq!(
+                restored.tab_move_direction(&ks(true, false, true, key), false),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn upgrading_preserves_existing_bindings_for_move_tab_keys() {
+        let shortcuts: ShortcutOverrides = serde_json::from_str(
+            r#"{"prev_tab":["Ctrl+Shift+PgUp"],"next_tab":["Ctrl+Shift+Page Down"]}"#,
+        )
+        .unwrap();
+        for (key, switch) in [
+            ("pageup", ShortcutAction::PrevTab),
+            ("pagedown", ShortcutAction::NextTab),
+        ] {
+            let chord = ks(true, false, true, key);
+            assert!(shortcuts.matches(switch, &chord));
+            assert_eq!(shortcuts.tab_move_direction(&chord, false), None);
+        }
     }
 
     #[test]

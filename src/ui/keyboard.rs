@@ -197,6 +197,12 @@ impl Reader {
             cx.emit(TabRequest::Cycle(false));
         } else if shortcuts.matches_in_context(ShortcutAction::PrevTab, k, editing_query) {
             cx.emit(TabRequest::Cycle(true));
+        } else if !event.is_held
+            && let Some(back) =
+                shortcuts.tab_move_direction(k, self.is_text_input_focused(window, cx))
+            && self.can_move_tab(back, cx)
+        {
+            cx.emit(TabRequest::MoveTab(back));
         } else if shortcuts.matches_in_context(ShortcutAction::CloseTab, k, editing_query)
             && !event.is_held
         {

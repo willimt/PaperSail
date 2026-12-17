@@ -183,6 +183,11 @@ fn contrast(a: f32, b: f32) -> f32 {
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
+#[cfg(test)]
+pub(crate) fn has_text_contrast(text: u32, background: u32) -> bool {
+    contrast(luminance(text), luminance(background)) >= TEXT_CONTRAST
+}
+
 fn contrasting_ink(background: f32) -> u32 {
     if contrast(background, 0.) >= contrast(background, 1.) {
         BLACK
