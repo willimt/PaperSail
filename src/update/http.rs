@@ -116,20 +116,27 @@ mod platform {
         }
 
         pub(crate) fn get(&self, url: &Url, limit: usize) -> Result<Vec<u8>, CheckError> {
+            self.get_with_headers(url, limit, &[])
+        }
+
+        pub(crate) fn get_with_headers(
+            &self,
+            url: &Url,
+            limit: usize,
+            extra_headers: &[(&str, &str)],
+        ) -> Result<Vec<u8>, CheckError> {
             let mut out = Vec::new();
-            self.get_chunks(url, limit, |chunk| {
+            self.get_chunks_with_headers(url, limit, extra_headers, |chunk| {
                 out.extend_from_slice(chunk);
                 Ok(())
             })?;
             Ok(out)
         }
 
-        pub(crate) fn get_chunks(
+        pub(crate) fn get_redirect_location(
             &self,
             url: &Url,
-            limit: usize,
-            mut consume: impl FnMut(&[u8]) -> Result<(), String>,
-        ) -> Result<(), CheckError> {
+        ) -> Result<Option<String>, CheckError> {
             if !self.matches_origin(url) {
                 return Err(tr("更新资源地址超出允许的源范围。").to_owned().into());
             }
@@ -155,6 +162,114 @@ mod platform {
                     Some(&WINHTTP_OPTION_REDIRECT_POLICY_NEVER.to_ne_bytes()),
                 )?;
                 WinHttpSendRequest(request.0, None, None, 0, 0, 0)?;
+                WinHttpReceiveResponse(request.0, ptr::null_mut())?;
+                let mut status = 0u32;
+                let mut size = 4u32;
+                WinHttpQueryHeaders(
+                    request.0,
+                    WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                    PCWSTR::null(),
+                    Some((&mut status as *mut u32).cast()),
+                    &mut size,
+                    ptr::null_mut(),
+                )?;
+                match status {
+                    200 => Ok(None),
+                    301 | 302 | 303 | 307 | 308 => {
+                        let mut byte_len = 0u32;
+                        let probe = WinHttpQueryHeaders(
+                            request.0,
+                            WINHTTP_QUERY_LOCATION,
+                            PCWSTR::null(),
+                            None,
+                            &mut byte_len,
+                            ptr::null_mut(),
+                        );
+                        if let Err(err) = probe {
+                            const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
+                            if err.code() == HRESULT::from_win32(ERROR_WINHTTP_HEADER_NOT_FOUND) {
+                                return Ok(None);
+                            }
+                            if err.code() != HRESULT::from_win32(ERROR_INSUFFICIENT_BUFFER) {
+                                return Err(err.into());
+                            }
+                        }
+                        if byte_len == 0 {
+                            return Ok(None);
+                        }
+                        let mut buf = vec![0u16; (byte_len as usize).div_ceil(2)];
+                        WinHttpQueryHeaders(
+                            request.0,
+                            WINHTTP_QUERY_LOCATION,
+                            PCWSTR::null(),
+                            Some(buf.as_mut_ptr().cast()),
+                            &mut byte_len,
+                            ptr::null_mut(),
+                        )?;
+                        let chars = (byte_len as usize) / 2;
+                        let slice = &buf[..chars.min(buf.len())];
+                        let len = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
+                        let location = String::from_utf16_lossy(&slice[..len]);
+                        let trimmed = location.trim();
+                        Ok((!trimmed.is_empty()).then(|| trimmed.to_owned()))
+                    }
+                    _ => Err(CheckError {
+                        message: crate::tr_format!(
+                            "下载服务器返回 HTTP {status}",
+                            "Download server returned HTTP {status}"
+                        ),
+                        retry_direct: false,
+                        http_status: Some(status),
+                    }),
+                }
+            }
+        }
+
+        pub(crate) fn get_chunks_with_headers(
+            &self,
+            url: &Url,
+            limit: usize,
+            extra_headers: &[(&str, &str)],
+            mut consume: impl FnMut(&[u8]) -> Result<(), String>,
+        ) -> Result<(), CheckError> {
+            if !self.matches_origin(url) {
+                return Err(tr("更新资源地址超出允许的源范围。").to_owned().into());
+            }
+            let path = &url[url::Position::BeforePath..url::Position::AfterQuery];
+            let headers = if extra_headers.is_empty() {
+                None
+            } else {
+                let mut text = String::new();
+                for (name, value) in extra_headers {
+                    text.push_str(name);
+                    text.push_str(": ");
+                    text.push_str(value);
+                    text.push_str("\r\n");
+                }
+                Some(text.encode_utf16().collect::<Vec<u16>>())
+            };
+            unsafe {
+                let flags = if self.secure {
+                    WINHTTP_FLAG_SECURE
+                } else {
+                    WINHTTP_OPEN_REQUEST_FLAGS::default()
+                };
+                let request = Internet::new(WinHttpOpenRequest(
+                    self.connection.0,
+                    w!("GET"),
+                    &HSTRING::from(path),
+                    PCWSTR::null(),
+                    PCWSTR::null(),
+                    ptr::null(),
+                    flags,
+                ))?;
+                WinHttpSetOption(
+                    Some(request.0),
+                    WINHTTP_OPTION_REDIRECT_POLICY,
+                    Some(&WINHTTP_OPTION_REDIRECT_POLICY_NEVER.to_ne_bytes()),
+                )?;
+                let header_slice = headers.as_deref();
+                WinHttpSendRequest(request.0, header_slice, None, 0, 0, 0)?;
                 WinHttpReceiveResponse(request.0, ptr::null_mut())?;
                 let mut status = 0u32;
                 let mut size = 4u32;
@@ -278,24 +393,31 @@ mod platform {
         }
 
         pub(crate) fn get(&self, url: &Url, limit: usize) -> Result<Vec<u8>, CheckError> {
+            self.get_with_headers(url, limit, &[])
+        }
+
+        pub(crate) fn get_with_headers(
+            &self,
+            url: &Url,
+            limit: usize,
+            extra_headers: &[(&str, &str)],
+        ) -> Result<Vec<u8>, CheckError> {
             let mut out = Vec::new();
-            self.get_chunks(url, limit, |chunk| {
+            self.get_chunks_with_headers(url, limit, extra_headers, |chunk| {
                 out.extend_from_slice(chunk);
                 Ok(())
             })?;
             Ok(out)
         }
 
-        pub(crate) fn get_chunks(
+        pub(crate) fn get_redirect_location(
             &self,
             url: &Url,
-            limit: usize,
-            mut consume: impl FnMut(&[u8]) -> Result<(), String>,
-        ) -> Result<(), CheckError> {
+        ) -> Result<Option<String>, CheckError> {
             if !self.matches_origin(url) {
                 return Err(tr("更新资源地址超出允许的源范围。").to_owned().into());
             }
-            let mut resp = self
+            let resp = self
                 .agent
                 .get(url.as_str())
                 .header("User-Agent", "PaperSail")
@@ -315,6 +437,59 @@ mod platform {
                         http_status: None,
                     }
                 })?;
+            let status = u32::from(resp.status().as_u16());
+            match status {
+                200 => Ok(None),
+                301 | 302 | 303 | 307 | 308 => Ok(resp
+                    .headers()
+                    .get("location")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)),
+                _ => Err(CheckError {
+                    message: crate::tr_format!(
+                        "下载服务器返回 HTTP {status}",
+                        "Download server returned HTTP {status}"
+                    ),
+                    retry_direct: false,
+                    http_status: Some(status),
+                }),
+            }
+        }
+
+        pub(crate) fn get_chunks_with_headers(
+            &self,
+            url: &Url,
+            limit: usize,
+            extra_headers: &[(&str, &str)],
+            mut consume: impl FnMut(&[u8]) -> Result<(), String>,
+        ) -> Result<(), CheckError> {
+            if !self.matches_origin(url) {
+                return Err(tr("更新资源地址超出允许的源范围。").to_owned().into());
+            }
+            let mut req = self
+                .agent
+                .get(url.as_str())
+                .header("User-Agent", "PaperSail");
+            for (name, value) in extra_headers {
+                req = req.header(*name, *value);
+            }
+            let mut resp = req.call().map_err(|err| {
+                let retry_direct = matches!(
+                    err,
+                    ureq::Error::HostNotFound
+                        | ureq::Error::ConnectionFailed
+                        | ureq::Error::Timeout(_)
+                        | ureq::Error::Io(_)
+                        | ureq::Error::InvalidProxyUrl
+                );
+                CheckError {
+                    message: err.to_string(),
+                    retry_direct,
+                    http_status: None,
+                }
+            })?;
 
             let status = u32::from(resp.status().as_u16());
             if status != 200 {

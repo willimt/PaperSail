@@ -1,11 +1,11 @@
 use super::mermaid::{MermaidSession, decode_base64, render_mermaid_diagrams};
 use super::parser::{
-    CompileMdOptions, compile_markdown_to_typst_with_nonce, escape_typst_string, escape_typst_text,
-    format_missing_local_image_fallback, format_remote_image_fallback, format_typst_image,
-    percent_decode, placeholder_token,
+    CompileMdOptions, OpeningTitle, compile_markdown_to_typst_with_nonce, escape_typst_string,
+    escape_typst_text, format_missing_local_image_fallback, format_remote_image_fallback,
+    format_typst_image, format_typst_image_numbered, percent_decode, placeholder_token,
 };
 use super::remote_images::{fetch_remote_images, short_sha256_hex10, sniff_image_ext};
-use super::templates::{TemplateManager, apply_template};
+use super::templates::{TemplateManager, apply_template_for_config};
 use super::typst::compile_typst;
 use super::{
     ConversionOptions, ConversionOutcome, ConversionResult, DiagnosticItem, DiagnosticSeverity,
@@ -247,6 +247,22 @@ pub fn run_conversion_pipeline_with_mermaid(
         EventLevel::Info,
     );
 
+    let number_figures = template.number_figures_enabled(&options.metadata, &template_source);
+    let opening_title = match options
+        .metadata
+        .title_mode
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "hide" => OpeningTitle::Hide,
+        "keep" => OpeningTitle::Keep,
+        _ if template.displays_title(&options.metadata, &template_source) => {
+            OpeningTitle::Auto(options.metadata.title.clone())
+        }
+        _ => OpeningTitle::Keep,
+    };
+
     static NONCE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let seq = NONCE_SEQ.fetch_add(1, Ordering::Relaxed);
     let nonce = format!("N{:X}_{seq}", std::process::id());
@@ -257,6 +273,8 @@ pub fn run_conversion_pipeline_with_mermaid(
             assets_rel_dir: assets_rel_dir.clone(),
             shift_headings: options.metadata.shift_headings,
             review_nav_to_quote: template.defaults.review_nav_to_quote,
+            opening_title,
+            number_figures,
         },
         &nonce,
     );
@@ -329,7 +347,11 @@ pub fn run_conversion_pipeline_with_mermaid(
                 .as_deref()
                 .filter(|_| !token_inside_link(&body_typst, &token));
             let rel = format!("{assets_rel_dir}/{name}");
-            format_typst_image(&rel, img.is_block, img.width_px, link)
+            if number_figures && img.is_block {
+                format_typst_image_numbered(&rel, &img.alt, img.width_px, link)
+            } else {
+                format_typst_image(&rel, img.is_block, img.width_px, link)
+            }
         } else {
             format_missing_local_image_fallback(&img.alt, &img.src_abs_path, img.is_block)
         };
@@ -366,7 +388,16 @@ pub fn run_conversion_pipeline_with_mermaid(
                         .link_url
                         .as_deref()
                         .filter(|_| !token_inside_link(&body_typst, &token));
-                    Ok(format_typst_image(&rel, dimg.is_block, dimg.width_px, link))
+                    if number_figures && dimg.is_block {
+                        Ok(format_typst_image_numbered(
+                            &rel,
+                            &dimg.alt,
+                            dimg.width_px,
+                            link,
+                        ))
+                    } else {
+                        Ok(format_typst_image(&rel, dimg.is_block, dimg.width_px, link))
+                    }
                 }) {
                     Ok(img_typst) => img_typst,
                     Err(e) => {
@@ -434,7 +465,11 @@ pub fn run_conversion_pipeline_with_mermaid(
                     assets_rel_dir.replace('\\', "/").trim_end_matches('/')
                 );
                 let link = r.link_url.as_deref().filter(|_| !nested_in_link);
-                format_typst_image(&rel, r.is_block, r.width_px, link)
+                if number_figures && r.is_block {
+                    format_typst_image_numbered(&rel, &r.alt, r.width_px, link)
+                } else {
+                    format_typst_image(&rel, r.is_block, r.width_px, link)
+                }
             } else if nested_in_link {
                 let display = if r.alt.trim().is_empty() {
                     r.url.as_str()
@@ -505,11 +540,19 @@ pub fn run_conversion_pipeline_with_mermaid(
                     assets_rel_dir.replace('\\', "/").trim_end_matches('/'),
                     rendered.file_name
                 );
-                format!(
-                    "#block(width: 100%, breakable: false, align(center, image(\"{}\", width: {}%)))",
-                    escape_typst_string(&rel),
-                    rendered.print_width_percent
-                )
+                if number_figures {
+                    format!(
+                        "#block(width: 100%, breakable: false, align(center, figure(image(\"{}\", width: {}%), caption: figure.caption(separator: [])[])))",
+                        escape_typst_string(&rel),
+                        rendered.print_width_percent
+                    )
+                } else {
+                    format!(
+                        "#block(width: 100%, breakable: false, align(center, image(\"{}\", width: {}%)))",
+                        escape_typst_string(&rel),
+                        rendered.print_width_percent
+                    )
+                }
             } else {
                 dynamic_mermaid_fence(&block.code)
             };
@@ -560,7 +603,21 @@ pub fn run_conversion_pipeline_with_mermaid(
         ),
         EventLevel::Info,
     );
-    let typst_source = apply_template(&template_source, &options.metadata, &body_typst);
+    let mut effective_meta = options.metadata.clone();
+    if compiled.omitted_title
+        && template.layout_family().is_some()
+        && effective_meta.chapter_break.is_none()
+    {
+        effective_meta.chapter_break = Some(false);
+    }
+    let typst_source = apply_template_for_config(
+        &template,
+        &template_source,
+        &effective_meta,
+        &body_typst,
+        &options.typst_path,
+        crate::i18n::language().is_english(),
+    );
     if cancel.load(Ordering::Relaxed) {
         return ctx.cancelled();
     }

@@ -8,6 +8,7 @@ pub mod remote_images;
 pub mod templates;
 pub mod typst;
 
+pub use frontmatter::PageMargin;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -19,6 +20,25 @@ pub enum MermaidThemeId {
     ModernIndigo,
     ClaudeWarm,
     CleanSlate,
+    InkVermilion,
+    ResearchBurgundy,
+    FieldMoss,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct TemplateLabels {
+    pub toc: String,
+    pub note: String,
+    pub tip: String,
+    pub important: String,
+    pub warning: String,
+    pub caution: String,
+    pub author: String,
+    pub date: String,
+    pub version: String,
+    pub organization: String,
+    pub status: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,6 +48,10 @@ pub struct TemplateDefaults {
     pub show_toc: bool,
     pub toc_depth: u8,
     pub shift_headings: bool,
+    pub chapter_break: bool,
+    pub print_friendly: bool,
+    pub paper: String,
+    pub margin: Option<PageMargin>,
     pub review_nav_to_quote: bool,
     pub mermaid_theme: MermaidThemeId,
 }
@@ -39,6 +63,10 @@ impl Default for TemplateDefaults {
             show_toc: true,
             toc_depth: 2,
             shift_headings: true,
+            chapter_break: false,
+            print_friendly: false,
+            paper: String::new(),
+            margin: None,
             review_nav_to_quote: false,
             mermaid_theme: MermaidThemeId::FormalBlue,
         }
@@ -48,6 +76,7 @@ impl Default for TemplateDefaults {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TemplateConfig {
     pub id: String,
+    pub base_template: String,
     pub name: String,
     pub name_en: String,
     pub description: String,
@@ -61,6 +90,8 @@ pub struct TemplateConfig {
     pub dir_path: Option<std::path::PathBuf>,
     pub has_placeholders: bool,
     pub defaults: TemplateDefaults,
+    pub labels: TemplateLabels,
+    pub labels_en: TemplateLabels,
 }
 
 impl TemplateConfig {
@@ -117,16 +148,43 @@ impl TemplateConfig {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PdfLayout {
+    pub number_figures: Option<bool>,
+    pub duplex: bool,
+    pub spacious: bool,
+    pub header: String,
+    pub page_numbers: Option<bool>,
+    pub document_id: String,
+    pub revisions: Vec<[String; 4]>,
+    pub wrap_code: Option<bool>,
+    pub code_language: Option<bool>,
+    pub line_numbers: bool,
+    pub monochrome: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DocumentMetadata {
     pub title: String,
     pub subtitle: String,
     pub author: String,
     pub date: String,
+    pub version: String,
+    pub organization: String,
+    pub status: String,
     pub show_cover: bool,
     pub show_toc: bool,
     pub toc_depth: u8,
     pub shift_headings: bool,
+    pub lang: String,
+    pub paper: String,
+    pub margin: Option<PageMargin>,
+    pub chapter_break: Option<bool>,
+    pub print_friendly: Option<bool>,
+    pub title_mode: String,
+    pub compact: Option<bool>,
+    pub layout: PdfLayout,
 }
 
 impl Default for DocumentMetadata {
@@ -136,10 +194,21 @@ impl Default for DocumentMetadata {
             subtitle: String::new(),
             author: String::new(),
             date: format_today_cn(),
+            version: String::new(),
+            organization: String::new(),
+            status: String::new(),
             show_cover: true,
             show_toc: true,
             toc_depth: 2,
             shift_headings: true,
+            lang: String::new(),
+            paper: String::new(),
+            margin: None,
+            chapter_break: None,
+            print_friendly: None,
+            title_mode: String::new(),
+            compact: None,
+            layout: PdfLayout::default(),
         }
     }
 }

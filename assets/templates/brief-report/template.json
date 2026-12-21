@@ -2,12 +2,12 @@
   "id": "brief-report",
   "name": "简洁汇报 / 纪要",
   "nameEn": "Brief Report / Minutes",
-  "description": "克制静雅的高密度简报版式：柔象牙纸白底色、默认无封面与衬线题头信息卡、低饱和黛青点缀、轻量细线表与温和提示框，适合周报、会议纪要与评审备忘。",
-  "descriptionEn": "Restrained high-density executive briefing layout: soft ivory paper, no cover by default with a serif memo card, muted slate-teal accents, thin-rule tables, and calm callouts for reports and minutes.",
+  "description": "黛青几何题头与细线表格，默认在首页直接进入正文，适合周报和会议纪要。",
+  "descriptionEn": "A teal geometric masthead and fine table rules for weekly reports and minutes. No separate cover by default.",
   "version": "1.2.0",
-  "author": "MD2Typst",
-  "tags": ["黛青简报", "无封面", "衬线题头", "会议纪要", "周报"],
-  "tagsEn": ["Slate Briefing", "No Cover", "Serif Header", "Minutes", "Weekly Report"],
+  "author": "PaperSail",
+  "tags": ["黛青题头", "连续排版", "会议纪要"],
+  "tagsEn": ["Teal", "Compact layout", "Minutes"],
   "entry": "template.typ",
   "defaults": {
     "showCover": false,
@@ -15,6 +15,41 @@
     "tocDepth": 2,
     "shiftHeadings": true,
     "reviewNavToQuote": false,
-    "mermaidTheme": "clean-slate"
+    "mermaidTheme": "clean-slate",
+    "chapterBreak": false,
+    "printFriendly": false,
+    "paper": "a4",
+    "margin": {
+      "top": "1.9cm",
+      "bottom": "1.9cm",
+      "left": "2.1cm",
+      "right": "2.1cm"
+    }
+  },
+  "labels": {
+    "toc": "目录",
+    "note": "要点",
+    "tip": "建议",
+    "important": "关键",
+    "warning": "提醒",
+    "caution": "风险",
+    "author": "编写：",
+    "date": "日期：",
+    "version": "版本：",
+    "organization": "单位：",
+    "status": "状态："
+  },
+  "labelsEn": {
+    "toc": "Table of Contents",
+    "note": "Note",
+    "tip": "Tip",
+    "important": "Important",
+    "warning": "Warning",
+    "caution": "Caution",
+    "author": "Author: ",
+    "date": "Date: ",
+    "version": "Version: ",
+    "organization": "Organization: ",
+    "status": "Status: "
   }
 }

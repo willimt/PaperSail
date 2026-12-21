@@ -74,7 +74,7 @@ const CATEGORIES: [SettingsCategory; 8] = [
     SettingsCategory {
         label: "更新与关于",
         icon: "\u{e946}",
-        keywords: "papersail 版本更新 github 仓库 打开仓库 版权 willimt 自动检查更新 更新清单地址 安装增量更新 立即重启 第三方许可 查看许可 updates about software updates check for updates automatically manifest url install update restart github repository copyright project open repository third-party licenses view licenses",
+        keywords: "papersail 版本更新 github 仓库 打开仓库 版权 willimt 自动检查更新 更新清单地址 安装增量更新 立即重启 跳过此版本 更新日志 发布说明 release notes skip version 第三方许可 查看许可 updates about software updates check for updates automatically manifest url install update restart github repository copyright project open repository third-party licenses view licenses",
     },
 ];
 

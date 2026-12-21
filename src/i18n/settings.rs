@@ -316,6 +316,18 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "当前平台暂不支持官方应用内增量更新，可前往 GitHub Releases 下载新版，或配置自定义更新源。" => {
             "Official in-app incremental updates are not yet available on this platform. Download updates from GitHub Releases or configure a custom feed."
         }
+        "每 24 小时检查一次，发现新版本时显示更新说明与下载链接。" => {
+            "Check every 24 hours. Shows release notes and download links when a new version is found."
+        }
+        "跳过此版本" => "Skip this version",
+        "取消跳过" => "Unskip",
+        "下载新版本" => "Download update",
+        "打开发布页" => "Open release page",
+        "查看发布页" => "Release notes page",
+        "该版本未附带更新说明，可前往发布页查看详情。" => {
+            "No release notes were included for this version. Open the release page for details."
+        }
+        "重启更新" => "Restart to update",
         _ => return None,
     })
 }

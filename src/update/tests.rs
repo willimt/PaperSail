@@ -100,6 +100,18 @@ impl Feed {
         files: &[(String, Vec<u8>)],
         format: u32,
     ) {
+        self.publish_with_metadata(layout, version, files, format, None, None);
+    }
+
+    fn publish_with_metadata(
+        &self,
+        layout: &ReleaseLayout,
+        version: &str,
+        files: &[(String, Vec<u8>)],
+        format: u32,
+        published_at: Option<&str>,
+        notes: Option<&str>,
+    ) {
         let mut table = self.replies.lock().unwrap();
         table.clear();
         let files = files
@@ -136,6 +148,8 @@ impl Feed {
             target: current_target().into(),
             version: version.into(),
             block_size: BLOCK,
+            published_at: published_at.map(str::to_owned),
+            notes: notes.map(str::to_owned),
             files,
         };
         table.insert("/manifest.json".into(), serde_json::to_vec(&m).unwrap());
@@ -669,4 +683,125 @@ fn rollback_falls_back_when_active_dir_is_corrupt_and_wait_env_round_trips() {
         Some((4242, Some(123456789)))
     );
     assert_eq!(parse_wait_env_value("4242"), Some((4242, None)));
+}
+
+#[test]
+fn manifest_preserves_optional_release_notes_and_published_date() {
+    let feed = Feed::local();
+    let files = test_payload_files(
+        &CURRENT,
+        b"exe".to_vec(),
+        b"pdfium".to_vec(),
+        b"vcrt".to_vec(),
+    );
+    feed.publish_with_metadata(
+        &CURRENT,
+        "1.9.0",
+        &files,
+        2,
+        Some("2026-12-21T08:00:00Z"),
+        Some("  ## Changes\n- Added release notes  "),
+    );
+    let rel = check_with_route(&feed.url, "1.8.0", Route::System)
+        .unwrap()
+        .unwrap();
+    assert_eq!(rel.published_at(), Some("2026-12-21"));
+    assert_eq!(rel.notes(), Some("## Changes\n- Added release notes"));
+
+    // Backward-compatible manifest without metadata fields still parses cleanly.
+    feed.publish(&CURRENT, "1.9.1", &files, 2);
+    let rel_plain = check_with_route(&feed.url, "1.8.0", Route::System)
+        .unwrap()
+        .unwrap();
+    assert_eq!(rel_plain.published_at(), None);
+    assert_eq!(rel_plain.notes(), None);
+}
+
+#[test]
+fn crash_rollback_tracks_health_respects_live_pid_and_reinstall_clears_failure() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    fs::write(root.join(CURRENT.executable), []).unwrap();
+    fs::write(root.join(CURRENT.marker), []).unwrap();
+    let store = root.join(CURRENT.store);
+
+    let feed = Feed::local();
+    let make_files = |tag: &[u8]| {
+        test_payload_files(&CURRENT, tag.to_vec(), b"pdfium".to_vec(), b"vcrt".to_vec())
+    };
+
+    // Install v1.1.0 and confirm it healthy.
+    feed.publish(&CURRENT, "1.1.0", &make_files(b"v1.1"), 2);
+    let r1 = check_with_route(&feed.url, "1.0.0", Route::System)
+        .unwrap()
+        .unwrap();
+    install(r1, root).unwrap();
+    let (v1_dir, _) = active_version(root).unwrap();
+    let v1_rev = v1_dir.file_name().unwrap().to_str().unwrap().to_owned();
+    assert!(load_launch_health(&store).is_some());
+    confirm_startup_healthy_at(&v1_dir);
+    assert!(load_launch_health(&store).is_none());
+
+    // Install v1.2.0 from root; rollback_revision must point to v1.1.0.
+    feed.publish(&CURRENT, "1.2.0", &make_files(b"v1.2"), 2);
+    let r2 = check_with_route(&feed.url, "1.1.0", Route::System)
+        .unwrap()
+        .unwrap();
+    install(r2, root).unwrap();
+    let (v2_dir, _) = active_version(root).unwrap();
+    let v2_rev = v2_dir.file_name().unwrap().to_str().unwrap().to_owned();
+    let health = load_launch_health(&store).unwrap();
+    assert_eq!(health.revision, v2_rev);
+    assert_eq!(health.rollback_revision.as_deref(), Some(v1_rev.as_str()));
+    assert_eq!(health.attempts, 0);
+
+    // Pruning must keep rollback_revision (v1.1.0) alongside active (v1.2.0).
+    prune_old_versions(root, root);
+    assert!(v1_dir.is_dir());
+    assert!(v2_dir.is_dir());
+
+    // Record 2 crashed attempts; while PID is alive, do not increment or roll back.
+    record_launch_attempt(root, &v2_rev, 1111, Some(10), |_, _| false);
+    assert_eq!(load_launch_health(&store).unwrap().attempts, 1);
+    record_launch_attempt(root, &v2_rev, 2222, Some(20), |pid, _| pid == 1111);
+    assert_eq!(load_launch_health(&store).unwrap().attempts, 1);
+    assert!(evaluate_launch_health(root, &v2_rev, |pid, _| pid == 1111));
+
+    // Once PID 1111 dies, record second failed attempt.
+    record_launch_attempt(root, &v2_rev, 3333, Some(30), |_, _| false);
+    assert_eq!(load_launch_health(&store).unwrap().attempts, 2);
+
+    // Still alive -> no rollback.
+    assert!(evaluate_launch_health(root, &v2_rev, |pid, _| pid == 3333));
+
+    // Dead after 2 unconfirmed attempts -> roll back to v1.1.0 and emit notice once.
+    assert!(!evaluate_launch_health(root, &v2_rev, |_, _| false));
+    assert!(load_launch_health(&store).is_none());
+    assert!(load_failed_revisions(&store).contains(&v2_rev));
+    assert_eq!(active_version(root).unwrap().1.version, "1.1.0");
+    assert_eq!(
+        active_launch_target(&root.join(CURRENT.executable), "1.0.0").as_deref(),
+        Some(v1_dir.join(CURRENT.executable).as_path())
+    );
+    let notice = take_rollback_notice_at(root).unwrap();
+    assert_eq!(notice.failed_version, "1.2.0");
+    assert_eq!(notice.rolled_back_to.as_deref(), Some("1.1.0"));
+    assert!(take_rollback_notice_at(root).is_none());
+
+    // Explicit reinstall clears v1.2.0 from failed revisions and activates it again.
+    let r2_again = check_with_route(&feed.url, "1.1.0", Route::System)
+        .unwrap()
+        .unwrap();
+    install(r2_again, &v1_dir).unwrap();
+    assert!(!load_failed_revisions(&store).contains(&v2_rev));
+    assert_eq!(active_version(root).unwrap().1.version, "1.2.0");
+    assert_eq!(
+        active_launch_target(&root.join(CURRENT.executable), "1.0.0").as_deref(),
+        Some(v2_dir.join(CURRENT.executable).as_path())
+    );
+
+    // Confirming healthy removes health file and prevents future rollback.
+    confirm_startup_healthy_at(&v2_dir);
+    assert!(load_launch_health(&store).is_none());
+    assert!(evaluate_launch_health(root, &v2_rev, |_, _| false));
 }

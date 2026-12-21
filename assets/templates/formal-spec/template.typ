@@ -1,341 +1,280 @@
-// =====================================================================
-// 正式规格书 / 手册
-// 宋体正文 + 黑体标题、小四 1.5 倍行距、首行缩进、标准三线表、双线封面
-// =====================================================================
+// MarkType Builtin Template: Formal Spec
+#let F-SONG = mt-font-song
+// Prefer a family with real bold faces for numbered headings.
+#let F-HEI = mt-font-sans
+#let F-MONO = mt-font-mono
+#let F-STRONG = mt-font-strong-song
+#let F-EMPH = mt-font-emph-song
 
-// ------------------------------ 字体 --------------------------------------
-#let F-LATIN = "Times New Roman"
-#let F-SONG = ("SimSun", "Noto Serif CJK SC", "Microsoft YaHei", "DengXian")
-#let F-HEI = ("SimHei", "Noto Sans CJK SC", "Microsoft YaHei", "DengXian")
-#let F-MONO = ("Consolas", "FangSong", "Microsoft YaHei", "Noto Sans CJK SC")
-#let F-BODY = (F-LATIN, ..F-SONG)
-#let F-HEAD = (F-LATIN, ..F-HEI)
+#let C-TITLE = mt-color("#142F50")
+#let C-ACCENT = mt-color("#2C5F8D")
+#let C-WASH = mt-color("#D3E1EF")
+#let C-PALE = mt-color("#F3F7FB")
+#let C-OUTLINE = mt-color("#354B65")
+#let C-CARD = mt-color("#F5F8FC")
+#let C-MUTED = mt-color("#506176")
+#let C-TABLE-RULE = mt-color("#263F5B")
+#let C-FAINT = mt-color("#CED9E4")
 
-// ------------------------------ 配色 --------------------------------------
-#let C-TITLE = rgb("#1F3A5F")
-#let C-MUTED = rgb("#595959")
-#let C-RULE = luma(0)
-#let C-FAINT = luma(205)
-#let C-SOFT = rgb("#F5F7FA")
+#let doc-title = "{{DOC_TITLE}}"
+#let doc-subtitle = "{{DOC_SUBTITLE}}"
+#let doc-author = "{{DOC_AUTHOR}}"
+#let doc-date = "{{DOC_DATE}}"
+#let doc-version = "{{DOC_VERSION}}"
+#let doc-org = "{{DOC_ORG}}"
+#let doc-status = "{{DOC_STATUS}}"
+#let revisions = {{REVISIONS}}
+#let show-cover = {{SHOW_COVER}}
+#let show-toc = {{SHOW_TOC}}
+#let toc-depth = {{TOC_DEPTH}}
 
-// ------------------------------ 字号与行距 --------------------------------
-// 小四 12pt；行框 1em + leading 12pt ≈ Word 中宋体 1.5 倍行距
-#let SZ-BODY = 12pt
-#let SZ-TBL = 10.5pt
-#let LEAD-BODY = 12pt
-#let MARGIN = 2.54cm
+#let mt-task(checked) = mt-checkbox(checked, accent: C-TITLE, border: mt-color("#8C95A2"))
 
-// ------------------------------ 仿粗 --------------------------------------
-// 宋体没有粗体字重，正文中的 **加粗** 用描边模拟；西文仍用 Times 真粗体
-#let RE-CJK = "[\\x{2E80}-\\x{9FFF}\\x{F900}-\\x{FAFF}\\x{FE10}-\\x{FE6F}\\x{FF00}-\\x{FF60}\\x{3000}-\\x{303F}\\x{2018}-\\x{201D}]"
-#let bd(body, fill: black) = text(weight: "bold", fill: fill, {
-  show regex(RE-CJK): it => text(stroke: (thickness: 0.026em, paint: fill), it)
-  body
-})
-
-// ------------------------------ 提示框 ------------------------------------
-#let callout(kind: "note", title: none, body) = {
-  let palette = (
-    note: (rgb("#1F3A5F"), rgb("#F3F6FA"), "说明"),
-    tip: (rgb("#2E6B3F"), rgb("#F2F8F4"), "提示"),
-    important: (rgb("#5B3A8C"), rgb("#F6F3FA"), "重要"),
-    warning: (rgb("#9A5B00"), rgb("#FCF7EE"), "注意"),
-    caution: (rgb("#9B1C1C"), rgb("#FCF2F2"), "警告"),
-  )
-  let (accent, bg, label) = palette.at(kind, default: palette.at("note"))
-  if title != none { label = title }
-  block(
-    width: 100%, above: 14pt, below: 14pt, breakable: true,
-    fill: bg, stroke: (left: 2.5pt + accent),
-    inset: (left: 14pt, right: 12pt, y: 10pt),
-    {
-      set par(first-line-indent: 0pt, leading: 9pt, spacing: 8pt, justify: true)
-      set text(size: 11pt)
-      block(above: 0pt, below: 6pt, sticky: true, text(font: F-HEAD, size: 11pt, fill: accent)[#label])
-      body
-    },
-  )
-}
-
-// ------------------------------ 页眉页脚 ----------------------------------
-#let page-header(title, subtitle) = {
-  set par(first-line-indent: 0pt, leading: 0pt, justify: false)
-  set text(font: F-BODY, size: 9pt, fill: C-MUTED, top-edge: "cap-height", bottom-edge: "baseline")
-  stack(
-    spacing: 5pt,
-    grid(
-      columns: (1fr, auto),
-      align: (left + bottom, right + bottom),
-      subtitle,
-      text(font: F-HEAD, size: 9.5pt, fill: black)[#title],
-    ),
-    line(length: 100%, stroke: 0.6pt + C-RULE),
-  )
-}
-
-#let page-footer(style) = context {
-  set par(first-line-indent: 0pt)
-  set text(font: F-BODY, size: 10pt)
-  align(center, counter(page).display(style))
-}
-
-// ------------------------------ 目录条目 ----------------------------------
-#let toc-entry(it) = context {
-  let lvl = it.level
-  let el = it.element
-  let num = if el.numbering != none {
-    numbering(el.numbering, ..counter(heading).at(el.location()))
-  } else { none }
-  let pad = (0em, 2em, 4em, 6em).at(calc.min(lvl, 4) - 1)
-  let num-w = (2.2em, 2.8em, 3.6em, 4.2em).at(calc.min(lvl, 4) - 1)
-  let pg = counter(page).at(el.location()).first()
-  block(
-    above: if lvl == 1 { 11pt } else { 6pt },
-    below: 0pt,
-    width: 100%,
-    link(el.location(), {
-      set par(leading: 0pt, first-line-indent: 0pt, justify: false)
-      set text(size: if lvl == 1 { 12pt } else { 11pt }, font: if lvl == 1 { F-HEAD } else { F-BODY })
-      grid(
-        columns: (auto, 1fr, auto),
-        column-gutter: 4pt,
-        align: (left + bottom, left + bottom, right + bottom),
-        { h(pad); box(width: num-w, num); el.body },
-        box(width: 100%, repeat(text(fill: luma(140))[.], gap: 2.5pt)),
-        str(pg),
+#set document(title: doc-title, author: mt-authors(doc-author))
+#set page(
+  paper: mt-paper,
+  margin: mt-page-margin,
+  binding: if mt-duplex { left } else { auto },
+  header: context {
+    let role = mt-page-role()
+    if role != "cover" and mt-header != "none" and not mt-compact-title-page() {
+      set text(font: F-HEI, size: 8.5pt, fill: C-MUTED)
+      block(
+        width: 100%,
+        below: 4pt,
+        stroke: (bottom: 0.6pt + C-FAINT),
+        inset: (bottom: 6pt),
+        mt-running-head(doc-title, doc-date, role),
       )
-    }),
-  )
-}
-
-// ------------------------------ 封面 --------------------------------------
-#let double-rule(top-heavy: true) = stack(
-  spacing: 2.5pt,
-  line(length: 100%, stroke: (if top-heavy { 2.2pt } else { 0.6pt }) + C-TITLE),
-  line(length: 100%, stroke: (if top-heavy { 0.6pt } else { 2.2pt }) + C-TITLE),
+    }
+  },
+  footer: {
+    set align(center)
+    set text(font: F-SONG, size: 9pt, fill: C-MUTED)
+    context if mt-page-role() == "body" and mt-page-numbers != false {
+      [— #counter(page).display("1") —]
+    } else {
+      mt-page-number()
+    }
+  },
 )
 
-#let cover-page(title, subtitle, author, date) = page(
-  header: none, footer: none,
-  margin: (x: 3cm, top: 3.2cm, bottom: 3cm),
-)[
-  #set par(first-line-indent: 0pt, justify: false, leading: 10pt)
-  #double-rule(top-heavy: true)
-  #v(1fr)
-  #align(center)[
-    #block(width: 100%)[
-      #set par(leading: 14pt)
-      #text(font: F-HEAD, size: 24pt, fill: C-TITLE, tracking: 0.02em)[#title]
-    ]
-    #if subtitle != [] [
-      #v(20pt)
-      #text(font: F-HEAD, size: 15pt, fill: C-MUTED, tracking: 0.08em)[#subtitle]
-    ]
-  ]
-  #v(1.1fr)
-  #let rows = ()
-  #if author != [] { rows.push(("编制单位", author)) }
-  #if date != [] { rows.push(("编制日期", date)) }
-  #if rows.len() > 0 {
-    align(center, grid(
-      columns: (auto, 6.5cm),
-      column-gutter: 10pt,
-      row-gutter: 18pt,
-      align: (right + bottom, center + bottom),
-      ..rows.map(((label, value)) => (
-        text(font: F-HEAD, size: 13pt)[#label：],
-        box(
-          width: 100%, inset: (bottom: 5pt),
-          stroke: (bottom: 0.6pt + black),
-          text(font: F-BODY, size: 13pt)[#value],
-        ),
-      )).flatten(),
-    ))
-  }
-  #v(0.9fr)
-  #double-rule(top-heavy: false)
-]
+#set text(font: F-SONG, size: 11.5pt, fill: if mt-print { black } else { mt-color("#18212D") }, lang: "{{DOC_LANG}}")
+#set par(leading: mt-density(0.85em), spacing: mt-density(1.0em), justify: true)
+#set heading(numbering: mt-heading-numbering(pattern: "1.1.1", depth: 3, accent: C-ACCENT))
+#show strong: set text(font: F-STRONG)
+#show emph: set text(font: F-EMPH)
 
-// ------------------------------ 文档装配 ----------------------------------
-#let doc(
-  title: [],
-  subtitle: [],
-  author: [],
-  date: [],
-  show-cover: true,
-  show-toc: true,
-  toc-depth: 2,
+#show heading: it => {
+  set text(font: F-HEI, fill: if it.level > 3 { C-MUTED } else { C-TITLE })
+  set par(first-line-indent: 0em)
+  let major = it.level == 1
+  block(width: 100%, above: mt-density(if major { 24pt } else { 17pt }),
+    below: mt-density(if major { 14pt } else { 10pt }), sticky: true,
+    stroke: if major { (bottom: 0.65pt + C-FAINT) },
+    inset: if major { (bottom: 9pt) } else { 0pt }, it)
+}
+#show heading.where(level: 1): it => {
+  mt-chapter-start(it)
+  set text(size: if mt-compact { 15pt } else { 17pt }, weight: "bold")
+  it
+}
+#show heading.where(level: 2): set text(size: 13.5pt, weight: "bold")
+#show heading.where(level: 3): set text(size: 11.5pt, weight: "bold")
+#show heading.where(level: 4): set text(size: 11.5pt, weight: "regular")
+#show heading.where(level: 5): set text(size: 11pt, weight: "regular", fill: C-MUTED)
+#show heading.where(level: 6): set text(size: 11pt, weight: "regular", fill: C-MUTED)
+
+#show raw.where(block: false): set text(font: F-MONO, size: 9.5pt, fill: black)
+#show raw.where(block: false): it => mt-inline-code(it, mt-color("#F2F4F7"), radius: 2pt)
+#show raw.where(block: true): it => block(
+  width: 100%,
+  above: 1em,
+  below: 1.05em,
+  fill: C-CARD,
+  stroke: (top: 0.6pt + C-FAINT, bottom: 0.6pt + C-FAINT),
+  inset: (x: 12pt, y: 10pt),
+  breakable: true,
+  text(
+    font: F-MONO,
+    size: 9.2pt,
+    fill: black,
+    mt-code-block(it, C-MUTED, label-font: F-HEI),
+  ),
+)
+
+// External and internal anchor links are colored and underlined so they survive
+// printing in grayscale. TOC entries link to page locations and keep body ink.
+#show link: it => if type(it.dest) in (str, label) {
+  underline(stroke: 0.4pt + C-TITLE, offset: 2pt, text(fill: C-TITLE, it))
+} else { it }
+
+#show quote: it => block(
+  width: 100%,
+  above: 1em,
+  below: 1.05em,
+  inset: (left: 12pt, y: 4pt),
+  stroke: (left: 2pt + C-TITLE),
+  {
+    set par(first-line-indent: 0em)
+    text(fill: C-MUTED, it.body)
+  },
+)
+
+#set highlight(fill: mt-color("#FFF0A5"))
+#set line(stroke: 0.5pt + C-FAINT)
+
+// Standard engineering three-line table (标准三线表), closing cleanly across page breaks.
+#set table(
+  stroke: (x, y) => if y == 0 { (top: 1.15pt + C-TABLE-RULE, bottom: 0.65pt + C-TABLE-RULE) },
+  inset: (x: if mt-paper == "a5" { 4pt } else { 7pt }, y: mt-density(6.5pt)),
+)
+#show table: set text(size: if mt-paper == "a5" { 9.8pt } else { 10.5pt })
+#let mt-table-head-style = (font: F-HEI, weight: "bold", fill: C-TITLE)
+#show table.cell.where(y: 0): set text(..mt-table-head-style)
+#show table: block.with(above: 1.05em, below: 1.15em, stroke: (bottom: 1.2pt + C-TABLE-RULE), breakable: true)
+
+#show figure.caption: set text(font: F-HEI, size: 9.5pt, fill: C-MUTED)
+#set footnote.entry(separator: line(length: 30%, stroke: 0.5pt + C-TABLE-RULE), gap: 0.5em)
+#show footnote.entry: set text(size: 9pt)
+#show footnote.entry: set par(first-line-indent: 0em)
+#show list: set par(first-line-indent: 0em)
+#show enum: set par(first-line-indent: 0em)
+#show terms: set par(first-line-indent: 0em)
+
+#set outline.entry(fill: repeat[ #text(fill: mt-color("#92A4B8"))[.] ])
+#show outline.entry: it => mt-outline-entry(it, F-HEI, C-TITLE, C-OUTLINE)
+
+#let callout(kind: "note", title: none, body) = mt-callout-box(
+  kind,
   body,
-) = {
-  set document(title: title)
-  set page(
-    paper: "a4",
-    margin: MARGIN,
-    header-ascent: 35%,
-    header: context {
-      if show-cover or counter(page).get().first() > 1 {
-        page-header(title, subtitle)
-      }
-    },
-    footer: page-footer("1"),
-  )
+  title: title,
+  palette: (
+    note: (mt-color("#1F3A5F"), mt-color("#F3F6FA")),
+    tip: (mt-color("#2E6B3F"), mt-color("#F2F8F4")),
+    important: (mt-color("#5B3A8C"), mt-color("#F6F3FA")),
+    warning: (mt-color("#9A5B00"), mt-color("#FCF7EE")),
+    caution: (mt-color("#9B1C1C"), mt-color("#FCF2F2")),
+  ),
+  label-font: F-HEI,
+  label-size: 10pt,
+  radius: 0pt,
+  inset: (left: 13pt, right: 11pt, y: 9pt),
+  above: 12pt,
+  below: 12pt,
+)
 
-  set text(font: F-BODY, size: SZ-BODY, lang: "zh", region: "cn",
-    top-edge: 0.8em, bottom-edge: 0.2em)
-  set par(leading: LEAD-BODY, spacing: LEAD-BODY, justify: true,
-    first-line-indent: (amount: 2em, all: true), linebreaks: "optimized")
-  set heading(numbering: "1.1")
-
-  show strong: it => bd(it.body)
-  show emph: it => text(font: ("Times New Roman", "KaiTi", ..F-SONG), it.body)
-  show link: it => text(fill: C-TITLE, it)
-
-  set footnote.entry(
-    separator: line(length: 30%, stroke: 0.5pt + C-RULE),
-    clearance: 8pt,
-  )
-  show footnote.entry: it => {
-    set text(font: F-BODY, size: 9.5pt, fill: C-MUTED)
-    set par(first-line-indent: 0pt, leading: 6pt)
-    it
-  }
-
-  // ------------------------------ 标题 --------------------------------
-  // 黑体标题，自带视觉重量，无需仿粗
-  show heading: it => {
-    let i = calc.min(it.level, 4) - 1
-    let sz = (16pt, 14pt, 12pt, 12pt).at(i)
-    let above = (26pt, 20pt, 15pt, 12pt).at(i)
-    let below = (16pt, 12pt, 10pt, 8pt).at(i)
-    block(width: 100%, above: above, below: below, sticky: true, {
-      set text(font: F-HEAD, size: sz, fill: black, top-edge: 0.8em, bottom-edge: 0.2em)
-      set par(leading: 6pt, first-line-indent: 0pt, justify: false)
-      if it.numbering != none {
-        counter(heading).display(it.numbering)
-        h(0.9em)
-      }
-      it.body
-    })
-  }
-
-  // ------------------------------ 代码 --------------------------------
-  show raw.where(block: false): it => box(
-    fill: luma(242), inset: (x: 3pt), outset: (y: 2.5pt), radius: 1.5pt,
-    text(font: F-MONO, size: 10.5pt, it),
-  )
-  show raw.where(block: true): it => block(
-    width: 100%, above: 12pt, below: 14pt, breakable: true,
-    fill: luma(248), stroke: (left: 2pt + luma(170), rest: 0.4pt + luma(215)),
-    inset: (left: 12pt, right: 10pt, y: 9pt),
-    {
-      set par(leading: 6pt, spacing: 0pt, first-line-indent: 0pt, justify: false)
-      set text(font: F-MONO, size: 9.5pt)
-      it
-    },
-  )
-
-  // ------------------------------ 列表 --------------------------------
-  set list(indent: 2em, body-indent: 0.6em, tight: true, marker: ([•], [◦], [▪]))
-  set enum(indent: 2em, body-indent: 0.6em, tight: true)
-  show list: set par(first-line-indent: 0pt, spacing: LEAD-BODY)
-  show enum: set par(first-line-indent: 0pt, spacing: LEAD-BODY)
-
-  // ------------------------------ 引用 --------------------------------
-  show quote.where(block: true): it => block(
-    width: 100%, above: 14pt, below: 14pt, breakable: true,
-    fill: C-SOFT, stroke: (left: 2.5pt + C-TITLE),
-    inset: (left: 14pt, right: 12pt, y: 10pt),
-    {
-      set par(first-line-indent: 0pt, leading: 9pt, spacing: 8pt, justify: true)
-      set text(size: 11pt)
-      it.body
-    },
-  )
-
-  // ------------------------------ 三线表 ------------------------------
-  // 顶线、底线 1.2pt；表头线 0.6pt；行间极细浅灰辅助线便于阅读多行单元格
-  set table.cell(breakable: false)
-  set table.hline(stroke: 0.6pt + C-RULE)
-  set table(
-    inset: (x: 6pt, y: 5pt),
-    stroke: (x, y) => (
-      top: if y == 0 { 1.2pt + C-RULE } else if y > 1 { 0.3pt + C-FAINT } else { none },
-      bottom: if y == 0 { 0.6pt + C-RULE } else { none },
-    ),
-  )
-  show table: it => {
-    set text(size: SZ-TBL, top-edge: 0.8em, bottom-edge: 0.2em)
-    set par(leading: 5.5pt, spacing: 0pt, first-line-indent: 0pt,
-      justify: false, linebreaks: "simple")
-    show table.cell.where(y: 0): set text(font: F-HEAD)
-    block(
-      width: 100%, above: 14pt, below: 18pt, breakable: true,
-      stroke: (bottom: 1.2pt + C-RULE),
-      it,
-    )
-  }
-
-  // ------------------------------ 居中图表 ----------------------------
-  show figure: it => block(width: 100%, above: 14pt, below: 18pt, breakable: false, align(center, it.body))
-
-  // ------------------------------ 封面 --------------------------------
-  if show-cover {
-    cover-page(title, subtitle, author, date)
-  } else {
-    block(width: 100%, above: 0pt, below: 20pt)[
-      #set par(first-line-indent: 0pt, leading: 8pt, justify: false)
-      #align(center)[
-        #text(font: F-HEAD, size: 20pt, fill: C-TITLE)[#title]
-        #if subtitle != [] [ \ #v(4pt) #text(font: F-HEAD, size: 13pt, fill: C-MUTED)[#subtitle] ]
-        #if author != [] or date != [] [
-          \ #v(4pt) #text(size: 10.5pt, fill: C-MUTED)[#author#if author != [] and date != [] [　　]#date]
-        ]
-      ]
-      #v(10pt)
-      #double-rule(top-heavy: true)
-    ]
-  }
-
-  // ------------------------------ 目录 --------------------------------
-  if show-toc {
-    if show-cover {
-      counter(page).update(1)
-      page(footer: page-footer("I"))[
-        #v(12pt)
-        #align(center, text(font: F-HEAD, size: 16pt, tracking: 1em)[目录])
-        #v(20pt)
-        #show outline.entry: toc-entry
-        #outline(title: none, depth: toc-depth)
-      ]
-    } else {
-      block(
-        width: 100%, above: 0pt, below: 18pt,
-        fill: C-SOFT, stroke: 0.5pt + C-FAINT,
-        inset: (x: 14pt, y: 10pt),
-      )[
-        #set par(first-line-indent: 0pt)
-        #text(font: F-HEAD, size: 11pt, fill: C-TITLE)[目录]
-        #v(6pt)
-        #show outline.entry: toc-entry
-        #outline(title: none, depth: toc-depth)
-      ]
+#if show-cover [
+  #let head = block(width: 100%, height: 6pt,
+    stroke: (top: 2.4pt + C-TITLE, bottom: 0.65pt + C-ACCENT))
+  #let title(w, factor) = {
+    set align(center)
+    let display = calc.min(29pt, calc.max(21pt, w / 14)) * factor
+    set par(leading: 0.48 * display)
+    mt-balanced-title(text(font: F-HEI, size: display, weight: "bold", fill: C-TITLE, doc-title))
+    if doc-subtitle != "" {
+      v(16pt)
+      set par(leading: 0.65em)
+      mt-balanced-title(text(font: F-SONG, size: 13pt, fill: C-MUTED, doc-subtitle))
     }
   }
-
-  if show-cover {
-    counter(page).update(1)
+  // An exploded axonometric drawing, scaled to the available cover area.
+  #let blueprint(w, h) = {
+    let u = calc.min(h / 12, w / 24)
+    let point(x, y) = (w / 2 + x * u, h / 2 + y * u)
+    let rule(a, b, paint, thickness: 0.55pt, dash: "solid") = place(top + left,
+      line(start: a, end: b, stroke: (paint: paint, thickness: thickness, dash: dash)))
+    let sheet(x, y, r, fill, color) = place(top + left,
+      polygon(point(x - r, y), point(x, y - r/2), point(x + r, y), point(x, y + r/2),
+        fill: fill, stroke: 0.85pt + color))
+    for s in (-1, 1) {
+      rule(point(-10, s * 5), point(10, -s * 5), C-FAINT)
+      rule(point(5 * s, -4.5), point(5 * s, 4.5), C-ACCENT, dash: "dashed")
+    }
+    rule(point(0, -6), point(0, 6), C-FAINT)
+    for level in (2.5, 0, -2.5) {
+      let blue = if level == 0 { C-TITLE } else { C-ACCENT }
+      let wash = if mt-print { white } else if level == 0 {
+        C-WASH
+      } else { C-PALE }
+      sheet(0, level, 5, wash, blue)
+      for i in range(1, 5) {
+        for s in (-1, 1) {
+          rule(point(s * (i - 5), level - i/2), point(s * i, level + (5 - i)/2), C-FAINT)
+        }
+      }
+    }
+    sheet(0, -2.5, 1.95, if mt-print { C-FAINT } else { C-TITLE }, C-TITLE)
+    for x in (-5, 5) {
+      for y in (-2.5, 0, 2.5) {
+        let (px, py) = point(x, y)
+        place(top + left, dx: px - 1.9pt, dy: py - 1.9pt, circle(radius: 1.9pt, fill: C-ACCENT))
+      }
+    }
   }
-  body
+  #let fields = (
+    (if mt-lang == "zh" { "文档编号：" } else { "Document ID: " }, mt-document-id),
+    (mt-labels.organization, doc-org), (mt-labels.author, doc-author),
+    (mt-labels.version, doc-version), (mt-labels.status, doc-status), (mt-labels.date, doc-date),
+  ).filter(pair => pair.last() != "")
+  #let credits = block(width: 100%, inset: (bottom: 28pt), stroke: (bottom: 1.15pt + C-TITLE), {
+    if fields.len() > 0 {
+      align(center, grid(
+        columns: (auto, auto), column-gutter: 14pt, row-gutter: 10pt, align: (right, left),
+        ..fields.map(pair => (
+          text(font: F-HEI, size: 10pt, fill: C-MUTED, pair.first()),
+          text(font: F-HEI, size: 11pt, fill: C-TITLE, mt-wrap-ids(pair.last())),
+        )).flatten()
+      ))
+    }
+  })
+  #mt-cover(head, title, blueprint, credits, aspect: 0.39, art-first: true)
+  #pagebreak(weak: true)
+]
+
+// The optional history and TOC form one continuous Roman-numbered section.
+#if revisions.len() > 0 [
+  #mt-front-start
+  #counter(page).update(1)
+  #let zh = mt-lang == "zh"
+  #block(sticky: true, below: 14pt, text(
+    font: F-HEI, size: 15pt, weight: "bold", fill: C-TITLE,
+    if zh { "修订记录" } else { "Revision history" },
+  ))
+  #let labels = if zh { ("版本", "日期", "修订人", "修订说明") } else {
+    ("Version", "Date", "Author", "Changes")
+  }
+  #table(
+    columns: (16%, 74pt, 18%, 1fr),
+    inset: (x: 5pt, y: 5.5pt),
+    align: left,
+    table.header(..labels),
+    ..revisions.flatten(),
+  )
+  #pagebreak(weak: true)
+]
+
+#if show-toc [
+  #context if query(heading.where(outlined: true)).any(h => h.level <= toc-depth) [
+    #if revisions.len() == 0 [
+      #mt-front-start
+      #counter(page).update(1)
+    ]
+    #outline(title: text(font: F-HEI, size: 19pt, weight: "bold")[{{TOC_TITLE}}], depth: toc-depth, indent: auto)
+    #pagebreak()
+  ]
+]
+
+// An empty body must not reset the final revision page to Arabic 1.
+#if {{HAS_BODY}} or revisions.len() == 0 {
+  mt-body-start
+  counter(page).update(1)
+  if mt-compact {
+    mt-title-block(doc-title, doc-subtitle, (mt-document-id, doc-org, doc-author, doc-version, doc-status, doc-date), F-HEI, C-TITLE, centered: true)
+  }
 }
 
-#show: doc.with(
-  title: [$title$],
-  subtitle: [$subtitle$],
-  author: [$author$],
-  date: [$date$],
-  show-cover: $show_cover$,
-  show-toc: $show_toc$,
-  toc-depth: $toc_depth$,
-)
+// Chinese formal documents indent every paragraph by two characters.
+#set par(first-line-indent: (amount: 2em, all: true)) if mt-lang == "zh"
 
-$body$
+{{BODY}}

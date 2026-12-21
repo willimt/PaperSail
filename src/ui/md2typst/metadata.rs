@@ -176,6 +176,341 @@ pub(super) fn render(
                     }),
                 ),
         );
+        let is_compact = meta.compact == Some(true);
+        let is_spacious = !is_compact && meta.layout.spacious;
+        let is_standard = !is_compact && !is_spacious;
+        let is_mono = meta.layout.monochrome;
+        let is_color_print = !is_mono && meta.print_friendly == Some(true);
+        let is_screen_color = !is_mono && !is_color_print;
+        let cur_paper = meta.paper.clone();
+        let cur_chapter_break = meta.chapter_break;
+        let cur_header = meta.layout.header.clone();
+        let cur_num_figs = meta.layout.number_figures;
+        let cur_duplex = meta.layout.duplex;
+        let cur_wrap_code = meta.layout.wrap_code.unwrap_or(true);
+        let cur_line_numbers = meta.layout.line_numbers;
+        let cur_code_lang = meta.layout.code_language.unwrap_or(true);
+
+        let opt_group = |label: &'static str, buttons: Vec<gpui::Stateful<Div>>| {
+            let mut row = div().flex().flex_wrap().items_center().gap(px(5.)).child(
+                div()
+                    .w(px(76.))
+                    .flex_none()
+                    .text_size(gpui::rems(12. / 16.))
+                    .text_color(rgb(c.muted))
+                    .child(tr(label)),
+            );
+            for btn in buttons {
+                row = row.child(btn);
+            }
+            row
+        };
+
+        root = root.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .pt(px(6.))
+                .child(opt_group(
+                    "排版密度",
+                    vec![
+                        ui_button("density-compact", tr("紧凑"), is_compact, c).on_click(
+                            cx.listener(|w, _, _, cx| {
+                                if let Some(q) = w.queue.get_mut(w.selected) {
+                                    q.metadata.compact = Some(true);
+                                    q.metadata.layout.spacious = false;
+                                }
+                                cx.notify();
+                            }),
+                        ),
+                        ui_button("density-standard", tr("标准"), is_standard, c).on_click(
+                            cx.listener(|w, _, _, cx| {
+                                if let Some(q) = w.queue.get_mut(w.selected) {
+                                    q.metadata.compact = Some(false);
+                                    q.metadata.layout.spacious = false;
+                                }
+                                cx.notify();
+                            }),
+                        ),
+                        ui_button("density-spacious", tr("宽松"), is_spacious, c).on_click(
+                            cx.listener(|w, _, _, cx| {
+                                if let Some(q) = w.queue.get_mut(w.selected) {
+                                    q.metadata.compact = Some(false);
+                                    q.metadata.layout.spacious = true;
+                                }
+                                cx.notify();
+                            }),
+                        ),
+                    ],
+                ))
+                .child(opt_group(
+                    "色彩模式",
+                    vec![
+                        ui_button("color-screen", tr("屏幕彩色"), is_screen_color, c).on_click(
+                            cx.listener(|w, _, _, cx| {
+                                if let Some(q) = w.queue.get_mut(w.selected) {
+                                    q.metadata.print_friendly = Some(false);
+                                    q.metadata.layout.monochrome = false;
+                                }
+                                cx.notify();
+                            }),
+                        ),
+                        ui_button("color-print", tr("彩色打印"), is_color_print, c).on_click(
+                            cx.listener(|w, _, _, cx| {
+                                if let Some(q) = w.queue.get_mut(w.selected) {
+                                    q.metadata.print_friendly = Some(true);
+                                    q.metadata.layout.monochrome = false;
+                                }
+                                cx.notify();
+                            }),
+                        ),
+                        ui_button("color-mono", tr("黑白灰度"), is_mono, c).on_click(cx.listener(
+                            |w, _, _, cx| {
+                                if let Some(q) = w.queue.get_mut(w.selected) {
+                                    q.metadata.print_friendly = Some(true);
+                                    q.metadata.layout.monochrome = true;
+                                }
+                                cx.notify();
+                            },
+                        )),
+                    ],
+                ))
+                .child(opt_group(
+                    "纸张规格",
+                    vec![
+                        ui_button("paper-auto", tr("自动"), cur_paper.is_empty(), c).on_click(
+                            cx.listener(|w, _, _, cx| {
+                                if let Some(q) = w.queue.get_mut(w.selected) {
+                                    q.metadata.paper.clear();
+                                }
+                                cx.notify();
+                            }),
+                        ),
+                        ui_button("paper-a4", "A4", cur_paper == "a4", c).on_click(cx.listener(
+                            |w, _, _, cx| {
+                                if let Some(q) = w.queue.get_mut(w.selected) {
+                                    q.metadata.paper = "a4".into();
+                                }
+                                cx.notify();
+                            },
+                        )),
+                        ui_button("paper-a5", "A5", cur_paper == "a5", c).on_click(cx.listener(
+                            |w, _, _, cx| {
+                                if let Some(q) = w.queue.get_mut(w.selected) {
+                                    q.metadata.paper = "a5".into();
+                                }
+                                cx.notify();
+                            },
+                        )),
+                        ui_button("paper-letter", "Letter", cur_paper == "us-letter", c).on_click(
+                            cx.listener(|w, _, _, cx| {
+                                if let Some(q) = w.queue.get_mut(w.selected) {
+                                    q.metadata.paper = "us-letter".into();
+                                }
+                                cx.notify();
+                            }),
+                        ),
+                    ],
+                ))
+                .child(
+                    div().flex().pt(px(2.)).child(
+                        ui_button(
+                            "meta-toggle-adv",
+                            if win.show_advanced_options {
+                                tr("收起更多排版与文档项 ▾")
+                            } else {
+                                tr("展开更多排版与文档项 ▸")
+                            },
+                            false,
+                            c,
+                        )
+                        .on_click(cx.listener(|w, _, _, cx| {
+                            w.show_advanced_options = !w.show_advanced_options;
+                            cx.notify();
+                        })),
+                    ),
+                ),
+        );
+
+        if win.show_advanced_options {
+            root = root.child(
+                div()
+                    .p(px(10.))
+                    .rounded(px(5.))
+                    .border_1()
+                    .border_color(rgb(c.line))
+                    .bg(rgb(c.panel))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .grid()
+                            .grid_cols(2)
+                            .gap(px(10.))
+                            .child(field_box("单位 / 组织", &win.organization_input))
+                            .child(field_box("版本", &win.version_input))
+                            .child(field_box("状态", &win.status_input))
+                            .child(field_box("文档编号", &win.document_id_input)),
+                    )
+                    .child(field_box("页边距", &win.margin_input))
+                    .child(opt_group(
+                        "章节分页",
+                        vec![
+                            ui_button("ch-auto", tr("自动"), cur_chapter_break.is_none(), c)
+                                .on_click(cx.listener(|w, _, _, cx| {
+                                    if let Some(q) = w.queue.get_mut(w.selected) {
+                                        q.metadata.chapter_break = None;
+                                    }
+                                    cx.notify();
+                                })),
+                            ui_button("ch-new", tr("每章换页"), cur_chapter_break == Some(true), c)
+                                .on_click(cx.listener(|w, _, _, cx| {
+                                    if let Some(q) = w.queue.get_mut(w.selected) {
+                                        q.metadata.chapter_break = Some(true);
+                                    }
+                                    cx.notify();
+                                })),
+                            ui_button(
+                                "ch-flow",
+                                tr("连续排版"),
+                                cur_chapter_break == Some(false),
+                                c,
+                            )
+                            .on_click(cx.listener(|w, _, _, cx| {
+                                if let Some(q) = w.queue.get_mut(w.selected) {
+                                    q.metadata.chapter_break = Some(false);
+                                }
+                                cx.notify();
+                            })),
+                        ],
+                    ))
+                    .child(opt_group(
+                        "页眉内容",
+                        vec![
+                            ui_button(
+                                "hdr-auto",
+                                tr("自动"),
+                                cur_header.is_empty() || cur_header == "auto",
+                                c,
+                            )
+                            .on_click(cx.listener(|w, _, _, cx| {
+                                if let Some(q) = w.queue.get_mut(w.selected) {
+                                    q.metadata.layout.header = "auto".into();
+                                }
+                                cx.notify();
+                            })),
+                            ui_button("hdr-title", tr("标题"), cur_header == "title", c).on_click(
+                                cx.listener(|w, _, _, cx| {
+                                    if let Some(q) = w.queue.get_mut(w.selected) {
+                                        q.metadata.layout.header = "title".into();
+                                    }
+                                    cx.notify();
+                                }),
+                            ),
+                            ui_button("hdr-chapter", tr("章节"), cur_header == "chapter", c)
+                                .on_click(cx.listener(|w, _, _, cx| {
+                                    if let Some(q) = w.queue.get_mut(w.selected) {
+                                        q.metadata.layout.header = "chapter".into();
+                                    }
+                                    cx.notify();
+                                })),
+                            ui_button("hdr-date", tr("日期"), cur_header == "date", c).on_click(
+                                cx.listener(|w, _, _, cx| {
+                                    if let Some(q) = w.queue.get_mut(w.selected) {
+                                        q.metadata.layout.header = "date".into();
+                                    }
+                                    cx.notify();
+                                }),
+                            ),
+                            ui_button("hdr-none", tr("关闭"), cur_header == "none", c).on_click(
+                                cx.listener(|w, _, _, cx| {
+                                    if let Some(q) = w.queue.get_mut(w.selected) {
+                                        q.metadata.layout.header = "none".into();
+                                    }
+                                    cx.notify();
+                                }),
+                            ),
+                        ],
+                    ))
+                    .child(opt_group(
+                        "图表编号",
+                        vec![
+                            ui_button("fig-auto", tr("自动"), cur_num_figs.is_none(), c).on_click(
+                                cx.listener(|w, _, _, cx| {
+                                    if let Some(q) = w.queue.get_mut(w.selected) {
+                                        q.metadata.layout.number_figures = None;
+                                    }
+                                    cx.notify();
+                                }),
+                            ),
+                            ui_button("fig-on", tr("开启"), cur_num_figs == Some(true), c)
+                                .on_click(cx.listener(|w, _, _, cx| {
+                                    if let Some(q) = w.queue.get_mut(w.selected) {
+                                        q.metadata.layout.number_figures = Some(true);
+                                    }
+                                    cx.notify();
+                                })),
+                            ui_button("fig-off", tr("关闭"), cur_num_figs == Some(false), c)
+                                .on_click(cx.listener(|w, _, _, cx| {
+                                    if let Some(q) = w.queue.get_mut(w.selected) {
+                                        q.metadata.layout.number_figures = Some(false);
+                                    }
+                                    cx.notify();
+                                })),
+                        ],
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                toggle_pill("opt-duplex", "双面装订留白", cur_duplex, c).on_click(
+                                    cx.listener(|w, _, _, cx| {
+                                        if let Some(q) = w.queue.get_mut(w.selected) {
+                                            q.metadata.layout.duplex = !q.metadata.layout.duplex;
+                                        }
+                                        cx.notify();
+                                    }),
+                                ),
+                            )
+                            .child(
+                                toggle_pill("opt-wrap-code", "代码自动折行", cur_wrap_code, c)
+                                    .on_click(cx.listener(|w, _, _, cx| {
+                                        if let Some(q) = w.queue.get_mut(w.selected) {
+                                            let cur = q.metadata.layout.wrap_code.unwrap_or(true);
+                                            q.metadata.layout.wrap_code = Some(!cur);
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                toggle_pill("opt-line-nums", "代码显示行号", cur_line_numbers, c)
+                                    .on_click(cx.listener(|w, _, _, cx| {
+                                        if let Some(q) = w.queue.get_mut(w.selected) {
+                                            q.metadata.layout.line_numbers =
+                                                !q.metadata.layout.line_numbers;
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                toggle_pill("opt-code-lang", "代码显示语言", cur_code_lang, c)
+                                    .on_click(cx.listener(|w, _, _, cx| {
+                                        if let Some(q) = w.queue.get_mut(w.selected) {
+                                            let cur =
+                                                q.metadata.layout.code_language.unwrap_or(true);
+                                            q.metadata.layout.code_language = Some(!cur);
+                                        }
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            );
+        }
     } else {
         root = root.child(
             div().flex().items_center().child(

@@ -8,7 +8,7 @@
     <img src="https://img.shields.io/badge/Built%20with-Rust%20%2B%20GPUI%20%2B%20PDFium-1D4ED8?style=flat-square" alt="Built with Rust + GPUI + PDFium" />
     <img src="https://img.shields.io/badge/Portable%20ZIP-~28%20MB-059669?style=flat-square" alt="Portable ZIP ~28 MB" />
     <img src="https://img.shields.io/badge/Privacy-Offline%20First%20%2B%20Native%20Encryption-6D28D9?style=flat-square" alt="Privacy: Offline First + Native Encryption" />
-    <img src="https://img.shields.io/badge/Version-v1.9.1-334155?style=flat-square" alt="Version v1.9.1" />
+    <img src="https://img.shields.io/badge/Version-v1.9.2-334155?style=flat-square" alt="Version v1.9.2" />
   </p>
   <p>
     <a href="README.md">简体中文</a> ·
@@ -49,7 +49,7 @@ PaperSail is engineered for long technical manuals, academic papers, engineering
    - Stores up to **3 reusable handwritten signature slots**, imports PNG/JPEG stamps, preserves existing interactive form values, saves annotated copies or atomically writes back to the original PDF, and includes page reorder/rotate/merge/per-page split plus non-blocking native printing (Windows Print Dialog, macOS Cocoa Print, Linux XDG Desktop Portal / `lp`).
 
 5. **Built-In Markdown → Typst / PDF Publishing Studio**
-   - Batch-converts `.md` / `.markdown` queues with three bilingual templates, custom `.typ` / `.zip` template management (with Zip Slip guards and `--font-path` font loading), lossless YAML frontmatter write-back, offline `2x`/`3x` Mermaid diagram rendering, concurrent remote image caching, and clickable in-PDF heading anchors — with one-click SHA-256-verified Typst downloads on Windows, macOS, and Linux.
+   - Batch-converts `.md` / `.markdown` queues with six bilingual templates, custom `.typ` / `.zip` template management (with Zip Slip guards and `--font-path` font loading), lossless YAML frontmatter write-back, offline `2x`/`3x` Mermaid diagram rendering, concurrent remote image caching, and clickable in-PDF heading anchors — with one-click SHA-256-verified Typst downloads on Windows, macOS, and Linux.
    - Automatically opens the output or **hot-reloads the open PDF tab in place** while preserving page position and zoom (blocking reloads if unsaved annotations are present).
 
 6. **Offline-First Core, Native Secret Protection & Verified Delta Updates**
@@ -207,13 +207,16 @@ PaperSail includes a complete native **Markdown → Typst / PDF** publishing pip
 - **Four Entry Points & Batch Conversion Queue:**
   - Drag and drop `.md` / `.markdown` files onto the window, or launch the converter from the Welcome screen, Document Tools panel, or Command Palette (`Ctrl+Shift+P`).
   - Queue multiple files with live Mermaid & image counts, convert individually or in batch, and inspect timings/diagnostics under **Logs & Diagnostics**.
-- **Three Bilingual Templates & Custom Library:**
+- **Six Bilingual Templates & Custom Library:**
 
 | Template ID | English Name | Simplified Chinese | Best Suited For |
 | --- | --- | --- | --- |
 | `formal-spec` | **Formal Spec / Manual** | 正式规格书 / 手册 | Architecture specs, product manuals, technical whitepapers, formal deliverables |
 | `tech-doc` | **Modern Tech Doc** | 现代技术文档 | API references, developer guides, engineering notes with heavy code blocks |
 | `brief-report` | **Brief Report / Minutes** | 简洁汇报 / 纪要 | Weekly reports, review minutes, concise summaries, and one-pagers |
+| `ink-essay` | **Ink Essays** | 墨韵随笔 | Misty ink ridges, vermilion accents, centered chapter titles and serif body text for essays |
+| `research-paper` | **Research Paper** | 学术论文 | Burgundy journal masthead, numbered sections and three-line tables for papers and reports |
+| `field-notes` | **Field Notes** | 自然手记 | Botanical cover art, moss-green headings and sans-serif text for journals and reading notes |
 
   - Import standalone `.typ` files or `.zip` bundles under **Templates** (protected against Zip Slip & path traversal, with automatic `--font-path` injection for bundled fonts), duplicate and customize built-ins, export `.zip` packages, or use generic `.typ` templates in compatibility mode.
 - **Visual YAML Frontmatter Editing & Lossless Write-Back:**
@@ -283,7 +286,7 @@ Press `Ctrl+,` to open the native Settings window. Its top search bar filters ca
 | **AI & Translation** | One-click presets (OpenAI / DeepSeek / OpenRouter / local Ollama), Base URL, encrypted API key controls, model & optional vision model, latency connection test, default target language, floating selection toolbar toggle, sidebar dock toggle, **OCR engine (Local OCR / AI Vision)** & local language selector, custom system prompt & timeout |
 | **Files & Privacy** | Open local data folder, default PDF association helper (Windows / macOS / Linux), clear reading history, inspect and prune unused encrypted annotation drafts |
 | **Keyboard Shortcuts** | Grouped shortcut browser, **click-to-record rebinding**, scope-aware conflict detection with 1-click replace, individual clear/reset & reset all |
-| **Updates & About** | Automatic update check toggle, manifest URL, concurrent delta update install + **Restart now**, GitHub repository link, and third-party license viewer |
+| **Updates & About** | Automatic update check toggle, manifest URL, scrollable Release Notes card, **Skip this version**, subtle header update pill, concurrent delta update install + **Restart now**, GitHub repository link, and third-party license viewer |
 
 ### Essential Shortcuts & Mouse Controls
 
@@ -347,8 +350,8 @@ Press `Ctrl+,` to open the native Settings window. Its top search bar filters ca
 - **Configurable Local Data Directory:** Defaults to `%LOCALAPPDATA%\PaperSail` (or `PaperSailData\<SID>` beside a portable Windows launcher), `~/Library/Application Support/PaperSail` on macOS, and `$XDG_DATA_HOME/PaperSail` / `~/.local/share/PaperSail` on Linux (overrideable via `PAPERSAIL_DATA_DIR`), persisted via same-directory temp files and atomic renames.
 
 ### Verified Delta Updates & Consistent Launch
-- **Concurrent Blocks & Verification:** Portable builds download missing chunks concurrently, reuse `.verified` local blocks, verify every block's `SHA-256` digest, and enforce cross-platform `ring` `ECDSA P-256` manifest signatures when compiled with `PAPERSAIL_UPDATE_PUBKEY`.
-- **One-Click Restart & Taskbar Continuity:** Click **Restart now** in Settings once staged to flush state cleanly and relaunch into the new version; on Windows, a consistent `AppUserModelID` and root-launcher redirection ensure Taskbar, Desktop, and Start Menu pins always open the active version.
+- **Concurrent Blocks & Verification:** Portable builds download missing chunks concurrently, reuse `.verified` local blocks, verify every block's `SHA-256` digest, and enforce cross-platform `ring` `ECDSA P-256` manifest signatures when compiled with `PAPERSAIL_UPDATE_PUBKEY`. On macOS and Linux, official feeds check GitHub Releases for new versions and notes, falling back to HTTP 302 redirect parsing if API rate limits (403/429) are hit.
+- **One-Click Restart, Auto-Rollback & Taskbar Continuity:** Review Release Notes, skip a version, or click **Restart now** in Settings once staged to flush state cleanly and relaunch into the new version; if a newly activated build fails startup health confirmation twice, PaperSail automatically rolls back to the previous working version and displays a one-time notice. On Windows, a consistent `AppUserModelID` and root-launcher redirection ensure Taskbar, Desktop, and Start Menu pins always open the active version.
 
 ---
 
@@ -374,7 +377,7 @@ PaperSail/
 │   ├── dpapi.rs & update/      # DPAPI / ChaCha20-Poly1305 encryption, delta updater & ring ECDSA P-256 verify
 │   ├── i18n/ & preferences/    # Bilingual EN/ZH-CN strings, palettes & preferences persistence
 │   └── session.rs, persistence.rs, association.rs, typography.rs, window_state.rs ...
-├── assets/                     # Icons, SumatraDict pack, Mermaid JS, 3 built-in Typst templates & notices
+├── assets/                     # Icons, SumatraDict pack, Mermaid JS, 6 built-in Typst templates & notices
 ├── docs/                       # Maintainer Guide, Development Plan & screenshots/diagrams (docs/design/)
 ├── scripts/                    # PDFium fetchers, Windows/macOS/Linux packagers, MSIX & update-feed signing
 └── packaging/                  # Windows Inno Setup / AppX, macOS Info.plist, Linux .desktop entry

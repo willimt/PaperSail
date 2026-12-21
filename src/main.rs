@@ -198,6 +198,7 @@ fn main() {
             cx.new(|cx| ui::Workspace::new(paths, initial, window, cx))
         }) {
             Ok(window) => {
+                update::confirm_startup_healthy();
                 cx.activate(true);
                 for rx in [requests, open_url_rx] {
                     cx.spawn(async move |cx| {

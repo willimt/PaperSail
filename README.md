@@ -8,7 +8,7 @@
     <img src="https://img.shields.io/badge/Built%20with-Rust%20%2B%20GPUI%20%2B%20PDFium-1D4ED8?style=flat-square" alt="Built with Rust + GPUI + PDFium" />
     <img src="https://img.shields.io/badge/Portable%20ZIP-~28%20MB-059669?style=flat-square" alt="Portable ZIP ~28 MB" />
     <img src="https://img.shields.io/badge/Privacy-Offline%20First%20%2B%20Native%20Encryption-6D28D9?style=flat-square" alt="Privacy: Offline First + Native Encryption" />
-    <img src="https://img.shields.io/badge/Version-v1.9.1-334155?style=flat-square" alt="Version v1.9.1" />
+    <img src="https://img.shields.io/badge/Version-v1.9.2-334155?style=flat-square" alt="Version v1.9.2" />
   </p>
   <p>
     <strong>简体中文</strong> ·
@@ -49,7 +49,7 @@ PaperSail 专为长篇技术手册、学术论文、工程规范与个人知识�
    - 支持 3 槽位预存手写签名、导入 PNG/JPEG 图片签名、保留既有 PDF 表单值、另存批注副本与原文件原子写回，并内置页面重排、旋转、合并、逐页拆分与非阻塞系统打印（Windows 原生打印、macOS Cocoa 打印、Linux XDG Desktop Portal / `lp`）。
 
 5. **内置 Markdown → Typst / PDF 出版级排版工作台**
-   - 支持拖入批量转换、三套中英双语专业模板与自定义 `.typ`/`.zip` 模板库（防 Zip Slip 校验与 `--font-path` 字体注入）、YAML Frontmatter 可视化无损写回、离线 Mermaid `2x`/`3x` 高清渲染、并发远程图片缓存与页内章节锚点跳转，三端均可自动下载并按 SHA-256 校验 Typst 官方发行包。
+   - 支持拖入批量转换、六套中英双语专业模板与自定义 `.typ`/`.zip` 模板库（防 Zip Slip 校验与 `--font-path` 字体注入）、YAML Frontmatter 可视化无损写回、离线 Mermaid `2x`/`3x` 高清渲染、并发远程图片缓存与页内章节锚点跳转，三端均可自动下载并按 SHA-256 校验 Typst 官方发行包。
    - 转换完成后自动打开或**保留当前页码与缩放原地无感刷新**目标 PDF 标签（存在未保存批注时自动拦截保护），形成「写 Markdown → 导出专业 PDF → 原地审阅批注」的完整闭环。
 
 6. **离线优先、本机安全加密与可验证增量更新**
@@ -207,7 +207,7 @@ PaperSail 不止是阅读器，还内置了一套完整的原生 **Markdown → 
 - **四入口呼出与批量队列转换**：
   - 直接将 `.md` / `.markdown` 文件拖入主窗口，或从欢迎页、文档工具面板与命令面板（`Ctrl+Shift+P`）打开独立转换窗口。
   - 左侧支持多文件队列，自动统计每篇文档包含的 Mermaid 图表数与图片数，支持单份或全部批量转换，并在底部与「日志与诊断」标签页实时展示耗时与诊断输出。
-- **内置三套双语模板与自定义模板库**：
+- **内置六套双语模板与自定义模板库**：
   - 每套内置模板均支持中英文自适应与封面/目录/标题层级自动配置：
 
 | 模板 ID | 中文名称 | 英文名称 | 适用场景 |
@@ -215,6 +215,9 @@ PaperSail 不止是阅读器，还内置了一套完整的原生 **Markdown → 
 | `formal-spec` | **正式规格书 / 手册** | Formal Spec / Manual | 架构设计说明书、产品规格书、技术白皮书与正式交付手册 |
 | `tech-doc` | **现代技术文档** | Modern Tech Doc | API 文档、开发指南、工程笔记与带丰富代码块的技术资料 |
 | `brief-report` | **简洁汇报 / 纪要** | Brief Report / Minutes | 周报、项目评审纪要、轻量总结与单页快速汇报 |
+| `ink-essay` | **墨韵随笔** | Ink Essays | 水墨山湖与朱砂点缀、居中章题与疏朗衬线正文，适合散文与长篇阅读 |
+| `research-paper` | **学术论文** | Research Paper | 酒红色刊头、分级编号与三线表，适合学术论文与研究报告 |
+| `field-notes` | **自然手记** | Field Notes | 草木插画封面、苔绿章题与轻盈无衬线正文，适合观察记录、旅行日记与读书笔记 |
 
   - 支持在「模板管理」标签导入单文件 `.typ` 或 `.zip` 模板包（内置 Zip Slip 与路径穿越安全校验，并向 Typst 自动注入 `--font-path` 加载模板自带字体）、复制预设模板二次定制、导出 `.zip` 分享，以及免 `$body$` 占位符的通用 Typst 模板兼容模式。
 - **YAML Frontmatter 可视化编辑与无损写回**：
@@ -284,7 +287,7 @@ PaperSail 不止是阅读器，还内置了一套完整的原生 **Markdown → 
 | **AI 与翻译** | OpenAI / DeepSeek / OpenRouter / 本地 Ollama 一键预设、Base URL、本机加密 API Key 管理、模型/视觉模型名称、连通性测速、默认目标语言、划词快捷工具条开关、侧栏默认停靠开关、**OCR 引擎切换（本机离线 OCR / AI 视觉模型）** 与本地语言包选择、自定义系统提示词与超时 |
 | **文件与隐私** | 一键打开本机数据目录、设为默认 PDF 应用（Windows / macOS / Linux）、清除阅读历史记录、查看并手动清理未写回的离线批注草稿 |
 | **快捷键** | 全量快捷键分组浏览、**点击直接录制新快捷键**、同作用域冲突检测与一键替换、单条清除/恢复默认与全部恢复默认 |
-| **更新与关于** | 自动检查更新开关、更新清单地址配置、并发增量下载安装与 **「立即重启」**、GitHub 仓库链接与第三方许可查看 |
+| **更新与关于** | 自动检查更新开关、更新清单地址配置、更新说明（Release Notes）卡片展示、**「跳过此版本」**、标题栏轻量更新提醒胶囊、并发增量下载安装与 **「立即重启」**、GitHub 仓库链接与第三方许可查看 |
 
 ### 常用快捷键与鼠标操作
 
@@ -348,8 +351,8 @@ PaperSail 不止是阅读器，还内置了一套完整的原生 **Markdown → 
 - **本机数据目录可控**：支持 Windows `%LOCALAPPDATA%\PaperSail`（便携启动器旁支持 `PaperSailData\<SID>`）、macOS `~/Library/Application Support/PaperSail` 与 Linux `$XDG_DATA_HOME/PaperSail` / `~/.local/share/PaperSail`（亦可通过 `PAPERSAIL_DATA_DIR` 指定绝对路径），所有配置均采用同目录临时文件 + 原子替换写入。
 
 ### 可验证增量更新与一致启动
-- **并发分块与双重校验**：便携版支持应用内并发分块增量更新，自动复用本地已通过 `.verified` 校验的文件块，所有下载分块均校验 `SHA-256`；编译期注入 `PAPERSAIL_UPDATE_PUBKEY` 时，进一步执行跨平台 `ring` `ECDSA P-256` 清单签名验证。
-- **热切换与一致启动**：更新就绪后可直接在设置界面点击 **「立即重启」**，待批注、草稿与阅读进度安全落盘后自动重启至新版本；Windows 声明统一的 `AppUserModelID` 与根启动器自动重定向，保证桌面/任务栏图标始终启动最新激活版本。
+- **并发分块与双重校验**：便携版支持应用内并发分块增量更新，自动复用本地已通过 `.verified` 校验的文件块，所有下载分块均校验 `SHA-256`；编译期注入 `PAPERSAIL_UPDATE_PUBKEY` 时，进一步执行跨平台 `ring` `ECDSA P-256` 清单签名验证。macOS / Linux 官方源支持通过 GitHub Releases API 检测新版本与更新说明，并在触发 403/429 限流时自动回退至 302 重定向解析。
+- **热切换、崩溃自动回滚与一致启动**：更新就绪后可在设置界面查看更新说明、跳过当前版本，或点击 **「立即重启」** 待批注、草稿与阅读进度安全落盘后自动重启至新版本；新激活版本连续 2 次未能正常启动完成健康确认时将自动回退至上一可用版本并提示用户。Windows 声明统一的 `AppUserModelID` 与根启动器自动重定向，保证桌面/任务栏图标始终启动最新激活版本。
 
 ---
 
@@ -375,7 +378,7 @@ PaperSail/
 │   ├── dpapi.rs & update/      # DPAPI / ChaCha20-Poly1305 加密、增量更新与 ring ECDSA P-256 验签
 │   ├── i18n/ & preferences/    # 简体中文 / English 双语字典、主题配色与用户偏好存储
 │   └── session.rs, persistence.rs, association.rs, typography.rs, window_state.rs ...
-├── assets/                     # 图标、SumatraDict 词包、Mermaid JS、3 套内置 Typst 模板与许可说明
+├── assets/                     # 图标、SumatraDict 词包、Mermaid JS、6 套内置 Typst 模板与许可说明
 ├── docs/                       # 仓库维护指南、开发计划与架构/界面配图（docs/design/）
 ├── scripts/                    # 三端 PDFium 拉取、Windows / macOS / Linux 打包与更新源签名脚本
 └── packaging/                  # Windows Inno Setup / AppX 清单、macOS Info.plist、Linux .desktop 入口

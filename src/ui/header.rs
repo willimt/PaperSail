@@ -448,6 +448,50 @@ impl Reader {
                 ))
                 .child(divider(c));
         }
+        if let Some(hint) = crate::settings_ui::updates::header_hint(cx) {
+            let (label, tip) = match hint {
+                crate::settings_ui::updates::HeaderUpdateHint::Available { version } => (
+                    format!("v{version}"),
+                    crate::tr_format!(
+                        "发现新版本 v{version}，点击查看更新说明",
+                        "Version v{version} is available. Click to view release notes."
+                    ),
+                ),
+                crate::settings_ui::updates::HeaderUpdateHint::Prepared { version } => (
+                    tr("重启更新").to_owned(),
+                    crate::tr_format!(
+                        "新版本 v{version} 已准备就绪，点击前往重启",
+                        "Version v{version} is ready. Click to restart."
+                    ),
+                ),
+            };
+            actions = actions.child(
+                div()
+                    .id("update-available-pill")
+                    .h(px(22.))
+                    .px(px(8.))
+                    .mr(px(4.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .rounded(px(11.))
+                    .bg(c.selection_background(0.14))
+                    .text_color(c.accent)
+                    .text_size(gpui::rems(11. / 16.))
+                    .cursor_pointer()
+                    .hover(move |d| d.bg(c.selection_background(0.22)))
+                    .tooltip(move |_, cx| cx.new(|_| HeaderTip(tip.clone(), c)).into())
+                    .on_click(cx.listener(|r, event: &ClickEvent, w, cx| {
+                        if !event.is_keyboard() {
+                            w.focus(&r.focus);
+                        }
+                        r.open_settings(Some(crate::settings_ui::UPDATES_SECTION), cx);
+                    }))
+                    .child(div().size(px(6.)).rounded_full().bg(c.accent))
+                    .child(div().whitespace_nowrap().child(label)),
+            );
+        }
         actions =
             actions.child(self.header_button(
                 (

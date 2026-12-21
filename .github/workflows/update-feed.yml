@@ -73,6 +73,20 @@ jobs:
             $feedArgs.SigningKeyBase64 = $env:UPDATE_SIGNING_KEY
             $feedArgs.RequireSignature = $true
           }
+          try {
+            $metaJson = gh release view $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --json body,publishedAt
+            if ($LASTEXITCODE -eq 0 -and ![string]::IsNullOrWhiteSpace($metaJson)) {
+              $meta = $metaJson | ConvertFrom-Json
+              if (![string]::IsNullOrWhiteSpace($meta.body)) {
+                $feedArgs.ReleaseNotes = $meta.body
+              }
+              if (![string]::IsNullOrWhiteSpace($meta.publishedAt) -and $meta.publishedAt.Length -ge 10) {
+                $feedArgs.PublishedAt = $meta.publishedAt.Substring(0, 10)
+              }
+            }
+          } catch {
+            Write-Output "::warning::Could not fetch release notes for $($env:RELEASE_TAG): $_"
+          }
           ./scripts/build-update-feed.ps1 @feedArgs
           git -C $site config user.name 'github-actions[bot]'
           git -C $site config user.email '41898282+github-actions[bot]@users.noreply.github.com'

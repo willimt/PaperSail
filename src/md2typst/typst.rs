@@ -277,6 +277,45 @@ fn parse_location_suffix(loc: &str) -> Option<(String, u32, u32)> {
     Some((file_part.trim().to_string(), line, col))
 }
 
+pub fn installed_typst_fonts(configured_path: &str) -> Option<std::collections::HashSet<String>> {
+    use std::collections::HashSet;
+    use std::sync::Mutex;
+
+    type FontCache = Mutex<Option<(PathBuf, HashSet<String>)>>;
+    static CACHE: std::sync::OnceLock<FontCache> = std::sync::OnceLock::new();
+    let (bin, _) = resolve_typst_binary(configured_path);
+    let bin_path = bin?;
+    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cache.lock()
+        && let Some((cached_bin, cached_fonts)) = guard.as_ref()
+        && *cached_bin == bin_path
+    {
+        return Some(cached_fonts.clone());
+    }
+    let output = hidden_command(&bin_path)
+        .arg("fonts")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let set: HashSet<String> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(|line| line.trim().to_ascii_lowercase())
+        .filter(|line| !line.is_empty())
+        .collect();
+    if set.is_empty() {
+        return None;
+    }
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((bin_path, set.clone()));
+    }
+    Some(set)
+}
+
 pub fn compile_typst(
     typ_path: &Path,
     pdf_path: &Path,

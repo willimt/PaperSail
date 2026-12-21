@@ -1,8 +1,11 @@
 use crate::i18n::tr;
+mod github;
 pub(crate) mod http;
 mod signature;
 #[cfg(test)]
 mod tests;
+
+pub(crate) use github::ManualRelease;
 
 use semver::Version;
 use serde::{Deserialize, Serialize};
@@ -175,6 +178,10 @@ struct Manifest {
     target: String,
     version: String,
     block_size: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    published_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    notes: Option<String>,
     files: Vec<ReleaseFile>,
 }
 #[derive(Clone)]
@@ -183,6 +190,8 @@ pub(crate) struct Release {
     route: Route,
     manifest: Manifest,
     bytes: Vec<u8>,
+    fallback_published_at: Option<String>,
+    fallback_notes: Option<String>,
 }
 impl Release {
     pub fn version(&self) -> &str {
@@ -191,6 +200,82 @@ impl Release {
 
     pub fn source_str(&self) -> &str {
         self.source.as_str()
+    }
+
+    pub fn published_at(&self) -> Option<&str> {
+        self.manifest
+            .published_at
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or(self.fallback_published_at.as_deref())
+    }
+
+    pub fn notes(&self) -> Option<&str> {
+        self.manifest
+            .notes
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or(self.fallback_notes.as_deref())
+            .filter(|s| !s.trim().is_empty())
+    }
+
+    pub fn html_url(&self) -> Option<String> {
+        if is_official_feed(self.source.as_str()) {
+            Some(format!(
+                "{}/releases/tag/v{}",
+                env!("CARGO_PKG_REPOSITORY"),
+                self.manifest.version
+            ))
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) enum AvailableUpdate {
+    Incremental(Release),
+    Manual(ManualRelease),
+}
+
+impl AvailableUpdate {
+    pub fn version(&self) -> &str {
+        match self {
+            Self::Incremental(rel) => rel.version(),
+            Self::Manual(man) => &man.version,
+        }
+    }
+
+    pub fn published_at(&self) -> Option<&str> {
+        match self {
+            Self::Incremental(rel) => rel.published_at(),
+            Self::Manual(man) => man.published_at.as_deref(),
+        }
+    }
+
+    pub fn notes(&self) -> Option<&str> {
+        match self {
+            Self::Incremental(rel) => rel.notes(),
+            Self::Manual(man) => (!man.notes.trim().is_empty()).then_some(man.notes.as_str()),
+        }
+    }
+
+    pub fn html_url(&self) -> Option<String> {
+        match self {
+            Self::Incremental(rel) => rel.html_url(),
+            Self::Manual(man) => Some(man.html_url.clone()),
+        }
+    }
+
+    pub fn asset_size(&self) -> Option<u64> {
+        match self {
+            Self::Incremental(_) => None,
+            Self::Manual(man) => man.asset_size,
+        }
+    }
+
+    pub fn is_incremental(&self) -> bool {
+        matches!(self, Self::Incremental(_))
     }
 }
 
@@ -290,12 +375,17 @@ fn allowed_path(path: &str, layout: &ReleaseLayout) -> bool {
         })
 }
 fn parse(bytes: &[u8]) -> Result<Manifest, String> {
-    let m: Manifest = serde_json::from_slice(bytes).map_err(|e| {
+    let mut m: Manifest = serde_json::from_slice(bytes).map_err(|e| {
         crate::tr_format!(
             "无法读取更新清单：{e}",
             "Could not read the update manifest: {e}"
         )
     })?;
+    m.published_at = github::normalize_published_date(m.published_at.as_deref());
+    m.notes = m.notes.as_deref().and_then(|raw| {
+        let clean = github::sanitize_release_notes(raw);
+        (!clean.is_empty()).then_some(clean)
+    });
     let layout = LAYOUTS
         .into_iter()
         .find(|l| l.product == m.product)
@@ -366,6 +456,34 @@ impl From<CheckError> for String {
     fn from(error: CheckError) -> Self {
         error.message
     }
+}
+
+pub(crate) fn check_available(
+    feed: &str,
+    current: &str,
+    route: Route,
+) -> Result<Option<AvailableUpdate>, CheckError> {
+    let source = feed_url(feed)?;
+    if !supports_incremental_updates() && is_official_feed(source.as_str()) {
+        return github::check_latest_release(current, route)
+            .map(|opt| opt.map(AvailableUpdate::Manual));
+    }
+    let Some(mut release) = check_with_route(feed, current, route)? else {
+        return Ok(None);
+    };
+    if is_official_feed(release.source_str())
+        && (release.notes().is_none() || release.published_at().is_none())
+        && let Some((published_at, notes)) =
+            github::fetch_release_notes_best_effort(release.version(), route)
+    {
+        if release.published_at().is_none() {
+            release.fallback_published_at = published_at;
+        }
+        if release.notes().is_none() && !notes.is_empty() {
+            release.fallback_notes = Some(notes);
+        }
+    }
+    Ok(Some(AvailableUpdate::Incremental(release)))
 }
 
 pub(crate) fn check_with_route(
@@ -487,6 +605,8 @@ fn read_release_for_product(
         route,
         manifest,
         bytes,
+        fallback_published_at: None,
+        fallback_notes: None,
     }))
 }
 
@@ -928,6 +1048,45 @@ pub(crate) fn install_with_progress(
             let _ = write_verification_stamp(&version_dir, &revision, &release.manifest);
         }
     }
+    let previous_active = fs::read_to_string(store.join("active"))
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| valid_hash(s));
+    let failed = load_failed_revisions(&store);
+    let existing_health = load_launch_health(&store);
+    let running_rev = running
+        .parent()
+        .is_some_and(|p| p == store)
+        .then(|| {
+            running
+                .file_name()
+                .and_then(|s| s.to_str())
+                .filter(|s| valid_hash(s))
+                .map(str::to_owned)
+        })
+        .flatten();
+    let rollback_revision = previous_active
+        .filter(|prev| {
+            prev != &revision
+                && !failed.contains(prev)
+                && existing_health
+                    .as_ref()
+                    .is_none_or(|h| !(h.revision == *prev && h.attempts > 0))
+        })
+        .or_else(|| running_rev.filter(|run| run != &revision && !failed.contains(run)));
+    remove_failed_revision(&store, &revision);
+    let _ = fs::remove_file(store.join(ROLLBACK_NOTICE_FILE));
+    let health = LaunchHealth {
+        revision: revision.clone(),
+        version: release.manifest.version.clone(),
+        attempts: 0,
+        last_pid: None,
+        last_pid_created: None,
+        rollback_revision,
+    };
+    if let Ok(bytes) = serde_json::to_vec(&health) {
+        let _ = crate::preferences::write_atomic(&store.join(LAUNCH_HEALTH_FILE), &bytes);
+    }
     crate::preferences::write_atomic(&store.join("active"), revision.as_bytes())
         .map_err(|e| e.to_string())?;
     drop(lock);
@@ -960,6 +1119,9 @@ pub(crate) fn prune_old_versions(root: &Path, running: &Path) {
         .ok()
         .map(|s| s.trim().to_owned())
         .filter(|s| valid_hash(s));
+    let rollback_name = load_launch_health(&store)
+        .and_then(|h| h.rollback_revision)
+        .filter(|s| valid_hash(s));
     let running_name = running
         .parent()
         .is_some_and(|p| p == store)
@@ -985,6 +1147,7 @@ pub(crate) fn prune_old_versions(root: &Path, running: &Path) {
         };
         if valid_hash(&name) {
             if active_name.as_deref() == Some(name.as_str())
+                || rollback_name.as_deref() == Some(name.as_str())
                 || running_name.as_deref() == Some(name.as_str())
             {
                 continue;
@@ -1005,8 +1168,15 @@ pub(crate) fn prune_old_versions(root: &Path, running: &Path) {
             let _ = fs::remove_dir_all(path);
         }
     }
+    let pinned_extras = usize::from(rollback_name.is_some() && rollback_name != active_name)
+        + usize::from(
+            running_name.is_some() && running_name != active_name && running_name != rollback_name,
+        );
     extras.sort_by_key(|item| std::cmp::Reverse(item.0));
-    for (_, old_dir) in extras.into_iter().skip(KEEP_EXTRA_ROLLBACK) {
+    for (_, old_dir) in extras
+        .into_iter()
+        .skip(KEEP_EXTRA_ROLLBACK.saturating_sub(pinned_extras))
+    {
         let _ = fs::remove_dir_all(old_dir);
     }
 }
@@ -1099,6 +1269,268 @@ fn active_version(root: &Path) -> Result<(PathBuf, Manifest), String> {
 }
 
 const RESTART_WAIT_PID_ENV: &str = "PAPERSAIL_RESTART_WAIT_PID";
+const LAUNCH_HEALTH_FILE: &str = "launch-health.json";
+const FAILED_REVISIONS_FILE: &str = "failed-revisions.json";
+const ROLLBACK_NOTICE_FILE: &str = "rollback-notice.json";
+const MAX_UNCONFIRMED_ATTEMPTS: u32 = 2;
+const MAX_FAILED_REVISIONS: usize = 16;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct LaunchHealth {
+    revision: String,
+    version: String,
+    attempts: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_pid: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_pid_created: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rollback_revision: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct RollbackNotice {
+    pub failed_version: String,
+    pub rolled_back_to: Option<String>,
+}
+
+fn load_launch_health(store: &Path) -> Option<LaunchHealth> {
+    let bytes = fs::read(store.join(LAUNCH_HEALTH_FILE)).ok()?;
+    let health: LaunchHealth = serde_json::from_slice(&bytes).ok()?;
+    valid_hash(&health.revision).then_some(health)
+}
+
+fn load_failed_revisions(store: &Path) -> HashSet<String> {
+    let Ok(bytes) = fs::read(store.join(FAILED_REVISIONS_FILE)) else {
+        return HashSet::new();
+    };
+    serde_json::from_slice::<Vec<String>>(&bytes)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|s| valid_hash(s))
+        .collect()
+}
+
+fn save_failed_revisions(store: &Path, items: Vec<String>) {
+    if let Ok(bytes) = serde_json::to_vec(&items) {
+        let _ = crate::preferences::write_atomic(&store.join(FAILED_REVISIONS_FILE), &bytes);
+    }
+}
+
+fn record_failed_revision(store: &Path, rev: &str) {
+    if !valid_hash(rev) {
+        return;
+    }
+    let mut items: Vec<String> = fs::read(store.join(FAILED_REVISIONS_FILE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Vec<String>>(&bytes).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|s| valid_hash(s) && s != rev)
+        .collect();
+    items.push(rev.to_owned());
+    if items.len() > MAX_FAILED_REVISIONS {
+        let drop_count = items.len() - MAX_FAILED_REVISIONS;
+        items.drain(0..drop_count);
+    }
+    save_failed_revisions(store, items);
+}
+
+fn remove_failed_revision(store: &Path, rev: &str) {
+    let Ok(bytes) = fs::read(store.join(FAILED_REVISIONS_FILE)) else {
+        return;
+    };
+    let Ok(mut items) = serde_json::from_slice::<Vec<String>>(&bytes) else {
+        return;
+    };
+    let before = items.len();
+    items.retain(|s| s != rev);
+    if items.len() != before {
+        if items.is_empty() {
+            let _ = fs::remove_file(store.join(FAILED_REVISIONS_FILE));
+        } else {
+            save_failed_revisions(store, items);
+        }
+    }
+}
+
+fn lock_health_file(store: &Path) -> Option<File> {
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(store.join("health.lock"))
+        .ok()?;
+    file.try_lock().ok()?;
+    Some(file)
+}
+
+fn versioned_revision_for_exe(exe: &Path, root: &Path, layout: &ReleaseLayout) -> Option<String> {
+    let parent = exe.parent()?;
+    let store = root.join(layout.store);
+    if parent.parent() != Some(store.as_path()) {
+        return None;
+    }
+    parent
+        .file_name()
+        .and_then(|s| s.to_str())
+        .filter(|s| valid_hash(s))
+        .map(str::to_owned)
+}
+
+fn read_verified_manifest_for_revision(
+    root: &Path,
+    layout: &ReleaseLayout,
+    rev: &str,
+) -> Option<Manifest> {
+    if !valid_hash(rev) {
+        return None;
+    }
+    let dir = root.join(layout.store).join(rev);
+    let bytes = fs::read(dir.join("release.json")).ok()?;
+    if bytes.len() > MANIFEST_LIMIT || hash(&bytes) != rev {
+        return None;
+    }
+    let manifest = parse(&bytes).ok()?;
+    if manifest.product != layout.product {
+        return None;
+    }
+    verify_for_launch(&dir, rev, &manifest).ok()?;
+    Some(manifest)
+}
+
+/// Evaluates whether a newly activated revision has exceeded its crash budget.
+/// Returns `true` to continue launching `rev`, or `false` if it was rolled back.
+fn evaluate_launch_health(
+    root: &Path,
+    rev: &str,
+    is_alive: impl Fn(u32, Option<u64>) -> bool,
+) -> bool {
+    let Some(layout) = installed_layout(root) else {
+        return true;
+    };
+    let store = root.join(layout.store);
+    let Some(_guard) = lock_health_file(&store) else {
+        return true;
+    };
+    let Some(health) = load_launch_health(&store) else {
+        return true;
+    };
+    if health.revision != rev {
+        return true;
+    }
+    if health
+        .last_pid
+        .is_some_and(|pid| is_alive(pid, health.last_pid_created))
+    {
+        return true;
+    }
+    if health.attempts < MAX_UNCONFIRMED_ATTEMPTS {
+        return true;
+    }
+    record_failed_revision(&store, rev);
+    let rolled_back_to = health.rollback_revision.as_deref().and_then(|prev| {
+        let prev_manifest = read_verified_manifest_for_revision(root, layout, prev)?;
+        crate::preferences::write_atomic(&store.join("active"), prev.as_bytes()).ok()?;
+        Some(prev_manifest.version)
+    });
+    if rolled_back_to.is_none() {
+        let _ = fs::remove_file(store.join("active"));
+    }
+    let notice = RollbackNotice {
+        failed_version: health.version,
+        rolled_back_to,
+    };
+    if let Ok(bytes) = serde_json::to_vec(&notice) {
+        let _ = crate::preferences::write_atomic(&store.join(ROLLBACK_NOTICE_FILE), &bytes);
+    }
+    let _ = fs::remove_file(store.join(LAUNCH_HEALTH_FILE));
+    false
+}
+
+fn record_launch_attempt(
+    root: &Path,
+    rev: &str,
+    pid: u32,
+    created: Option<u64>,
+    is_alive: impl Fn(u32, Option<u64>) -> bool,
+) {
+    let Some(layout) = installed_layout(root) else {
+        return;
+    };
+    let store = root.join(layout.store);
+    let Some(_guard) = lock_health_file(&store) else {
+        return;
+    };
+    let Some(mut health) = load_launch_health(&store) else {
+        return;
+    };
+    if health.revision != rev {
+        return;
+    }
+    if health
+        .last_pid
+        .is_some_and(|prev_pid| prev_pid != pid && is_alive(prev_pid, health.last_pid_created))
+    {
+        return;
+    }
+    health.attempts = health.attempts.saturating_add(1);
+    health.last_pid = Some(pid);
+    health.last_pid_created = created;
+    if let Ok(bytes) = serde_json::to_vec(&health) {
+        let _ = crate::preferences::write_atomic(&store.join(LAUNCH_HEALTH_FILE), &bytes);
+    }
+}
+
+pub(crate) fn confirm_startup_healthy_at(running_dir: &Path) {
+    let root = install_root(running_dir);
+    let Some(layout) = installed_layout(root) else {
+        return;
+    };
+    let store = root.join(layout.store);
+    let Some(_guard) = lock_health_file(&store) else {
+        return;
+    };
+    let Some(health) = load_launch_health(&store) else {
+        return;
+    };
+    let running_rev = running_dir
+        .parent()
+        .is_some_and(|p| p == store)
+        .then(|| {
+            running_dir
+                .file_name()
+                .and_then(|s| s.to_str())
+                .filter(|s| valid_hash(s))
+        })
+        .flatten();
+    if running_rev == Some(health.revision.as_str()) {
+        let _ = fs::remove_file(store.join(LAUNCH_HEALTH_FILE));
+    }
+}
+
+pub(crate) fn confirm_startup_healthy() {
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        confirm_startup_healthy_at(dir);
+    }
+}
+
+pub(crate) fn take_rollback_notice_at(running_dir: &Path) -> Option<RollbackNotice> {
+    let root = install_root(running_dir);
+    let layout = installed_layout(root)?;
+    let path = root.join(layout.store).join(ROLLBACK_NOTICE_FILE);
+    let bytes = fs::read(&path).ok()?;
+    let _ = fs::remove_file(&path);
+    serde_json::from_slice(&bytes).ok()
+}
+
+pub(crate) fn take_rollback_notice() -> Option<RollbackNotice> {
+    let exe = std::env::current_exe().ok()?;
+    take_rollback_notice_at(exe.parent()?)
+}
 
 #[cfg(any(windows, test))]
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1137,13 +1569,16 @@ fn active_launch_target(current_exe: &Path, current_version: &str) -> Option<Pat
     let root = install_root(running_dir);
     let layout = installed_layout(root)?;
     let current_ver = Version::parse(current_version).ok()?;
+    let store = root.join(layout.store);
+    let failed = load_failed_revisions(&store);
     let mut active_rev = None;
     if let Ok((active_dir, manifest)) = active_version(root) {
         if same_file::is_same_file(running_dir, &active_dir).unwrap_or(running_dir == active_dir) {
             return None;
         }
         let rev = active_dir.file_name().and_then(|s| s.to_str())?.to_owned();
-        if Version::parse(&manifest.version).is_ok_and(|v| v > current_ver)
+        if !failed.contains(&rev)
+            && Version::parse(&manifest.version).is_ok_and(|v| v > current_ver)
             && verify_for_launch(&active_dir, &rev, &manifest).is_ok()
         {
             return Some(active_dir.join(layout.executable));
@@ -1151,8 +1586,7 @@ fn active_launch_target(current_exe: &Path, current_version: &str) -> Option<Pat
         active_rev = Some(rev);
     }
 
-    // Active version was missing or failed verification; fall back to any verified extra rollback version.
-    let store = root.join(layout.store);
+    // Active version was missing, failed verification, or rolled back; fall back to any verified extra rollback version.
     let Ok(entries) = fs::read_dir(&store) else {
         return None;
     };
@@ -1168,7 +1602,8 @@ fn active_launch_target(current_exe: &Path, current_version: &str) -> Option<Pat
         let Some(rev) = entry.file_name().to_str().map(str::to_owned) else {
             continue;
         };
-        if active_rev.as_deref() == Some(rev.as_str()) || !valid_hash(&rev) {
+        if active_rev.as_deref() == Some(rev.as_str()) || !valid_hash(&rev) || failed.contains(&rev)
+        {
             continue;
         }
         let Ok(bytes) = fs::read(path.join("release.json")) else {
@@ -1246,18 +1681,114 @@ fn parse_wait_env_value(raw: &str) -> Option<(u32, Option<u64>)> {
     }
 }
 
+fn is_process_alive(pid: u32, expected_created: Option<u64>) -> bool {
+    if pid == 0 || pid == std::process::id() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use windows::Win32::{
+            Foundation::{CloseHandle, WAIT_TIMEOUT},
+            System::Threading::{
+                OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+                WaitForSingleObject,
+            },
+        };
+        unsafe {
+            let Ok(handle) = OpenProcess(
+                PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+                false,
+                pid,
+            ) else {
+                return false;
+            };
+            let same_instance = match expected_created {
+                Some(expected) => process_creation_time(handle.0) == Some(expected),
+                None => true,
+            };
+            let alive = same_instance && WaitForSingleObject(handle, 0) == WAIT_TIMEOUT;
+            let _ = CloseHandle(handle);
+            alive
+        }
+    }
+    #[cfg(unix)]
+    {
+        let _ = expected_created;
+        let Ok(pid_t) = libc::pid_t::try_from(pid) else {
+            return false;
+        };
+        unsafe {
+            let rc = libc::kill(pid_t, 0);
+            rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+        }
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = expected_created;
+        false
+    }
+}
+
+fn spawned_process_created(child: &std::process::Child) -> Option<u64> {
+    #[cfg(windows)]
+    {
+        use windows::Win32::{
+            Foundation::CloseHandle,
+            System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
+        };
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, child.id()).ok()?;
+            let created = process_creation_time(handle.0);
+            let _ = CloseHandle(handle);
+            created
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = child;
+        None
+    }
+}
+
 pub fn launch_active() -> bool {
     let Ok(exe) = std::env::current_exe() else {
         return false;
     };
-    let Some(target) = active_launch_target(&exe, env!("CARGO_PKG_VERSION")) else {
+    let Some(running_dir) = exe.parent() else {
         return false;
     };
-    Command::new(target)
+    let root = install_root(running_dir);
+    let Some(layout) = installed_layout(root) else {
+        return false;
+    };
+    let mut target = active_launch_target(&exe, env!("CARGO_PKG_VERSION"));
+    if let Some(ref candidate) = target
+        && let Some(rev) = versioned_revision_for_exe(candidate, root, layout)
+        && !evaluate_launch_health(root, &rev, is_process_alive)
+    {
+        target = active_launch_target(&exe, env!("CARGO_PKG_VERSION"));
+    }
+    let Some(target) = target else {
+        return false;
+    };
+    let target_rev = versioned_revision_for_exe(&target, root, layout);
+    let Ok(child) = Command::new(&target)
         .env_remove(RESTART_WAIT_PID_ENV)
         .args(std::env::args_os().skip(1))
         .spawn()
-        .is_ok()
+    else {
+        return false;
+    };
+    if let Some(rev) = target_rev {
+        record_launch_attempt(
+            root,
+            &rev,
+            child.id(),
+            spawned_process_created(&child),
+            is_process_alive,
+        );
+    }
+    true
 }
 
 pub fn wait_for_previous_instance() {
@@ -1332,18 +1863,34 @@ pub(crate) fn spawn_restart(target: &Path, paths: &[PathBuf]) -> Result<(), Stri
     };
     #[cfg(not(windows))]
     let created: Option<u64> = None;
-    Command::new(target)
+    let child = Command::new(target)
         .env(
             RESTART_WAIT_PID_ENV,
             encode_wait_env_value(std::process::id(), created),
         )
         .args(paths)
         .spawn()
-        .map(|_| ())
         .map_err(|e| {
             crate::tr_format!(
                 "无法启动新版本：{e}",
                 "Could not start the updated version: {e}"
             )
-        })
+        })?;
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(running_dir) = exe.parent()
+    {
+        let root = install_root(running_dir);
+        if let Some(layout) = installed_layout(root)
+            && let Some(rev) = versioned_revision_for_exe(target, root, layout)
+        {
+            record_launch_attempt(
+                root,
+                &rev,
+                child.id(),
+                spawned_process_created(&child),
+                is_process_alive,
+            );
+        }
+    }
+    Ok(())
 }

@@ -290,6 +290,10 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "更新清单与此版本不兼容" => {
             "This update manifest is incompatible with this version"
         }
+        "发布版本尚未公开" => "Release is still a draft",
+        "跳过预发布版本" => "Skipping prerelease version",
+        "无法解析发布标签" => "Could not parse the release tag",
+        "无法解析发布重定向地址" => "Could not parse the release redirect URL",
         "更新源缺少主机名" => "The update source is missing its host name",
         "更新源须使用 HTTPS，本机回环地址也可使用 HTTP。" => {
             "Use HTTPS for the update source. HTTP is also supported for loopback addresses."

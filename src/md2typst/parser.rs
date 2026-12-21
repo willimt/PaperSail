@@ -48,12 +48,22 @@ pub struct RemoteImageRef {
     pub link_url: Option<String>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum OpeningTitle {
+    #[default]
+    Keep,
+    Auto(String),
+    Hide,
+}
+
 #[derive(Clone, Debug)]
 pub struct CompileMdOptions {
     pub source_path: PathBuf,
     pub assets_rel_dir: String,
     pub shift_headings: bool,
     pub review_nav_to_quote: bool,
+    pub opening_title: OpeningTitle,
+    pub number_figures: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -66,6 +76,7 @@ pub struct CompiledMarkdown {
     pub remote_images: Vec<RemoteImageRef>,
     pub warnings: Vec<String>,
     pub token_nonce: String,
+    pub omitted_title: bool,
 }
 
 fn comrak_options() -> Options<'static> {
@@ -152,6 +163,90 @@ pub fn escape_typst_text(value: &str) -> String {
         out.push(ch);
     }
     out
+}
+
+fn highlight_runs(mut text: &str, mut emit: impl FnMut(&str, bool)) {
+    while let Some((before, rest)) = text.split_once("==") {
+        emit(before, false);
+        if let Some((inner, after)) = rest.split_once("==")
+            && !inner.is_empty()
+            && !inner.starts_with(char::is_whitespace)
+            && !inner.ends_with(char::is_whitespace)
+            && !inner.contains(['\n', '='])
+        {
+            emit(inner, true);
+            text = after;
+        } else {
+            emit("==", false);
+            text = rest;
+        }
+    }
+    emit(text, false);
+}
+
+fn escape_typst_text_with_highlights(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 8);
+    highlight_runs(value, |run, highlighted| {
+        if highlighted {
+            out.push_str("#highlight[");
+        }
+        out.push_str(&escape_typst_text(run));
+        if highlighted {
+            out.push(']');
+        }
+    });
+    out
+}
+
+fn object_reference(fragment: &str) -> Option<(&'static str, u32)> {
+    let (kind, index) = fragment.split_once('-')?;
+    let typst_kind = match kind {
+        "fig" => "fig",
+        "tbl" => "tbl",
+        "eq" => "eq",
+        _ => return None,
+    };
+    if index.is_empty() || !index.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let n = index.parse::<u32>().ok()?;
+    (n > 0).then_some((typst_kind, n))
+}
+
+fn compute_table_columns(cols: usize, col_widths: &[usize]) -> Vec<String> {
+    let widths: Vec<usize> = (0..cols)
+        .map(|c| col_widths.get(c).copied().unwrap_or(0).max(6))
+        .collect();
+    let total: usize = widths.iter().sum();
+    let comparison = matches!(cols, 3 | 4) && total <= 64;
+    if cols <= 2 || (total > 45 && !comparison) || widths.iter().any(|&w| w > 20) {
+        return vec!["auto".to_owned(); cols];
+    }
+    if widths.iter().all(|&w| w == widths[0]) {
+        vec!["1fr".to_owned(); cols]
+    } else {
+        let inset = if comparison { 6 } else { 0 };
+        widths
+            .into_iter()
+            .map(|w| format!("{}fr", w + inset))
+            .collect()
+    }
+}
+
+fn node_has_rich_inline<'a>(node: &'a AstNode<'a>) -> bool {
+    for child in node.children() {
+        match child.data.borrow().value {
+            NodeValue::Image(_) | NodeValue::FootnoteReference(_) | NodeValue::Math(_) => {
+                return true;
+            }
+            _ => {
+                if node_has_rich_inline(child) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 fn escape_paragraph_line_starts(typst_content: &str) -> String {
@@ -487,10 +582,21 @@ pub fn inspect_markdown(markdown_text: &str, file_path: &Path) -> FileInspection
             .date
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(format_today_cn),
+        version: fm.version.unwrap_or_default(),
+        organization: fm.organization.unwrap_or_default(),
+        status: fm.status.unwrap_or_default(),
         show_cover: fm.show_cover.unwrap_or(true),
         show_toc: fm.show_toc.unwrap_or(true),
         toc_depth: fm.toc_depth.unwrap_or(2),
         shift_headings: fm.shift_headings.unwrap_or(true),
+        lang: fm.lang.unwrap_or_default(),
+        paper: fm.paper.unwrap_or_default(),
+        margin: fm.margin,
+        chapter_break: fm.chapter_break,
+        print_friendly: fm.print_friendly,
+        title_mode: fm.title_mode,
+        compact: fm.compact,
+        layout: fm.layout,
     };
 
     let word_count = markdown_text.chars().filter(|c| !c.is_whitespace()).count();
@@ -710,6 +816,38 @@ pub fn format_typst_image(
     }
 }
 
+pub fn format_typst_image_numbered(
+    rel_path: &str,
+    alt: &str,
+    width_px: Option<u32>,
+    link_url: Option<&str>,
+) -> String {
+    let escaped = escape_typst_string(rel_path);
+    let width_arg = match width_px {
+        Some(w) if (50..=580).contains(&w) => {
+            let pt = ((w as f64) * 0.75).round() as u32;
+            format!(", width: {pt}pt")
+        }
+        _ => String::new(),
+    };
+    let img = format!("image(\"{escaped}\"{width_arg})");
+    let inner = match link_url
+        .map(str::trim)
+        .filter(|u| !u.is_empty() && !u.starts_with('#'))
+    {
+        Some(href) => format!("link(\"{}\", {img})", escape_typst_string(href)),
+        None => img,
+    };
+    let caption = if alt.trim().is_empty() {
+        "figure.caption(separator: [])[]".to_string()
+    } else {
+        format!("[{}]", escape_typst_text(alt.trim()))
+    };
+    format!(
+        "#block(width: 100%, breakable: false, align(center, figure({inner}, caption: {caption})))"
+    )
+}
+
 pub fn format_remote_image_fallback(url: &str, alt: &str, is_block: bool) -> String {
     let display = if alt.trim().is_empty() {
         url
@@ -819,7 +957,7 @@ fn collapse_hyphens(slug: &str) -> String {
 
 fn collect_heading_anchors<'a>(
     raw_blocks: &[&'a AstNode<'a>],
-    shift_headings: bool,
+    omitted_first_h1_ptr: Option<usize>,
 ) -> (HashMap<usize, String>, HashMap<String, String>) {
     let mut heading_labels = HashMap::new();
     let mut anchor_to_label = HashMap::new();
@@ -887,28 +1025,75 @@ fn collect_heading_anchors<'a>(
         );
     };
 
-    let mut skipped_first_h1 = false;
-    let mut seen_content = false;
+    let _ = omitted_first_h1_ptr;
     for &block in raw_blocks {
-        let is_empty_comment = matches!(
-            &block.data.borrow().value,
-            NodeValue::HtmlBlock(hb) if is_html_comment(&hb.literal)
-        );
-        if shift_headings
-            && !skipped_first_h1
-            && !seen_content
-            && matches!(block.data.borrow().value, NodeValue::Heading(h) if h.level == 1)
-        {
-            skipped_first_h1 = true;
-            continue;
-        }
-        if !is_empty_comment {
-            seen_content = true;
-        }
         visit_node(block);
     }
 
     (heading_labels, anchor_to_label)
+}
+
+fn find_omitted_opening_h1<'a>(
+    raw_blocks: &[&'a AstNode<'a>],
+    opening_title: &OpeningTitle,
+) -> Option<usize> {
+    if matches!(opening_title, OpeningTitle::Keep) {
+        return None;
+    }
+    let first_content = raw_blocks.iter().copied().find(|block| {
+        !matches!(
+            &block.data.borrow().value,
+            NodeValue::HtmlBlock(hb) if is_html_comment(&hb.literal)
+        )
+    })?;
+    let is_h1 = matches!(
+        first_content.data.borrow().value,
+        NodeValue::Heading(h) if h.level == 1
+    );
+    if !is_h1 {
+        return None;
+    }
+    match opening_title {
+        OpeningTitle::Keep => None,
+        OpeningTitle::Hide => Some(first_content as *const AstNode<'a> as usize),
+        OpeningTitle::Auto(expected) => {
+            let expected = expected.trim();
+            if expected.is_empty() || node_has_rich_inline(first_content) {
+                return None;
+            }
+            let plain = node_to_plain_text(first_content);
+            if plain.trim() != expected {
+                return None;
+            }
+            let has_another_h1 = raw_blocks.iter().any(|&b| {
+                !std::ptr::eq(b, first_content)
+                    && matches!(b.data.borrow().value, NodeValue::Heading(h) if h.level == 1)
+            });
+            if has_another_h1 {
+                return None;
+            }
+            Some(first_content as *const AstNode<'a> as usize)
+        }
+    }
+}
+
+fn compute_min_heading_level<'a>(raw_blocks: &[&'a AstNode<'a>], omitted_ptr: Option<usize>) -> u8 {
+    let mut min_level = u8::MAX;
+    fn walk<'a>(node: &'a AstNode<'a>, omitted_ptr: Option<usize>, min_level: &mut u8) {
+        if omitted_ptr == Some(node as *const AstNode<'a> as usize) {
+            return;
+        }
+        if let NodeValue::Heading(h) = node.data.borrow().value {
+            *min_level = (*min_level).min(h.level);
+        }
+        for child in node.children() {
+            walk(child, omitted_ptr, min_level);
+        }
+    }
+    for &b in raw_blocks {
+        walk(b, omitted_ptr, &mut min_level);
+    }
+    if min_level == u8::MAX { 1 } else { min_level }
 }
 
 struct Compiler<'a> {
@@ -917,6 +1102,9 @@ struct Compiler<'a> {
     token_nonce: String,
     in_link: bool,
     shift_headings: bool,
+    min_heading_level: u8,
+    number_figures: bool,
+    table_number: usize,
     mermaid_blocks: Vec<MermaidBlock>,
     local_assets: Vec<LocalAssetCopy>,
     local_images: Vec<LocalImageRef>,
@@ -927,8 +1115,11 @@ struct Compiler<'a> {
     used_names: HashSet<String>,
     footnote_defs: HashMap<String, &'a AstNode<'a>>,
     visiting_footnotes: HashSet<String>,
+    footnote_id_map: HashMap<String, usize>,
+    footnote_defs_emitted: Vec<(usize, String)>,
     heading_labels: HashMap<usize, String>,
     anchor_to_label: HashMap<String, String>,
+    referenced_labels: HashSet<String>,
 }
 
 impl<'a> Compiler<'a> {
@@ -1128,7 +1319,7 @@ impl<'a> Compiler<'a> {
     fn render_inline(&mut self, node: &'a AstNode<'a>) -> String {
         let val = node.data.borrow().value.clone();
         match val {
-            NodeValue::Text(t) => escape_typst_text(&t),
+            NodeValue::Text(t) => escape_typst_text_with_highlights(&t),
             NodeValue::SoftBreak => " ".to_string(),
             NodeValue::LineBreak => " \\\n".to_string(),
             NodeValue::Strong => format!("#strong[{}]", self.render_inlines(node)),
@@ -1165,7 +1356,14 @@ impl<'a> Compiler<'a> {
                 }
                 if url.starts_with('#') {
                     if let Some(label_id) = self.resolve_anchor_label(url) {
+                        let label_id = label_id.to_owned();
+                        self.referenced_labels.insert(label_id.clone());
                         format!("#link(<{label_id}>)[{label}]")
+                    } else if self.number_figures
+                        && let Some(raw_frag) = url.trim().strip_prefix('#')
+                        && let Some((kind, n)) = object_reference(&percent_decode(raw_frag))
+                    {
+                        format!("#mt-ref(\"{kind}\", {n})[{label}]")
                     } else {
                         label
                     }
@@ -1202,7 +1400,9 @@ impl<'a> Compiler<'a> {
                 }
             }
             NodeValue::FootnoteReference(fref) => {
-                if let Some(&fn_node) = self.footnote_defs.get(&fref.name)
+                if let Some(&id) = self.footnote_id_map.get(&fref.name) {
+                    format!("#footnote(<mt-note-{id}>)")
+                } else if let Some(&fn_node) = self.footnote_defs.get(&fref.name)
                     && self.visiting_footnotes.insert(fref.name.clone())
                 {
                     let mut parts = Vec::new();
@@ -1218,7 +1418,16 @@ impl<'a> Compiler<'a> {
                         }
                     }
                     self.visiting_footnotes.remove(&fref.name);
-                    format!("#footnote[{}]", parts.join(" ").trim())
+                    let body = parts.join(" ").trim().to_string();
+                    // Only reuse via `#let mt-note-N` when top-level (not nested inside another footnote).
+                    if self.visiting_footnotes.is_empty() {
+                        let id = self.footnote_defs_emitted.len() + 1;
+                        self.footnote_id_map.insert(fref.name.clone(), id);
+                        self.footnote_defs_emitted.push((id, body));
+                        format!("#footnote(mt-note-{id})<mt-note-{id}>")
+                    } else {
+                        format!("#footnote[{body}]")
+                    }
                 } else {
                     escape_typst_text(&format!("[^{}]", fref.name))
                 }
@@ -1238,7 +1447,7 @@ impl<'a> Compiler<'a> {
             .max()
             .unwrap_or(1)
             .max(1);
-        let mut widths = vec![6usize; ncols];
+        let mut widths = vec![0usize; ncols];
         for &row in &rows {
             for (i, cell) in row.children().enumerate() {
                 if i < ncols {
@@ -1249,15 +1458,7 @@ impl<'a> Compiler<'a> {
                 }
             }
         }
-        let mut total = 0usize;
-        for w in &mut widths {
-            *w = (*w).clamp(10, 28);
-            total += *w;
-        }
-        let col_specs: Vec<String> = widths
-            .iter()
-            .map(|&w| format!("{:.2}%", (w as f64 / total as f64) * 100.0))
-            .collect();
+        let col_specs = compute_table_columns(ncols, &widths);
         let align_specs: Vec<&'static str> = (0..ncols)
             .map(|i| match alignments.get(i).copied() {
                 Some(TableAlignment::Center) => "center",
@@ -1280,17 +1481,30 @@ impl<'a> Compiler<'a> {
         };
 
         let header_cells = render_row(self, rows[0]);
-        let mut lines = vec![
-            "#table(".to_string(),
-            format!("  columns: ({}),", col_specs.join(", ")),
-            format!("  align: ({}),", align_specs.join(", ")),
-            format!("  table.header({header_cells}),"),
-            "  table.hline(),".to_string(),
-        ];
-        for &row in &rows[1..] {
-            lines.push(format!("  {},", render_row(self, row)));
+        let mut lines = Vec::new();
+        if self.number_figures {
+            self.table_number += 1;
+            let n = self.table_number;
+            lines.push("#mt-numbered-table(mt-table-head-style)[#table(".to_string());
+            lines.push(format!("  columns: ({}),", col_specs.join(", ")));
+            lines.push(format!("  align: ({}),", align_specs.join(", ")));
+            lines.push(format!(
+                "  table.header(mt-table-caption({n}, {ncols}), {header_cells}),"
+            ));
+            for &row in &rows[1..] {
+                lines.push(format!("  {},", render_row(self, row)));
+            }
+            lines.push(format!(") <mt-tbl-{n}>]"));
+        } else {
+            lines.push("#table(".to_string());
+            lines.push(format!("  columns: ({}),", col_specs.join(", ")));
+            lines.push(format!("  align: ({}),", align_specs.join(", ")));
+            lines.push(format!("  table.header({header_cells}),"));
+            for &row in &rows[1..] {
+                lines.push(format!("  {},", render_row(self, row)));
+            }
+            lines.push(")".to_string());
         }
-        lines.push(")".to_string());
         lines.join("\n")
     }
 
@@ -1326,17 +1540,9 @@ impl<'a> Compiler<'a> {
                 .iter()
                 .all(|item| matches!(item.data.borrow().value, NodeValue::TaskItem(_)));
         if all_tasks {
-            let mut out = format!("{pad}#list(marker: none,");
+            let mut out = Vec::with_capacity(items.len());
             for item in items {
-                let prefix_check = match item.data.borrow().value {
-                    NodeValue::TaskItem(Some(_)) => {
-                        "#box(width: 0.78em, height: 0.78em, baseline: 0.08em, radius: 1.5pt, fill: rgb(\"#2563EB\"), stroke: 0.7pt + rgb(\"#2563EB\"), align(center + horizon, text(size: 0.62em, weight: \"bold\", fill: white)[✓]))#h(0.35em)"
-                    }
-                    NodeValue::TaskItem(None) => {
-                        "#box(width: 0.78em, height: 0.78em, baseline: 0.08em, radius: 1.5pt, stroke: 0.75pt + luma(140))#h(0.35em)"
-                    }
-                    _ => "",
-                };
+                let checked = matches!(item.data.borrow().value, NodeValue::TaskItem(Some(_)));
                 let mut parts = Vec::new();
                 for child in item.children() {
                     let rendered = if matches!(child.data.borrow().value, NodeValue::Paragraph) {
@@ -1349,29 +1555,28 @@ impl<'a> Compiler<'a> {
                     }
                 }
                 let joined = parts.join("\n\n");
-                out.push_str(&format!("\n{pad}  [{prefix_check}{joined}],"));
+                out.push(format!(
+                    "{pad}#block(above: 0.55em, below: 0.55em)[#list(marker: [#mt-task({checked})], body-indent: 0.4em)[{joined}]]"
+                ));
             }
-            out.push_str(&format!("\n{pad})"));
-            return out;
+            return out.join("\n");
         }
 
         let marker = if ordered { "+" } else { "-" };
         let mut out = Vec::new();
         for item in items {
             let is_task = matches!(item.data.borrow().value, NodeValue::TaskItem(_));
-            let prefix_check = match item.data.borrow().value {
-                NodeValue::TaskItem(Some(_)) => {
-                    "#box(width: 0.78em, height: 0.78em, baseline: 0.08em, radius: 1.5pt, fill: rgb(\"#2563EB\"), stroke: 0.7pt + rgb(\"#2563EB\"), align(center + horizon, text(size: 0.62em, weight: \"bold\", fill: white)[✓]))#h(0.35em)"
-                }
-                NodeValue::TaskItem(None) => {
-                    "#box(width: 0.78em, height: 0.78em, baseline: 0.08em, radius: 1.5pt, stroke: 0.75pt + luma(140))#h(0.35em)"
-                }
-                _ => "",
-            };
+            let checked = matches!(item.data.borrow().value, NodeValue::TaskItem(Some(_)));
             let item_children: Vec<&'a AstNode<'a>> = item.children().collect();
             if item_children.is_empty() {
                 if is_task {
-                    out.push(format!("{pad}#list(marker: none, [{prefix_check}])"));
+                    if ordered {
+                        out.push(format!("{pad}{marker} #mt-task({checked}) "));
+                    } else {
+                        out.push(format!(
+                            "{pad}#block(above: 0.55em, below: 0.55em)[#list(marker: [#mt-task({checked})], body-indent: 0.4em)[]]"
+                        ));
+                    }
                 } else {
                     out.push(format!("{pad}{marker}"));
                 }
@@ -1382,7 +1587,7 @@ impl<'a> Compiler<'a> {
                 let rendered = self.render_paragraph(first);
                 let mut lines = rendered.lines();
                 let head = lines.next().unwrap_or("");
-                let mut combined = format!("{prefix_check}{head}");
+                let mut combined = head.to_string();
                 for line in lines {
                     combined.push('\n');
                     if !line.is_empty() {
@@ -1392,10 +1597,16 @@ impl<'a> Compiler<'a> {
                 combined
             } else {
                 let b = self.render_block(first, indent_level + 1);
-                format!("{prefix_check}{}", b.trim_start())
+                b.trim_start().to_string()
             };
             if is_task {
-                out.push(format!("{pad}#list(marker: none, [{first_text}])"));
+                if ordered {
+                    out.push(format!("{pad}{marker} #mt-task({checked}) {first_text}"));
+                } else {
+                    out.push(format!(
+                        "{pad}#block(above: 0.55em, below: 0.55em)[#list(marker: [#mt-task({checked})], body-indent: 0.4em)[{first_text}]]"
+                    ));
+                }
             } else {
                 out.push(format!("{pad}{marker} {first_text}"));
             }
@@ -1632,13 +1843,13 @@ impl<'a> Compiler<'a> {
         let val = node.data.borrow().value.clone();
         match val {
             NodeValue::Heading(h) => {
-                let eff_level = if self.shift_headings && h.level >= 2 {
-                    h.level - 1
+                let eff_level = if self.shift_headings {
+                    (h.level as usize + 1).saturating_sub(self.min_heading_level as usize)
                 } else {
-                    h.level
+                    h.level as usize
                 }
                 .clamp(1, 6);
-                let hashes = "=".repeat(eff_level as usize);
+                let hashes = "=".repeat(eff_level);
                 let text = self.render_inlines(node);
                 let trimmed = text.trim();
                 if !trimmed.is_empty()
@@ -1718,15 +1929,13 @@ impl<'a> Compiler<'a> {
             NodeValue::List(list) => {
                 self.render_list(node, list.list_type, list.start, indent_level)
             }
-            NodeValue::ThematicBreak => {
-                "#line(length: 100%, stroke: 0.5pt + luma(180))".to_string()
-            }
+            NodeValue::ThematicBreak => "#line(length: 100%)".to_string(),
             NodeValue::HtmlBlock(hb) => {
                 let raw = hb.literal.trim();
                 if is_html_comment(raw) {
                     String::new()
                 } else if is_html_hr(raw) {
-                    "#line(length: 100%, stroke: 0.5pt + luma(180))".to_string()
+                    "#line(length: 100%)".to_string()
                 } else {
                     escape_typst_text(raw)
                 }
@@ -1788,8 +1997,13 @@ pub fn compile_markdown_to_typst_with_nonce(
         }
     }
 
-    let (heading_labels, anchor_to_label) =
-        collect_heading_anchors(&raw_blocks, options.shift_headings);
+    let omitted_ptr = find_omitted_opening_h1(&raw_blocks, &options.opening_title);
+    let min_heading_level = if options.shift_headings {
+        compute_min_heading_level(&raw_blocks, omitted_ptr)
+    } else {
+        1
+    };
+    let (heading_labels, anchor_to_label) = collect_heading_anchors(&raw_blocks, omitted_ptr);
 
     let mut compiler = Compiler {
         source_dir,
@@ -1797,6 +2011,9 @@ pub fn compile_markdown_to_typst_with_nonce(
         token_nonce: token_nonce.to_string(),
         in_link: false,
         shift_headings: options.shift_headings,
+        min_heading_level,
+        number_figures: options.number_figures,
+        table_number: 0,
         mermaid_blocks: Vec::new(),
         local_assets: Vec::new(),
         local_images: Vec::new(),
@@ -1807,20 +2024,22 @@ pub fn compile_markdown_to_typst_with_nonce(
         used_names: HashSet::new(),
         footnote_defs,
         visiting_footnotes: HashSet::new(),
+        footnote_id_map: HashMap::new(),
+        footnote_defs_emitted: Vec::new(),
         heading_labels,
         anchor_to_label,
+        referenced_labels: HashSet::new(),
     };
 
     let mut body_parts = Vec::new();
-    let mut removed_first_h1 = false;
+    let mut omitted_title = false;
+    let mut omitted_label: Option<String> = None;
 
     for block in raw_blocks {
-        let is_first_h1 = options.shift_headings
-            && !removed_first_h1
-            && body_parts.is_empty()
-            && matches!(block.data.borrow().value, NodeValue::Heading(h) if h.level == 1);
-        if is_first_h1 {
-            removed_first_h1 = true;
+        let block_ptr = block as *const AstNode<'_> as usize;
+        if omitted_ptr == Some(block_ptr) {
+            omitted_title = true;
+            omitted_label = compiler.heading_labels.get(&block_ptr).cloned();
             continue;
         }
         let rendered = if options.review_nav_to_quote && is_review_nav_paragraph(block) {
@@ -1834,8 +2053,24 @@ pub fn compile_markdown_to_typst_with_nonce(
         }
     }
 
+    if let Some(label_id) = omitted_label
+        && compiler.referenced_labels.contains(&label_id)
+    {
+        body_parts.insert(0, format!("#metadata(\"mt-title\") <{label_id}>"));
+    }
+
+    let mut typst_body = body_parts.join("\n\n");
+    if !compiler.footnote_defs_emitted.is_empty() {
+        let mut defs = String::new();
+        for (id, body) in &compiler.footnote_defs_emitted {
+            defs.push_str(&format!("#let mt-note-{id} = [{body}]\n"));
+        }
+        defs.push('\n');
+        typst_body.insert_str(0, &defs);
+    }
+
     CompiledMarkdown {
-        typst_body: body_parts.join("\n\n"),
+        typst_body,
         mermaid_blocks: compiler.mermaid_blocks,
         local_assets: compiler.local_assets,
         local_images: compiler.local_images,
@@ -1843,6 +2078,7 @@ pub fn compile_markdown_to_typst_with_nonce(
         remote_images: compiler.remote_images,
         warnings: compiler.warnings,
         token_nonce: compiler.token_nonce,
+        omitted_title,
     }
 }
 
@@ -1888,8 +2124,11 @@ mod tests {
                 assets_rel_dir: "spec.assets".into(),
                 shift_headings: true,
                 review_nav_to_quote: true,
+                opening_title: OpeningTitle::Auto("封面大标题".into()),
+                number_figures: false,
             },
         );
+        assert!(out.omitted_title);
         assert!(!out.typst_body.contains("封面大标题"));
         assert!(out.typst_body.contains("= 第一章"));
         assert!(out.typst_body.contains("== 1.1 小节"));
@@ -1900,8 +2139,8 @@ mod tests {
     }
 
     #[test]
-    fn computes_cjk_table_column_widths_without_figure() {
-        let md = "| 编号 | 详细说明 |\n| :--- | :--- |\n| A1 | 这是一段非常非常长的中文表格说明文字，用来验证列宽上限封顶逻辑 |\n";
+    fn computes_smart_table_columns_and_numbered_table_headers() {
+        let md = "| 编号 | 详细说明 |\n| :--- | :--- |\n| A1 | 这是一段非常非常长的中文表格说明文字，用来验证列宽逻辑 |\n\n| ID | Type | Default | Notes |\n|---|---|---|---|\n| foo | bool | true | ok |\n";
         let out = compile_markdown_to_typst(
             md,
             &CompileMdOptions {
@@ -1909,13 +2148,40 @@ mod tests {
                 assets_rel_dir: "spec.assets".into(),
                 shift_headings: false,
                 review_nav_to_quote: false,
+                opening_title: OpeningTitle::Keep,
+                number_figures: false,
             },
         );
         assert!(out.typst_body.starts_with("#table("));
         assert!(!out.typst_body.contains("#figure("));
-        // col 1 clamped to 10, col 2 clamped to 28 -> 10/38 = 26.32%, 28/38 = 73.68%
-        assert!(out.typst_body.contains("columns: (26.32%, 73.68%)"));
+        assert!(!out.typst_body.contains("table.hline()"));
+        assert!(out.typst_body.contains("columns: (auto, auto)"));
         assert!(out.typst_body.contains("table.header([编号], [详细说明]),"));
+        assert!(out.typst_body.contains("fr,"));
+
+        let numbered = compile_markdown_to_typst(
+            "[表 1](#tbl-1)\n\n| A | B |\n|---|---|\n| 1 | 2 |\n",
+            &CompileMdOptions {
+                source_path: PathBuf::from("C:/docs/spec.md"),
+                assets_rel_dir: "spec.assets".into(),
+                shift_headings: false,
+                review_nav_to_quote: false,
+                opening_title: OpeningTitle::Keep,
+                number_figures: true,
+            },
+        );
+        assert!(numbered.typst_body.contains("#mt-ref(\"tbl\", 1)[表 1]"));
+        assert!(
+            numbered
+                .typst_body
+                .contains("#mt-numbered-table(mt-table-head-style)[#table(")
+        );
+        assert!(
+            numbered
+                .typst_body
+                .contains("table.header(mt-table-caption(1, 2), [A], [B]),")
+        );
+        assert!(numbered.typst_body.contains("<mt-tbl-1>"));
     }
 
     #[test]
@@ -1928,6 +2194,8 @@ mod tests {
                 assets_rel_dir: "spec.assets".into(),
                 shift_headings: false,
                 review_nav_to_quote: false,
+                opening_title: OpeningTitle::Keep,
+                number_figures: false,
             },
         );
         assert_eq!(out.local_assets.len(), 2);
@@ -1962,6 +2230,8 @@ mod tests {
                 assets_rel_dir: "spec.assets".into(),
                 shift_headings: false,
                 review_nav_to_quote: false,
+                opening_title: OpeningTitle::Keep,
+                number_figures: false,
             },
         );
         assert_eq!(out.remote_images.len(), 2);
@@ -2010,6 +2280,8 @@ mod tests {
                 assets_rel_dir: "spec.assets".into(),
                 shift_headings: false,
                 review_nav_to_quote: false,
+                opening_title: OpeningTitle::Keep,
+                number_figures: false,
             },
         );
         assert_eq!(out.remote_images.len(), 5);
@@ -2039,7 +2311,7 @@ mod tests {
 
     #[test]
     fn resolves_heading_anchors_and_strips_non_clickable_relative_links() {
-        let md = "# 文档总标题\n\n试一下：[主题定制](/blog/customize) · [本篇的流程图](#流程图) · [编码跳转](#%E6%B5%81%E7%A8%8B%E5%9B%BE) · [重复节](#小结-1) · [缺失锚点](#不存在) · [官网](https://example.com)\n\n## 流程图\n\n内容 A\n\n### 小结\n\n第一个\n\n### 小结\n\n第二个\n";
+        let md = "# 文档总标题\n\n试一下：[主题定制](/blog/customize) · [本篇的流程图](#流程图) · [编码跳转](#%E6%B5%81%E7%A8%8B%E5%9B%BE) · [重复节](#小结-1) · [缺失锚点](#不存在) · [官网](https://example.com) · [回顶部](#文档总标题)\n\n## 流程图\n\n内容 A\n\n### 小结\n\n第一个\n\n### 小结\n\n第二个\n";
         let out = compile_markdown_to_typst(
             md,
             &CompileMdOptions {
@@ -2047,16 +2319,21 @@ mod tests {
                 assets_rel_dir: "spec.assets".into(),
                 shift_headings: true,
                 review_nav_to_quote: false,
+                opening_title: OpeningTitle::Hide,
+                number_figures: false,
             },
         );
-        assert!(out.typst_body.contains("= 流程图\n<md-h-1>"));
-        assert!(out.typst_body.contains("== 小结\n<md-h-2>"));
+        assert!(out.omitted_title);
+        assert!(out.typst_body.contains("#metadata(\"mt-title\") <md-h-1>"));
+        assert!(out.typst_body.contains("= 流程图\n<md-h-2>"));
         assert!(out.typst_body.contains("== 小结\n<md-h-3>"));
+        assert!(out.typst_body.contains("== 小结\n<md-h-4>"));
         assert!(!out.typst_body.contains("/blog/customize"));
         assert!(out.typst_body.contains("试一下：主题定制"));
-        assert!(out.typst_body.contains("#link(<md-h-1>)[本篇的流程图]"));
-        assert!(out.typst_body.contains("#link(<md-h-1>)[编码跳转]"));
-        assert!(out.typst_body.contains("#link(<md-h-3>)[重复节]"));
+        assert!(out.typst_body.contains("#link(<md-h-2>)[本篇的流程图]"));
+        assert!(out.typst_body.contains("#link(<md-h-2>)[编码跳转]"));
+        assert!(out.typst_body.contains("#link(<md-h-4>)[重复节]"));
+        assert!(out.typst_body.contains("#link(<md-h-1>)[回顶部]"));
         assert!(out.typst_body.contains("缺失锚点"));
         assert!(!out.typst_body.contains("#不存在"));
         assert!(
@@ -2075,6 +2352,8 @@ mod tests {
                 assets_rel_dir: "spec.assets".into(),
                 shift_headings: false,
                 review_nav_to_quote: false,
+                opening_title: OpeningTitle::Keep,
+                number_figures: false,
             },
         );
         assert_eq!(out.data_images.len(), 2);
@@ -2087,7 +2366,7 @@ mod tests {
 
     #[test]
     fn renders_callouts_footnotes_tasks_mermaid_and_math() {
-        let md = "> [!WARNING]\n> 小心操作\n\n- [x] 完成\n- [ ] 待办\n\n参考[^1] 与公式 $\\frac{a}{b}$。\n\n```mermaid\ngraph TD;\nA-->B;\n```\n\n[^1]: 这是脚注内容。\n";
+        let md = "> [!WARNING]\n> 小心操作\n\n- [x] 完成\n- [ ] 待办\n\n==重点高亮== 参考[^1] 与重复[^1] 与公式 $\\frac{a}{b}$。\n\n```mermaid\ngraph TD;\nA-->B;\n```\n\n---\n\n[^1]: 这是脚注内容。\n";
         let out = compile_markdown_to_typst(
             md,
             &CompileMdOptions {
@@ -2095,17 +2374,23 @@ mod tests {
                 assets_rel_dir: "spec.assets".into(),
                 shift_headings: false,
                 review_nav_to_quote: false,
+                opening_title: OpeningTitle::Keep,
+                number_figures: false,
             },
         );
         assert!(
             out.typst_body
                 .contains("#callout(kind: \"warning\")[\n小心操作\n]")
         );
-        assert!(out.typst_body.contains("#footnote[这是脚注内容。]"));
+        assert!(out.typst_body.contains("#let mt-note-1 = [这是脚注内容。]"));
+        assert!(out.typst_body.contains("#footnote(mt-note-1)<mt-note-1>"));
+        assert!(out.typst_body.contains("#footnote(<mt-note-1>)"));
+        assert!(out.typst_body.contains("#highlight[重点高亮]"));
         assert!(out.typst_body.contains("$frac(a, b)$"));
         assert!(out.typst_body.contains("<<MD2TYPST_MERMAID_mmd-1>>"));
-        assert!(out.typst_body.contains("[✓]"));
-        assert!(!out.typst_body.contains("- #box("));
+        assert!(out.typst_body.contains("#mt-task(true)"));
+        assert!(out.typst_body.contains("#mt-task(false)"));
+        assert!(out.typst_body.contains("#line(length: 100%)"));
         assert_eq!(out.mermaid_blocks.len(), 1);
     }
 
@@ -2119,6 +2404,8 @@ mod tests {
                 assets_rel_dir: "spec.assets".into(),
                 shift_headings: false,
                 review_nav_to_quote: false,
+                opening_title: OpeningTitle::Keep,
+                number_figures: false,
             },
         );
         assert!(out.typst_body.contains("$a times b$"));
@@ -2132,7 +2419,7 @@ mod tests {
             out.typst_body
         );
         assert!(out.typst_body.contains("\\= 假标题"));
-        assert!(out.typst_body.contains("#footnote["));
+        assert!(out.typst_body.contains("#footnote("));
         assert!(out.typst_body.contains("可见"));
         assert!(!is_html_comment("<!-- a --> text <!-- b -->"));
         assert!(is_html_comment("<!-- a --> <!-- b -->"));
@@ -2158,6 +2445,8 @@ mod tests {
                 assets_rel_dir: "spec.assets".into(),
                 shift_headings: false,
                 review_nav_to_quote: false,
+                opening_title: OpeningTitle::Keep,
+                number_figures: false,
             },
         );
         assert_eq!(out.local_assets.len(), 1);

@@ -225,6 +225,8 @@ pub struct Preferences {
     pub language: crate::i18n::Language,
     pub update_feed: String,
     pub auto_check_updates: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped_update_version: Option<String>,
     pub palette: Palette,
     pub custom_theme: CustomTheme,
     pub appearance: Appearance,
@@ -259,6 +261,7 @@ impl Default for Preferences {
             language: crate::i18n::Language::default(),
             update_feed: crate::update::default_feed().into(),
             auto_check_updates: true,
+            skipped_update_version: None,
             palette: Palette::Zed,
             custom_theme: CustomTheme::default(),
             appearance: Appearance::System,
@@ -947,6 +950,10 @@ impl Preferences {
         if crate::update::is_official_feed(&prefs.update_feed) {
             prefs.update_feed = crate::update::default_feed().into();
         }
+        prefs.skipped_update_version = prefs
+            .skipped_update_version
+            .as_deref()
+            .and_then(normalize_skipped_version);
         if prefs.ui_font.trim().is_empty()
             || prefs.ui_font.len() > 256
             || prefs.ui_font.chars().any(char::is_control)
@@ -990,6 +997,17 @@ impl Preferences {
     }
 }
 
+pub(crate) fn normalize_skipped_version(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let without_v = trimmed
+        .strip_prefix('v')
+        .or_else(|| trimmed.strip_prefix('V'))
+        .unwrap_or(trimmed);
+    let parsed = semver::Version::parse(without_v).ok()?;
+    let current = semver::Version::parse(env!("CARGO_PKG_VERSION")).ok()?;
+    (parsed > current).then(|| parsed.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1024,6 +1042,29 @@ mod tests {
             assert_eq!(
                 Preferences::load_at(&path, false).unwrap().update_feed,
                 expected
+            );
+        }
+    }
+
+    #[test]
+    fn skipped_update_version_normalizes_and_clears_when_current_or_older() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("preferences.json");
+        for (raw, expected) in [
+            ("v99.0.0", Some("99.0.0".to_owned())),
+            (" 99.1.2 ", Some("99.1.2".to_owned())),
+            (env!("CARGO_PKG_VERSION"), None),
+            ("0.1.0", None),
+            ("not-a-version", None),
+        ] {
+            let prefs = serde_json::json!({ "skipped_update_version": raw });
+            fs::write(&path, serde_json::to_vec(&prefs).unwrap()).unwrap();
+            assert_eq!(
+                Preferences::load_at(&path, false)
+                    .unwrap()
+                    .skipped_update_version,
+                expected,
+                "raw={raw}"
             );
         }
     }

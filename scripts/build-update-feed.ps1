@@ -5,7 +5,9 @@ param(
     [string]$Version,
     [switch]$PruneUnusedBlocks,
     [string]$SigningKeyBase64,
-    [switch]$RequireSignature
+    [switch]$RequireSignature,
+    [string]$ReleaseNotes,
+    [string]$PublishedAt
 )
 $ErrorActionPreference='Stop'
 if ($RequireSignature -and [string]::IsNullOrWhiteSpace($SigningKeyBase64)) {
@@ -95,7 +97,14 @@ if (![string]::IsNullOrWhiteSpace($SigningKeyBase64)) {
 }
 
 function Write-Manifest([string]$Name,[string]$Product,$Files) {
-    $manifest=[ordered]@{format=2;product=$Product;target='windows-x64';version=$Version;block_size=$size;files=@($Files)}
+    $manifest=[ordered]@{format=2;product=$Product;target='windows-x64';version=$Version;block_size=$size}
+    if (![string]::IsNullOrWhiteSpace($PublishedAt)) {
+        $manifest.published_at=$PublishedAt.Trim()
+    }
+    if (![string]::IsNullOrWhiteSpace($ReleaseNotes)) {
+        $manifest.notes=$ReleaseNotes.Trim()
+    }
+    $manifest.files=@($Files)
     $json=$manifest|ConvertTo-Json -Depth 5 -Compress
     $destination=Join-Path $out $Name
     Write-AtomicUtf8 $destination $json

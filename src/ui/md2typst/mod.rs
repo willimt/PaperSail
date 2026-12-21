@@ -159,6 +159,12 @@ pub(crate) struct MarkdownWindow {
     pub(super) subtitle_input: Entity<FindInput>,
     pub(super) author_input: Entity<FindInput>,
     pub(super) date_input: Entity<FindInput>,
+    pub(super) organization_input: Entity<FindInput>,
+    pub(super) version_input: Entity<FindInput>,
+    pub(super) status_input: Entity<FindInput>,
+    pub(super) document_id_input: Entity<FindInput>,
+    pub(super) margin_input: Entity<FindInput>,
+    pub(super) show_advanced_options: bool,
     syncing_inputs: bool,
     title_language: Language,
 }
@@ -179,7 +185,7 @@ impl MarkdownWindow {
         let display = owner.display(cx);
         let available = display.as_ref().map_or(owner.bounds(), |d| d.bounds());
         let width = px(900.).min(available.size.width);
-        let height = px(640.).min(available.size.height);
+        let height = px(680.).min(available.size.height);
         let center = owner.bounds().center();
         let origin = gpui::point(
             (center.x - width * 0.5).clamp(available.left(), available.right() - width),
@@ -262,6 +268,11 @@ impl MarkdownWindow {
         let subtitle_input = cx.new(|cx| FindInput::with_hint("可选副标题", cx));
         let author_input = cx.new(|cx| FindInput::with_hint("可选作者", cx));
         let date_input = cx.new(|cx| FindInput::with_hint("例如 2026 年 12 月 3 日", cx));
+        let organization_input = cx.new(|cx| FindInput::with_hint("可选单位或团队", cx));
+        let version_input = cx.new(|cx| FindInput::with_hint("例如 v1.0", cx));
+        let status_input = cx.new(|cx| FindInput::with_hint("例如 评审稿", cx));
+        let document_id_input = cx.new(|cx| FindInput::with_hint("例如 DOC-001", cx));
+        let margin_input = cx.new(|cx| FindInput::with_hint("留空沿用模板，如 2cm 2.4cm", cx));
 
         let mut subs = vec![
             cx.observe(&reader, |_, _, cx| cx.notify()),
@@ -273,6 +284,11 @@ impl MarkdownWindow {
             (1, &subtitle_input),
             (2, &author_input),
             (3, &date_input),
+            (4, &organization_input),
+            (5, &version_input),
+            (6, &status_input),
+            (7, &document_id_input),
+            (8, &margin_input),
         ] {
             subs.push(
                 cx.subscribe(input, move |this, entity, _: &QueryChanged, cx| {
@@ -285,7 +301,20 @@ impl MarkdownWindow {
                             0 => item.metadata.title = val,
                             1 => item.metadata.subtitle = val,
                             2 => item.metadata.author = val,
-                            _ => item.metadata.date = val,
+                            3 => item.metadata.date = val,
+                            4 => item.metadata.organization = val,
+                            5 => item.metadata.version = val,
+                            6 => item.metadata.status = val,
+                            7 => item.metadata.layout.document_id = val,
+                            _ => {
+                                if val.trim().is_empty() {
+                                    item.metadata.margin = None;
+                                } else if let Some(parsed) =
+                                    crate::md2typst::PageMargin::parse_shorthand(&val)
+                                {
+                                    item.metadata.margin = Some(parsed);
+                                }
+                            }
                         }
                     }
                 }),
@@ -317,6 +346,12 @@ impl MarkdownWindow {
             subtitle_input,
             author_input,
             date_input,
+            organization_input,
+            version_input,
+            status_input,
+            document_id_input,
+            margin_input,
+            show_advanced_options: false,
             syncing_inputs: false,
             title_language: language(),
         };
@@ -579,7 +614,13 @@ impl MarkdownWindow {
 
     pub(super) fn sync_inputs_from_selected(&mut self, cx: &mut Context<Self>) {
         self.syncing_inputs = true;
-        if let Some(item) = self.queue.get(self.selected) {
+        if let Some(item) = self.queue.get(self.selected).cloned() {
+            let margin_str = item
+                .metadata
+                .margin
+                .as_ref()
+                .map(crate::md2typst::PageMargin::to_shorthand_string)
+                .unwrap_or_default();
             self.title_input
                 .update(cx, |f, cx| f.set_value(&item.metadata.title, cx));
             self.subtitle_input
@@ -588,11 +629,29 @@ impl MarkdownWindow {
                 .update(cx, |f, cx| f.set_value(&item.metadata.author, cx));
             self.date_input
                 .update(cx, |f, cx| f.set_value(&item.metadata.date, cx));
+            self.organization_input
+                .update(cx, |f, cx| f.set_value(&item.metadata.organization, cx));
+            self.version_input
+                .update(cx, |f, cx| f.set_value(&item.metadata.version, cx));
+            self.status_input
+                .update(cx, |f, cx| f.set_value(&item.metadata.status, cx));
+            self.document_id_input.update(cx, |f, cx| {
+                f.set_value(&item.metadata.layout.document_id, cx)
+            });
+            self.margin_input
+                .update(cx, |f, cx| f.set_value(&margin_str, cx));
         } else {
             self.title_input.update(cx, |f, cx| f.set_value("", cx));
             self.subtitle_input.update(cx, |f, cx| f.set_value("", cx));
             self.author_input.update(cx, |f, cx| f.set_value("", cx));
             self.date_input.update(cx, |f, cx| f.set_value("", cx));
+            self.organization_input
+                .update(cx, |f, cx| f.set_value("", cx));
+            self.version_input.update(cx, |f, cx| f.set_value("", cx));
+            self.status_input.update(cx, |f, cx| f.set_value("", cx));
+            self.document_id_input
+                .update(cx, |f, cx| f.set_value("", cx));
+            self.margin_input.update(cx, |f, cx| f.set_value("", cx));
         }
         self.syncing_inputs = false;
     }
@@ -1006,6 +1065,11 @@ impl MarkdownWindow {
             || self.subtitle_input.read(cx).is_composing()
             || self.author_input.read(cx).is_composing()
             || self.date_input.read(cx).is_composing()
+            || self.organization_input.read(cx).is_composing()
+            || self.version_input.read(cx).is_composing()
+            || self.status_input.read(cx).is_composing()
+            || self.document_id_input.read(cx).is_composing()
+            || self.margin_input.read(cx).is_composing()
         {
             return;
         }

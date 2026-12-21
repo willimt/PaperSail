@@ -214,6 +214,54 @@ pub fn theme_variables(theme: MermaidThemeId) -> Value {
             "clusterBkg": "#f2f4f2",
             "clusterBorder": "#d2dad6"
         }),
+        MermaidThemeId::InkVermilion => json!({
+            "fontFamily": "\"PingFang SC\", \"Noto Sans CJK SC\", \"Microsoft YaHei\", \"Segoe UI\", sans-serif",
+            "fontSize": "15px",
+            "primaryColor": "#f4f1e8",
+            "primaryBorderColor": "#d6d2c7",
+            "primaryTextColor": "#272d2c",
+            "secondaryColor": "#f5e8e6",
+            "secondaryBorderColor": "#a6392d",
+            "tertiaryColor": "#faf8f0",
+            "tertiaryBorderColor": "#d6d2c7",
+            "lineColor": "#615f56",
+            "textColor": "#272d2c",
+            "edgeLabelBackground": "#faf8f0",
+            "clusterBkg": "#f3f1e9",
+            "clusterBorder": "#d6d2c7"
+        }),
+        MermaidThemeId::ResearchBurgundy => json!({
+            "fontFamily": "\"PingFang SC\", \"Noto Sans CJK SC\", \"Microsoft YaHei\", \"Segoe UI\", sans-serif",
+            "fontSize": "15px",
+            "primaryColor": "#f7f6f7",
+            "primaryBorderColor": "#d7d1d4",
+            "primaryTextColor": "#211d22",
+            "secondaryColor": "#f5eaee",
+            "secondaryBorderColor": "#78233f",
+            "tertiaryColor": "#ffffff",
+            "tertiaryBorderColor": "#d7d1d4",
+            "lineColor": "#5f5960",
+            "textColor": "#211d22",
+            "edgeLabelBackground": "#ffffff",
+            "clusterBkg": "#f7f6f7",
+            "clusterBorder": "#d7d1d4"
+        }),
+        MermaidThemeId::FieldMoss => json!({
+            "fontFamily": "\"PingFang SC\", \"Noto Sans CJK SC\", \"Microsoft YaHei\", \"Segoe UI\", sans-serif",
+            "fontSize": "15px",
+            "primaryColor": "#f2f6f0",
+            "primaryBorderColor": "#c2d3c4",
+            "primaryTextColor": "#233425",
+            "secondaryColor": "#eaf2eb",
+            "secondaryBorderColor": "#37603a",
+            "tertiaryColor": "#fbfbf4",
+            "tertiaryBorderColor": "#c2d3c4",
+            "lineColor": "#566250",
+            "textColor": "#233425",
+            "edgeLabelBackground": "#fbfbf4",
+            "clusterBkg": "#f2f6f0",
+            "clusterBorder": "#c2d3c4"
+        }),
     }
 }
 
@@ -254,6 +302,33 @@ pub fn theme_postprocess_palette(theme: MermaidThemeId) -> Value {
             "labelColor": "#1e40af",
             "labelBg": "#ffffff",
             "textColor": "#0f172a"
+        }),
+        MermaidThemeId::InkVermilion => json!({
+            "accentFill": "#f5e8e6",
+            "accentStroke": "#a6392d",
+            "lineColor": "#615f56",
+            "backEdgeColor": "#8c2b22",
+            "labelColor": "#a6392d",
+            "labelBg": "#faf8f0",
+            "textColor": "#272d2c"
+        }),
+        MermaidThemeId::ResearchBurgundy => json!({
+            "accentFill": "#f5eaee",
+            "accentStroke": "#78233f",
+            "lineColor": "#5f5960",
+            "backEdgeColor": "#9b1c1c",
+            "labelColor": "#78233f",
+            "labelBg": "#ffffff",
+            "textColor": "#211d22"
+        }),
+        MermaidThemeId::FieldMoss => json!({
+            "accentFill": "#eaf2eb",
+            "accentStroke": "#37603a",
+            "lineColor": "#566250",
+            "backEdgeColor": "#973c34",
+            "labelColor": "#37603a",
+            "labelBg": "#fbfbf4",
+            "textColor": "#233425"
         }),
     }
 }
@@ -2079,6 +2154,30 @@ mod tests {
             formal["themeCSS"]
                 .as_str()
                 .is_some_and(|css| css.contains("#1f4e79"))
+        );
+
+        let ink = theme_postprocess_palette(MermaidThemeId::InkVermilion);
+        assert_eq!(ink["accentStroke"], "#a6392d");
+        assert_eq!(ink["labelBg"], "#faf8f0");
+        assert_eq!(
+            theme_variables(MermaidThemeId::InkVermilion)["primaryTextColor"],
+            "#272d2c"
+        );
+
+        let research = theme_postprocess_palette(MermaidThemeId::ResearchBurgundy);
+        assert_eq!(research["accentStroke"], "#78233f");
+        assert_eq!(research["labelBg"], "#ffffff");
+        assert_eq!(
+            theme_variables(MermaidThemeId::ResearchBurgundy)["primaryTextColor"],
+            "#211d22"
+        );
+
+        let moss = theme_postprocess_palette(MermaidThemeId::FieldMoss);
+        assert_eq!(moss["accentStroke"], "#37603a");
+        assert_eq!(moss["labelBg"], "#fbfbf4");
+        assert_eq!(
+            theme_variables(MermaidThemeId::FieldMoss)["primaryTextColor"],
+            "#233425"
         );
     }
 
