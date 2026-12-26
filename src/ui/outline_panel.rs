@@ -6,7 +6,7 @@ use gpui::{prelude::*, *};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
-#[derive(Default, Clone, Copy, Eq, PartialEq)]
+#[derive(Default, Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum NavigationTab {
     #[default]
     Outline,
@@ -41,6 +41,16 @@ impl OutlinePanel {
 
     pub(super) fn loaded(&self) -> bool {
         self.content.is_some()
+    }
+
+    pub(super) fn apply_loaded(&mut self, result: Result<Outline, String>) -> bool {
+        self.load = None;
+        self.content = Some(result.map(Chapters::new));
+        if self.empty_outline() {
+            self.tab = NavigationTab::Pages;
+            return true;
+        }
+        false
     }
 
     pub(super) fn reveal(&mut self, index: usize) {
@@ -183,7 +193,7 @@ impl Render for ChapterTip {
 }
 
 impl Reader {
-    pub(super) fn prepare_chapter_anchors(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn prepare_chapter_anchors(&mut self, window: &Window, cx: &mut Context<Self>) {
         let page = self.page;
         if self.opening || self.focus_mode {
             self.outline.anchors_load = None;
@@ -192,7 +202,7 @@ impl Reader {
         // Keep initial loading lazy. Once available, the footer uses the
         // same per-page anchors even when the outline sidebar is closed.
         if self.outline.content.is_none() {
-            if self.pages_open
+            if self.sidebar_visible(window)
                 && self.outline.tab == NavigationTab::Outline
                 && !self.search.results_open
             {
@@ -261,13 +271,10 @@ impl Reader {
                 .unwrap_or_else(|_| Err(tr("PDF 工作线程已停止。").into()));
             let _ = reader.update(cx, |reader, cx| {
                 if reader.document_id == document {
-                    reader.outline.load = None;
-                    reader.outline.content = Some(result.map(Chapters::new));
-                    // In narrow windows the outline is first requested when
-                    // the user opens navigation, after the initial toggle.
-                    if reader.pages_open && reader.sidebar_manual && reader.outline.empty_outline()
-                    {
-                        reader.outline.tab = NavigationTab::Pages;
+                    if reader.outline.apply_loaded(result) {
+                        reader
+                            .pages_scroll
+                            .scroll_to_item(reader.page, ScrollStrategy::Center);
                     }
                     cx.notify();
                 }
@@ -322,7 +329,7 @@ impl Reader {
                     .hover(move |d| d.bg(c.muted.opacity(0.10)))
                     .focus(move |d| d.border_color(c.accent))
                     .on_click(cx.listener(move |reader, _, _, cx| {
-                        reader.sidebar_manual = true;
+                        reader.workspace_sidebar.mark_manual();
                         reader.cancel_page_interaction();
                         reader.cancel_bookmark_rename();
                         match tab {
@@ -492,9 +499,7 @@ impl Reader {
                                     .focus(move |d| d.bg(c.selection_background(0.15)))
                                     .on_click(cx.listener(move |r, _, window, cx| {
                                         if let Some(target) = target {
-                                            if window.viewport_size().width < px(820.) {
-                                                r.pages_open = false;
-                                            }
+                                            r.dismiss_overlay_sidebar(window);
                                             r.follow_link(
                                                 target,
                                                 super::links::LinkPane::Document {
@@ -658,5 +663,50 @@ mod tests {
         assert_eq!(tree.visible[tree.visible_row(3)], 3);
         assert!(tree.collapsed.is_empty());
         assert!(chapters(&[0, 0]).branches.is_empty());
+    }
+
+    #[test]
+    fn empty_outline_falls_back_to_pages_without_overriding_other_tabs_or_errors() {
+        use super::{NavigationTab, OutlinePanel};
+
+        let empty = || {
+            Ok(Outline {
+                entries: Vec::new(),
+                truncated: false,
+            })
+        };
+        let non_empty = || {
+            Ok(Outline {
+                entries: vec![OutlineEntry {
+                    title: "Chapter 1".into(),
+                    depth: 0,
+                    open: true,
+                    uri: None,
+                    target: None,
+                }],
+                truncated: false,
+            })
+        };
+
+        let mut panel = OutlinePanel::default();
+        assert!(panel.apply_loaded(empty()));
+        assert_eq!(panel.tab, NavigationTab::Pages);
+
+        let mut panel = OutlinePanel::default();
+        assert!(!panel.apply_loaded(non_empty()));
+        assert_eq!(panel.tab, NavigationTab::Outline);
+
+        for tab in [NavigationTab::Bookmarks, NavigationTab::Annotations] {
+            let mut panel = OutlinePanel {
+                tab,
+                ..OutlinePanel::default()
+            };
+            assert!(!panel.apply_loaded(empty()));
+            assert_eq!(panel.tab, tab);
+        }
+
+        let mut panel = OutlinePanel::default();
+        assert!(!panel.apply_loaded(Err("failed".into())));
+        assert_eq!(panel.tab, NavigationTab::Outline);
     }
 }

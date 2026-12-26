@@ -283,7 +283,7 @@ impl Reader {
         self.selection = Default::default();
         if window.viewport_size().width < px(820.) {
             self.search.results_open = false;
-            self.pages_open = false;
+            self.dismiss_overlay_sidebar(window);
         }
         self.search.input.update(cx, |input, cx| {
             input.set_value_at_top(query, cx);

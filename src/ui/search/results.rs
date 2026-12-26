@@ -232,7 +232,7 @@ impl Reader {
                                     r.search.selected = i;
                                     if w.viewport_size().width < px(820.) {
                                         r.search.results_open = false;
-                                        r.pages_open = false;
+                                        r.dismiss_overlay_sidebar(w);
                                     }
                                     r.reveal_search_hit(cx);
                                     w.focus(&r.search.input.focus_handle(cx));

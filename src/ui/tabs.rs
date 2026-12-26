@@ -349,7 +349,7 @@ pub(crate) struct Workspace {
     placement_save: Option<Task<()>>,
     service: PdfService,
     dictionary: Entity<LookupState>,
-    sidebar_width: Rc<Cell<Option<u16>>>,
+    sidebar: Rc<super::sidebar::WorkspaceSidebar>,
     welcome: Entity<Reader>,
     settings: Option<WindowHandle<SettingsWindow>>,
     markdown: Option<WindowHandle<super::md2typst::MarkdownWindow>>,
@@ -375,11 +375,13 @@ impl Workspace {
     ) -> Self {
         let service = PdfService::start();
         let dictionary = cx.new(|_| LookupState::default());
-        let sidebar_width = Rc::new(Cell::new(None));
+        let sidebar = Rc::new(super::sidebar::WorkspaceSidebar::new(
+            window.viewport_size().width >= px(820.),
+        ));
         let welcome = Self::make_reader(
             &service,
             dictionary.clone(),
-            sidebar_width.clone(),
+            sidebar.clone(),
             None,
             window,
             cx,
@@ -390,7 +392,7 @@ impl Workspace {
             placement_save: None,
             service,
             dictionary,
-            sidebar_width,
+            sidebar,
             welcome,
             settings: None,
             markdown: None,
@@ -481,7 +483,7 @@ impl Workspace {
     fn make_reader(
         service: &PdfService,
         dictionary: Entity<LookupState>,
-        sidebar_width: Rc<Cell<Option<u16>>>,
+        sidebar: Rc<super::sidebar::WorkspaceSidebar>,
         defaults: Option<&Entity<Reader>>,
         window: &Window,
         cx: &mut Context<Self>,
@@ -493,9 +495,8 @@ impl Workspace {
                 workspace,
                 worker,
                 dictionary,
-                sidebar_width,
+                sidebar,
                 defaults,
-                window,
                 cx,
             )
         });
@@ -719,7 +720,7 @@ impl Workspace {
                 let reader = Self::make_reader(
                     &self.service,
                     self.dictionary.clone(),
-                    self.sidebar_width.clone(),
+                    self.sidebar.clone(),
                     Some(&previous),
                     window,
                     cx,

@@ -1,5 +1,66 @@
 use super::{Colors, Reader, search::RESULTS_WIDTH};
 use gpui::{prelude::*, *};
+use std::cell::Cell;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct SidebarState {
+    open: bool,
+    manual: bool,
+    width: Option<u16>,
+}
+
+pub(super) struct WorkspaceSidebar {
+    state: Cell<SidebarState>,
+}
+
+impl WorkspaceSidebar {
+    pub(super) fn new(open: bool) -> Self {
+        Self {
+            state: Cell::new(SidebarState {
+                open,
+                manual: false,
+                width: None,
+            }),
+        }
+    }
+
+    pub(super) fn is_open(&self) -> bool {
+        self.state.get().open
+    }
+
+    pub(super) fn is_manual(&self) -> bool {
+        self.state.get().manual
+    }
+
+    pub(super) fn width(&self) -> Option<u16> {
+        self.state.get().width
+    }
+
+    pub(super) fn set_open(&self, open: bool) {
+        let mut state = self.state.get();
+        state.open = open;
+        self.state.set(state);
+    }
+
+    pub(super) fn set_open_manual(&self, open: bool) {
+        let mut state = self.state.get();
+        state.open = open;
+        state.manual = true;
+        self.state.set(state);
+    }
+
+    pub(super) fn mark_manual(&self) {
+        let mut state = self.state.get();
+        state.manual = true;
+        self.state.set(state);
+    }
+
+    pub(super) fn set_width(&self, width: Option<u16>) {
+        let mut state = self.state.get();
+        state.width = width;
+        self.state.set(state);
+    }
+}
 
 pub(super) struct Resize {
     initial_width: f32,
@@ -29,25 +90,51 @@ fn manual_navigation_after_resize(manual: bool, results_open: bool) -> bool {
     manual || !results_open
 }
 
+fn sidebar_visible_for(
+    focus_mode: bool,
+    count: usize,
+    results_open: bool,
+    open: bool,
+    manual: bool,
+    window_width: f32,
+    sidebar_width: f32,
+    split: bool,
+) -> bool {
+    if focus_mode || count == 0 {
+        return false;
+    }
+    // Only collapse an automatically opened navigation sidebar. Leave manual navigation alone.
+    if results_open {
+        return true;
+    }
+    if !open || manual {
+        return open;
+    }
+    auto_sidebar_fits(window_width, sidebar_width, split)
+}
+
 impl Reader {
+    pub(super) fn sidebar_open(&self) -> bool {
+        self.workspace_sidebar.is_open()
+    }
+
+    pub(super) fn dismiss_overlay_sidebar(&self, window: &Window) {
+        if window.viewport_size().width < px(820.) && self.workspace_sidebar.is_manual() {
+            self.workspace_sidebar.set_open(false);
+        }
+    }
+
     pub(super) fn sidebar_visible(&self, window: &Window) -> bool {
-        if self.focus_mode || self.count == 0 {
-            return false;
-        }
-        // Only collapse an automatically opened outline. Leave manual navigation alone.
-        if self.search.results_open {
-            return true;
-        }
-        if !self.pages_open || self.sidebar_manual {
-            return self.pages_open;
-        }
-        self.outline.loaded()
-            && !self.outline.empty_outline()
-            && auto_sidebar_fits(
-                f32::from(window.viewport_size().width),
-                self.sidebar_width(window),
-                self.reference.is_some() || self.split.is_some(),
-            )
+        sidebar_visible_for(
+            self.focus_mode,
+            self.count,
+            self.search.results_open,
+            self.workspace_sidebar.is_open(),
+            self.workspace_sidebar.is_manual(),
+            f32::from(window.viewport_size().width),
+            self.sidebar_width(window),
+            self.reference.is_some() || self.split.is_some(),
+        )
     }
 
     pub(super) fn docked_sidebar_width(&self, window: &Window) -> f32 {
@@ -64,8 +151,8 @@ impl Reader {
             .as_ref()
             .map(|drag| drag.width)
             .or(self
-                .workspace_sidebar_width
-                .get()
+                .workspace_sidebar
+                .width()
                 .or(self.prefs.sidebar_width)
                 .map(f32::from))
             .unwrap_or(if self.search.results_open {
@@ -109,8 +196,12 @@ impl Reader {
                 MouseButton::Left,
                 cx.listener(move |r, e: &MouseDownEvent, w, cx| {
                     r.cancel_page_interaction();
-                    r.sidebar_manual =
-                        manual_navigation_after_resize(r.sidebar_manual, r.search.results_open);
+                    if manual_navigation_after_resize(
+                        r.workspace_sidebar.is_manual(),
+                        r.search.results_open,
+                    ) {
+                        r.workspace_sidebar.mark_manual();
+                    }
                     r.sidebar_drag = Some(Resize {
                         initial_width: width,
                         pointer_offset: f32::from(e.position.x) - width,
@@ -143,7 +234,7 @@ impl Reader {
             let changed = width != drag.initial_width.round();
             self.sidebar_drag = None;
             if changed {
-                self.workspace_sidebar_width.set(Some(width as u16));
+                self.workspace_sidebar.set_width(Some(width as u16));
                 self.set_preference(cx, |p| p.sidebar_width = Some(width as u16));
             }
             cx.notify();
@@ -183,5 +274,59 @@ mod tests {
         assert!(!super::auto_sidebar_fits(840., 224., true));
         assert!(super::auto_sidebar_fits(944., 224., true));
         assert!(!super::auto_sidebar_fits(1080., 380., true));
+    }
+
+    #[test]
+    fn sidebar_visibility_does_not_depend_on_outline_and_respects_manual_and_fit() {
+        use super::sidebar_visible_for;
+
+        // Focus mode and empty documents always hide the sidebar.
+        assert!(!sidebar_visible_for(true, 10, true, true, true, 1280., 224., false));
+        assert!(!sidebar_visible_for(false, 0, true, true, true, 1280., 224., false));
+
+        // Search results always keep the sidebar visible when a document is open.
+        assert!(sidebar_visible_for(false, 10, true, false, true, 640., 224., false));
+
+        // Closed state stays closed regardless of viewport width or manual flag.
+        assert!(!sidebar_visible_for(false, 10, false, false, false, 1280., 224., false));
+        assert!(!sidebar_visible_for(false, 10, false, false, true, 1280., 224., false));
+
+        // Manual open overrides narrow and split auto-collapse rules.
+        assert!(sidebar_visible_for(false, 10, false, true, true, 640., 224., false));
+        assert!(sidebar_visible_for(false, 10, false, true, true, 840., 224., true));
+
+        // Automatic open depends only on viewport fit (not outline presence).
+        assert!(sidebar_visible_for(false, 10, false, true, false, 1280., 224., false));
+        assert!(!sidebar_visible_for(false, 10, false, true, false, 800., 224., false));
+        assert!(!sidebar_visible_for(false, 10, false, true, false, 840., 224., true));
+        assert!(sidebar_visible_for(false, 10, false, true, false, 944., 224., true));
+    }
+
+    #[test]
+    fn workspace_sidebar_shares_open_manual_and_width_across_tabs() {
+        use super::WorkspaceSidebar;
+        use std::rc::Rc;
+
+        let tab_a = Rc::new(WorkspaceSidebar::new(true));
+        let tab_b = tab_a.clone();
+        assert!(tab_b.is_open());
+        assert!(!tab_b.is_manual());
+        assert_eq!(tab_b.width(), None);
+
+        tab_a.set_open_manual(false);
+        assert!(!tab_b.is_open());
+        assert!(tab_b.is_manual());
+
+        tab_b.set_open(true);
+        assert!(tab_a.is_open());
+        assert!(tab_a.is_manual());
+
+        let auto_tab_a = Rc::new(WorkspaceSidebar::new(true));
+        let auto_tab_b = auto_tab_a.clone();
+        auto_tab_a.mark_manual();
+        assert!(auto_tab_b.is_manual());
+
+        auto_tab_b.set_width(Some(312));
+        assert_eq!(auto_tab_a.width(), Some(312));
     }
 }

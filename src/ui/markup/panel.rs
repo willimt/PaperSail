@@ -608,7 +608,7 @@ impl Reader {
                                 )
                                 .on_click(cx.listener(move |r, _, w, cx| {
                                     if w.viewport_size().width < px(820.) {
-                                        r.pages_open = false;
+                                        r.dismiss_overlay_sidebar(w);
                                         w.focus(&r.focus);
                                     }
                                     r.go_to_at(page, y, cx);

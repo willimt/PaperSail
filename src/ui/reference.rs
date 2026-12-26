@@ -372,7 +372,7 @@ impl Reader {
             return;
         }
         if w.viewport_size().width < px(820.) {
-            self.pages_open = false;
+            self.dismiss_overlay_sidebar(w);
             self.search.results_open = false;
         }
         if self.split.is_some() {

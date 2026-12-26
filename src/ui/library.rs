@@ -9,6 +9,7 @@ mod bookmark_list;
 #[derive(Default)]
 pub(super) struct Library {
     marks: Vec<Bookmark>,
+    marks_loaded: bool,
     rename: Option<bookmark_list::Rename>,
     menu: Option<bookmark_list::BookmarkMenu>,
     thumbnails: HashMap<usize, Thumbnail>,
@@ -25,6 +26,7 @@ impl Library {
 impl Reader {
     pub(super) fn clear_marks(&mut self) {
         self.library.marks.clear();
+        self.library.marks_loaded = false;
         self.library.rename = None;
         self.library.menu = None;
     }
@@ -123,11 +125,11 @@ fn records(path: &std::path::Path) -> Result<Vec<Entry>, String> {
 }
 
 impl Reader {
-    pub(super) fn show_bookmarks(&mut self, cx: &mut Context<Self>) {
-        self.close_bookmark_menu();
+    fn load_bookmarks(&mut self) -> bool {
         let Some(path) = self.path.as_ref() else {
-            return;
+            return false;
         };
+        self.library.marks_loaded = true;
         match data_dir().and_then(|dir| records(&dir.join("bookmarks.json"))) {
             Ok(entries) => {
                 self.library.marks = entries
@@ -141,15 +143,35 @@ impl Reader {
                 for mark in &mut self.library.marks {
                     mark.position = mark.position.normalized();
                 }
+                true
             }
             Err(e) => {
                 self.message = e;
-                cx.notify();
-                return;
+                false
             }
         }
-        self.pages_open = true;
-        self.sidebar_manual = true;
+    }
+
+    pub(super) fn prepare_bookmarks(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.opening
+            || self.library.marks_loaded
+            || self.search.results_open
+            || self.outline.tab != outline_panel::NavigationTab::Bookmarks
+            || !self.sidebar_visible(window)
+        {
+            return;
+        }
+        let _ = self.load_bookmarks();
+        cx.notify();
+    }
+
+    pub(super) fn show_bookmarks(&mut self, cx: &mut Context<Self>) {
+        self.close_bookmark_menu();
+        if !self.load_bookmarks() {
+            cx.notify();
+            return;
+        }
+        self.workspace_sidebar.set_open_manual(true);
         self.outline.tab = outline_panel::NavigationTab::Bookmarks;
         self.search.results_open = false;
         cx.notify();
@@ -348,7 +370,7 @@ impl Reader {
                             )
                             .on_click(cx.listener(move |r, _, w, cx| {
                                 if w.viewport_size().width < px(820.) {
-                                    r.pages_open = false;
+                                    r.dismiss_overlay_sidebar(w);
                                     w.focus(&r.focus);
                                 }
                                 r.go_to(i, cx);

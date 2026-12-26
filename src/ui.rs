@@ -219,9 +219,7 @@ pub(crate) struct Reader {
     search: SearchState,
     view_menu: Option<(reading_modes::ViewMenu, usize)>,
     anchors: OverlayAnchors,
-    pages_open: bool,
-    sidebar_manual: bool,
-    workspace_sidebar_width: Rc<Cell<Option<u16>>>,
+    workspace_sidebar: Rc<sidebar::WorkspaceSidebar>,
     sidebar_drag: Option<sidebar::Resize>,
     scrollbar_drag: Option<scrollbar::Drag>,
     palette: commands::CommandPalette,
@@ -252,9 +250,8 @@ impl Reader {
         workspace: WeakEntity<Workspace>,
         worker: PdfWorker,
         dictionary: Entity<LookupState>,
-        workspace_sidebar_width: Rc<Cell<Option<u16>>>,
+        workspace_sidebar: Rc<sidebar::WorkspaceSidebar>,
         defaults: Option<&Entity<Reader>>,
-        window: &Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let mut errors = vec![];
@@ -359,9 +356,7 @@ impl Reader {
             search: SearchState::new(cx),
             view_menu: None,
             anchors: OverlayAnchors::default(),
-            pages_open: window.viewport_size().width >= px(820.),
-            sidebar_manual: false,
-            workspace_sidebar_width,
+            workspace_sidebar,
             sidebar_drag: None,
             scrollbar_drag: None,
             palette: commands::CommandPalette::new(cx),
@@ -530,7 +525,8 @@ impl Reader {
                         let navigation = r.outline.tab;
                         r.outline = Default::default();
                         r.outline.tab = navigation;
-                        if r.pages_open && navigation == outline_panel::NavigationTab::Bookmarks {
+                        if r.sidebar_open() && navigation == outline_panel::NavigationTab::Bookmarks
+                        {
                             r.show_bookmarks(cx);
                         }
                         r.markup.reset_summary();
@@ -671,13 +667,13 @@ impl Reader {
             return;
         }
         self.cancel_page_interaction();
-        self.pages_open = !self.sidebar_visible(window);
-        self.sidebar_manual = true;
-        if self.pages_open && self.outline.empty_outline() {
+        let open = !self.sidebar_visible(window);
+        self.workspace_sidebar.set_open_manual(open);
+        if open && self.outline.empty_outline() {
             self.outline.tab = outline_panel::NavigationTab::Pages;
         }
         self.search.results_open = false;
-        if !self.pages_open {
+        if !open {
             window.focus(&self.focus);
         }
         self.pages_scroll
@@ -963,7 +959,8 @@ impl Reader {
         self.track_position(cx);
         self.prepare_rasters(layout_view, fit_height, window, cx);
         self.prepare_tiles(layout_view, fit_height, window, cx);
-        self.prepare_chapter_anchors(cx);
+        self.prepare_chapter_anchors(window, cx);
+        self.prepare_bookmarks(window, cx);
         self.prepare_annotations_summary(cx);
         self.measure_page_sizes(cx);
     }

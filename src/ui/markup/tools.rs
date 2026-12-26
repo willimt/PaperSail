@@ -226,7 +226,7 @@ impl Reader {
 impl Reader {
     pub(in crate::ui) fn annotations_sidebar_open(&self) -> bool {
         !self.focus_mode
-            && self.pages_open
+            && self.sidebar_open()
             && !self.search.results_open
             && self.outline.tab == outline_panel::NavigationTab::Annotations
             && self.count > 0
@@ -245,7 +245,7 @@ impl Reader {
         self.cancel_page_interaction();
         self.cancel_bookmark_rename();
         self.markup.close_panel();
-        self.pages_open = true;
+        self.workspace_sidebar.set_open_manual(true);
         self.outline.tab = outline_panel::NavigationTab::Annotations;
         self.search.results_open = false;
         self.load_summary(cx);

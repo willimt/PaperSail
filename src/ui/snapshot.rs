@@ -49,9 +49,7 @@ impl Reader {
         }
         self.dismiss_doc_tools();
         self.dismiss_search(cx);
-        if w.viewport_size().width < px(820.) {
-            self.pages_open = false;
-        }
+        self.dismiss_overlay_sidebar(w);
         self.page_entry = None;
         self.palette.mode = None;
         self.selection = Default::default();
