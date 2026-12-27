@@ -139,16 +139,20 @@ impl Reader {
                 },
                 cx,
             )
+            .w(px(22.))
+            .h(px(20.))
+            .rounded(px(5.))
             .into_any_element()
         } else {
             div()
                 .flex_none()
-                .w(px(30.))
-                .h(px(26.))
+                .w(px(22.))
+                .h(px(20.))
+                .rounded(px(5.))
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(super::header::symbol(glyph, 13., c.muted.opacity(0.4)))
+                .child(super::header::symbol(glyph, 12., c.muted.opacity(0.38)))
                 .into_any_element()
         }
     }
@@ -460,8 +464,15 @@ impl Reader {
                 self.count
             )
         };
-        let mut modes = div().flex().items_center().gap_1();
+        let mut modes = div()
+            .flex()
+            .items_center()
+            .p(px(2.))
+            .gap(px(2.))
+            .rounded(px(7.))
+            .bg(c.muted.opacity(0.09));
         for (index, option) in Mode::ALL.into_iter().enumerate() {
+            let selected = option == mode;
             modes = modes.child(
                 div()
                     .id(("page-entry-mode", index))
@@ -469,11 +480,23 @@ impl Reader {
                     .flex()
                     .justify_center()
                     .py_1()
-                    .rounded_sm()
+                    .rounded(px(5.))
+                    .border_1()
+                    .border_color(if selected {
+                        c.line.opacity(0.55)
+                    } else {
+                        transparent_black()
+                    })
+                    .text_size(rems(12. / 16.))
                     .cursor_pointer()
-                    .hover(move |d| d.bg(c.canvas))
-                    .when(option == mode, |d| {
-                        d.bg(c.selection_background(0.12)).text_color(c.accent)
+                    .when(selected, |d| {
+                        d.bg(c.paper)
+                            .shadow_sm()
+                            .text_color(c.ink)
+                            .font_weight(FontWeight::MEDIUM)
+                    })
+                    .when(!selected, |d| {
+                        d.text_color(c.muted).hover(move |d| d.text_color(c.ink))
                     })
                     .on_mouse_down(
                         MouseButton::Left,
@@ -505,7 +528,7 @@ impl Reader {
                     .px_2()
                     .py_1()
                     .border_1()
-                    .rounded_sm()
+                    .rounded(px(6.))
                     .border_color(if entry.error.is_some() {
                         rgb(0xc75b55).into()
                     } else {
@@ -534,7 +557,7 @@ impl Reader {
             .child(
                 div()
                     .id("page-entry-go")
-                    .rounded_sm()
+                    .rounded(px(6.))
                     .cursor_pointer()
                     .bg(c.accent)
                     .text_color(c.on_accent)
@@ -561,12 +584,11 @@ impl Reader {
                     footer::HEIGHT + 4.
                 }))
                 .w((w.rem_size() * 21.).min(w.viewport_size().width - px(16.)))
-                .p_2()
+                .p(px(10.))
                 .flex()
                 .flex_col()
                 .gap_2()
                 .occlude()
-                .shadow_md()
                 .on_mouse_down_out(cx.listener(|r, _, w, cx| {
                     r.page_entry = None;
                     w.focus(&r.focus);
@@ -593,17 +615,17 @@ impl Reader {
         let width = rems(((self.count.to_string().len() as f32 * 8. + 14.).max(30.)) / 16.);
         let field = div()
             .w(width)
-            .h(px(22.))
+            .h(px(20.))
             .flex_none()
             .flex()
             .items_center()
             .overflow_hidden()
-            .rounded_sm()
+            .rounded(px(5.))
             .border_1()
             .border_color(if self.page_entry.is_some() {
                 c.accent
             } else {
-                c.line
+                c.line.opacity(0.55)
             })
             .bg(c.paper)
             .text_color(c.ink)

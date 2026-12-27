@@ -48,7 +48,7 @@ impl Reader {
     ) -> Div {
         let colors = self.colors(window);
         div()
-            .h(px(34.))
+            .h(px(super::header::HEIGHT))
             .w_full()
             .flex()
             .flex_none()
@@ -59,7 +59,7 @@ impl Reader {
                 colors.panel
             })
             .border_b_1()
-            .border_color(colors.line)
+            .border_color(colors.hairline())
             .when_some(macos_traffic_light_spacer(window), |bar, spacer| {
                 bar.child(spacer)
             })

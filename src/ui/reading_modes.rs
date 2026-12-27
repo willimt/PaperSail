@@ -168,11 +168,10 @@ impl Reader {
             .when(zoom, |d| d.bottom(px(footer::HEIGHT + 4.)))
             .when(!zoom, |d| d.top(anchor.bottom() + px(4.)))
             .w(width)
-            .p_1()
+            .p(px(5.))
             .flex()
             .flex_col()
             .occlude()
-            .shadow_md()
             .on_mouse_down_out(cx.listener(move |r, e: &MouseDownEvent, _, cx| {
                 if !menu.anchor(r).contains(&e.position) {
                     r.view_menu = None;
@@ -187,9 +186,9 @@ impl Reader {
                     .h(row_height)
                     .px_2()
                     .gap_2()
-                    .rounded_sm()
+                    .rounded(px(6.))
                     .when(i == separator, |d| {
-                        d.mt_1().border_t_1().border_color(c.line)
+                        d.mt_1().border_t_1().border_color(c.hairline())
                     })
                     .when(i == cursor, |d| d.bg(c.selection_background(0.13)))
                     .cursor_pointer()

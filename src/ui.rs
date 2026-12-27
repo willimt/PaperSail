@@ -75,20 +75,28 @@ struct Colors {
 }
 
 impl Colors {
+    fn hairline(self) -> Hsla {
+        self.line.opacity(0.65)
+    }
+
     fn popup(self) -> Div {
         div()
-            .rounded(px(5.))
+            .rounded(px(10.))
             .bg(self.paper)
             .border_1()
-            .border_color(self.line)
+            .border_color(self.line.opacity(0.85))
+            .shadow_lg()
     }
 
     fn tooltip(self) -> Div {
-        self.popup()
-            .rounded(px(4.))
-            .px_2()
-            .py_1()
-            .shadow_sm()
+        div()
+            .rounded(px(6.))
+            .bg(self.paper)
+            .border_1()
+            .border_color(self.line.opacity(0.85))
+            .px(px(8.))
+            .py(px(4.))
+            .shadow_md()
             .text_color(self.ink)
             .text_size(gpui::rems(12. / 16.))
     }
@@ -1417,13 +1425,19 @@ impl Reader {
             .flex()
             .flex_col()
             .when(overlay, |d| {
-                d.absolute().left_0().top_0().shadow_md().occlude()
+                d.absolute()
+                    .left_0()
+                    .top_0()
+                    .rounded_r(px(10.))
+                    .shadow_lg()
+                    .occlude()
             })
             .bg(c.panel)
             .border_r_1()
-            .border_color(c.line)
-            .px(px(6.))
-            .pt(px(6.))
+            .border_color(c.hairline())
+            .px(px(8.))
+            .pt(px(4.))
+            .pb(px(6.))
             .child(self.navigation_tabs(c, width, cx))
             .child(list)
     }

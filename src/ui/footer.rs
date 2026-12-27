@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) const HEIGHT: f32 = 30.;
+pub(super) const HEIGHT: f32 = 32.;
 
 impl Reader {
     pub(super) fn footer_bar(&self, c: Colors, window: &Window, cx: &Context<Self>) -> Div {
@@ -37,11 +37,11 @@ impl Reader {
         let mut footer =
             div()
                 .h(px(HEIGHT))
-                .px_2()
+                .px(px(10.))
                 .flex_shrink_0()
                 .bg(c.chrome)
                 .border_t_1()
-                .border_color(c.line)
+                .border_color(c.hairline())
                 .flex()
                 .items_center()
                 .gap(px(if window.viewport_size().width < px(820.) {
@@ -149,10 +149,22 @@ impl Reader {
                     ))
                 })
                 .child(self.zoom_control(c, cx))
-                .child(header::divider(c))
-                .child(self.page_step_button(true, c, cx))
-                .child(self.page_number_control(c, cx))
-                .child(self.page_step_button(false, c, cx));
+                .child(
+                    div()
+                        .h(px(24.))
+                        .px(px(2.))
+                        .gap(px(2.))
+                        .flex()
+                        .items_center()
+                        .flex_none()
+                        .rounded(px(7.))
+                        .bg(c.muted.opacity(0.08))
+                        .border_1()
+                        .border_color(c.line.opacity(0.45))
+                        .child(self.page_step_button(true, c, cx))
+                        .child(self.page_number_control(c, cx))
+                        .child(self.page_step_button(false, c, cx)),
+                );
         }
         footer
     }

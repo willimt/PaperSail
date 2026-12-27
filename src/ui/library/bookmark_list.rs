@@ -302,9 +302,9 @@ impl Reader {
             .gap(px(2.))
             .h(px(30.))
             .px(px(2.))
-            .rounded_sm()
+            .rounded(px(6.))
             .when(mark.position.page == self.page, |d| {
-                d.bg(c.selection_background(0.12))
+                d.bg(c.selection_background(0.14))
             });
         if let Some(edit) = self
             .library
@@ -320,7 +320,7 @@ impl Reader {
                         .h(px(26.))
                         .px_1()
                         .border_1()
-                        .rounded_sm()
+                        .rounded(px(6.))
                         .border_color(c.accent)
                         .bg(c.paper)
                         .child(edit.input.clone()),
@@ -365,7 +365,7 @@ impl Reader {
         .cursor_pointer()
         .gap_1()
         .px_1()
-        .hover(move |s| s.bg(c.muted.opacity(0.12)))
+        .hover(move |s| s.bg(c.muted.opacity(0.08)))
         .focus(move |s| s.bg(c.selection_background(0.18)))
         .child(header::symbol("\u{e8a4}", 12., c.accent))
         .child(div().min_w_0().truncate().child(label.clone()))
@@ -388,10 +388,22 @@ impl Reader {
                 )
             };
             return div()
-                .p_2()
-                .text_sm()
-                .text_color(c.muted)
-                .child(empty_hint)
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(8.))
+                .px_4()
+                .text_center()
+                .child(header::symbol("\u{e8a4}", 20., c.muted.opacity(0.45)))
+                .child(
+                    div()
+                        .text_size(gpui::rems(12. / 16.))
+                        .text_color(c.muted)
+                        .child(empty_hint),
+                )
                 .into_any_element();
         }
         uniform_list(

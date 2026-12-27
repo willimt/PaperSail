@@ -319,53 +319,87 @@ impl Reader {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .w(px(103.))
-                            .h(px(116.));
+                            .w(px(112.))
+                            .h(px(124.));
                         if let Some(thumbnail) = r.library.thumbnails.get(&i) {
                             let page_size = r.sizes[i];
                             let (width, height) =
                                 thumbnail_view(page_size, w.scale_factor()).display_size(page_size);
                             tile = tile.child(
                                 div()
-                                    .w(px(width))
-                                    .h(px(height))
-                                    .shadow_sm()
-                                    .when(!c.dark, |d| d.border_1().border_color(c.line))
-                                    .child(raster_layer(
-                                        thumbnail.image.clone(),
-                                        size(width, height),
-                                    )),
+                                    .p(px(3.))
+                                    .rounded(px(6.))
+                                    .border_2()
+                                    .border_color(if active {
+                                        c.accent
+                                    } else {
+                                        transparent_black()
+                                    })
+                                    .when(active, |d| d.bg(c.selection_background(0.10)))
+                                    .child(
+                                        div()
+                                            .w(px(width))
+                                            .h(px(height))
+                                            .rounded(px(2.))
+                                            .overflow_hidden()
+                                            .shadow_sm()
+                                            .when(!c.dark, |d| d.border_1().border_color(c.hairline()))
+                                            .child(raster_layer(
+                                                thumbnail.image.clone(),
+                                                size(width, height),
+                                            )),
+                                    ),
                             );
                         } else {
                             tile = tile.child(
                                 div()
-                                    .w(px(70.))
-                                    .h(px(96.))
-                                    .bg(c.paper)
-                                    .border_1()
-                                    .border_color(c.line),
+                                    .p(px(3.))
+                                    .rounded(px(6.))
+                                    .border_2()
+                                    .border_color(if active {
+                                        c.accent
+                                    } else {
+                                        transparent_black()
+                                    })
+                                    .when(active, |d| d.bg(c.selection_background(0.10)))
+                                    .child(
+                                        div()
+                                            .w(px(70.))
+                                            .h(px(96.))
+                                            .rounded(px(2.))
+                                            .bg(c.paper)
+                                            .border_1()
+                                            .border_color(c.hairline()),
+                                    ),
                             );
                         }
                         div()
                             .id(("page-tile", i))
                             .tab_index(0)
-                            .h(px(148.))
+                            .h(px(158.))
                             .w_full()
                             .flex()
                             .flex_col()
                             .items_center()
                             .justify_center()
-                            .gap(px(3.))
-                            .rounded_md()
-                            .when(active, |s| s.bg(c.selection_background(0.12)))
+                            .gap(px(4.))
+                            .rounded(px(8.))
                             .cursor_pointer()
-                            .hover(move |s| s.bg(c.selection_background(0.09)))
-                            .focus(move |s| s.bg(c.selection_background(0.15)))
+                            .hover(move |s| s.bg(c.muted.opacity(0.06)))
+                            .focus(move |s| s.bg(c.selection_background(0.12)))
                             .child(tile)
                             .child(
                                 div()
+                                    .px(px(8.))
+                                    .py(px(1.))
+                                    .rounded_full()
                                     .text_size(gpui::rems(11. / 16.))
-                                    .text_color(if active { c.accent } else { c.muted })
+                                    .when(active, |d| {
+                                        d.bg(c.accent)
+                                            .text_color(c.on_accent)
+                                            .font_weight(FontWeight::MEDIUM)
+                                    })
+                                    .when(!active, |d| d.text_color(c.muted))
                                     .child(crate::tr_format!("第 {} 页", "Page {}", i + 1)),
                             )
                             .on_click(cx.listener(move |r, _, w, cx| {

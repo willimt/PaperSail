@@ -32,7 +32,7 @@ pub(super) use recently_closed::ClosedView;
 use recently_closed::{ClosedTab, RecentlyClosed};
 use tab_list::TabList;
 
-pub(super) const BAR_HEIGHT: f32 = 34.;
+pub(super) const BAR_HEIGHT: f32 = 36.;
 const TAB_MIN_WIDTH: f32 = 112.;
 const TAB_MAX_WIDTH: f32 = 228.;
 const TAB_CLOSE_WIDTH: f32 = 22.;
@@ -1242,7 +1242,7 @@ impl Workspace {
         cx: &Context<Reader>,
     ) -> Div {
         let handle = &reader.workspace;
-        let sidebar_width = reader.docked_sidebar_width(window).max(36.);
+        let sidebar_width = reader.docked_sidebar_width(window);
         let bar_width = f32::from(window.viewport_size().width) - sidebar_width;
         let font_size = window.rem_size() * (12. / 16.);
         let tab_font = font(reader.prefs.ui_font.clone());
@@ -1330,7 +1330,9 @@ impl Workspace {
             .items_center()
             .flex_none()
             .bg(c.panel)
-            .child(reader.sidebar_header(c, sidebar_width, window, cx));
+            .when(sidebar_width > 0., |d| {
+                d.child(reader.sidebar_header(c, sidebar_width, cx))
+            });
         for slot in range {
             let tab_width = widths[slot].min(max_single);
             let index = match strip[slot] {
@@ -1366,23 +1368,12 @@ impl Workspace {
                             .w(px(tab_width))
                             .flex_none()
                             .border_b_1()
-                            .border_color(c.line)
+                            .border_color(c.hairline())
                             .flex()
                             .items_center()
-                            .px_1()
+                            .px(px(2.))
+                            .py(px(4.))
                             .cursor_pointer()
-                            .when(active, |d| {
-                                d.bg(c.canvas).child(
-                                    div()
-                                        .absolute()
-                                        .top_0()
-                                        .left_0()
-                                        .right_0()
-                                        .h(px(2.))
-                                        .bg(c.accent),
-                                )
-                            })
-                            .when(!active, |d| d.hover(move |d| d.bg(c.muted.opacity(0.08))))
                             .on_click(move |_, _, cx| {
                                 let _ = owner.update(cx, |ws, cx| ws.toggle_group(&name, cx));
                             })
@@ -1411,11 +1402,17 @@ impl Workspace {
                                     .flex()
                                     .items_center()
                                     .gap_1()
-                                    .px_1()
+                                    .px(px(6.))
                                     .w_full()
-                                    .h((window.rem_size() * 1.35).clamp(px(24.), px(28.)))
+                                    .h_full()
+                                    .rounded(px(7.))
                                     .bg(color.opacity(if active { 0.22 } else { 0.12 }))
-                                    .rounded_md()
+                                    .when(active, |d| {
+                                        d.border_1().border_color(color.opacity(0.45))
+                                    })
+                                    .when(!active, |d| {
+                                        d.hover(move |d| d.bg(color.opacity(0.18)))
+                                    })
                                     .child(super::header::symbol(
                                         if group.collapsed {
                                             "\u{e76c}"
@@ -1524,44 +1521,13 @@ impl Workspace {
                         )
                     })
                     .relative()
-                    .when_some(tab.group.as_ref(), |d, g| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .left_0()
-                                .bottom_0()
-                                .right_0()
-                                .h(px(2.))
-                                .bg(groups::color(g)),
-                        )
-                    })
                     .w(px(tab_width))
                     .h_full()
                     .flex_none()
-                    .flex()
-                    .items_center()
-                    .pl(px(12.))
-                    .pr(px(4.))
-                    .gap(px(4.))
-                    .border_r_1()
-                    .when(!active, |d| d.border_b_1())
-                    .border_color(c.line)
-                    .text_color(if active { c.ink } else { c.muted })
-                    .when(active, |d| {
-                        d.bg(c.canvas).child(
-                            div()
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .right_0()
-                                .h(px(2.))
-                                .bg(c.accent),
-                        )
-                    })
-                    .when(!active && menu_target, |d| d.bg(c.muted.opacity(0.12)))
-                    .when(!active, |d| {
-                        d.hover(move |d| d.bg(c.muted.opacity(0.08)).text_color(c.ink))
-                    })
+                    .px(px(2.))
+                    .py(px(4.))
+                    .border_b_1()
+                    .border_color(c.hairline())
                     .cursor_pointer()
                     .on_mouse_down(MouseButton::Middle, move |_, window, cx| {
                         window.prevent_default();
@@ -1581,55 +1547,98 @@ impl Workspace {
                         let _ = select.update(cx, |ws, cx| ws.activate_tab(target, window, cx));
                     })
                     .child(
-                        super::header::symbol(
-                            "\u{e8a5}",
-                            12.,
-                            if active { c.accent } else { c.muted },
-                        )
-                        .w(font_size),
-                    )
-                    .child(
                         div()
-                            .id(("tab-name", id))
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_size(gpui::rems(12. / 16.))
-                            .tooltip(move |_, cx| {
-                                cx.new(|_| HeaderTip(full_path.clone(), c)).into()
-                            })
-                            .child(label),
-                    )
-                    .when(tab.dirty, |d| {
-                        d.child(div().size(px(6.)).flex_none().rounded_full().bg(c.accent))
-                    })
-                    .child(
-                        div()
-                            .id(("tab-close", id))
-                            .size(px(TAB_CLOSE_WIDTH))
-                            .flex_none()
+                            .relative()
+                            .size_full()
+                            .rounded(px(7.))
+                            .pl(px(8.))
+                            .pr(px(4.))
                             .flex()
                             .items_center()
-                            .justify_center()
-                            .rounded_sm()
-                            .text_color(c.muted)
-                            .hover(move |d| d.bg(c.muted.opacity(0.16)).text_color(c.ink))
-                            .cursor_pointer()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(move |_, window, cx| {
-                                cx.stop_propagation();
-                                let _ = close.update(cx, |ws, cx| {
-                                    if let Some(index) = ws
-                                        .tabs
-                                        .iter()
-                                        .position(|tab| tab.reader.entity_id() == target)
-                                    {
-                                        ws.close_tab(index, window, cx);
-                                    }
-                                });
+                            .gap(px(4.))
+                            .border_1()
+                            .when(active, |d| {
+                                d.bg(c.paper)
+                                    .border_color(c.line.opacity(0.65))
+                                    .shadow_sm()
+                                    .text_color(c.ink)
+                                    .font_weight(FontWeight::MEDIUM)
                             })
-                            .child(crate::icons::icon("\u{e711}", 9.)),
+                            .when(!active, |d| {
+                                d.border_color(transparent_black())
+                                    .text_color(c.muted)
+                                    .when(menu_target, |d| d.bg(c.muted.opacity(0.12)))
+                                    .when(!menu_target, |d| {
+                                        d.hover(move |d| {
+                                            d.bg(c.muted.opacity(0.09)).text_color(c.ink)
+                                        })
+                                    })
+                            })
+                            .when_some(tab.group.as_ref(), |d, g| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .left(px(10.))
+                                        .right(px(10.))
+                                        .bottom(px(1.))
+                                        .h(px(2.))
+                                        .rounded_full()
+                                        .bg(groups::color(g)),
+                                )
+                            })
+                            .child(
+                                super::header::symbol(
+                                    "\u{e8a5}",
+                                    12.,
+                                    if active { c.accent } else { c.muted },
+                                )
+                                .w(font_size),
+                            )
+                            .child(
+                                div()
+                                    .id(("tab-name", id))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_size(gpui::rems(12. / 16.))
+                                    .tooltip(move |_, cx| {
+                                        cx.new(|_| HeaderTip(full_path.clone(), c)).into()
+                                    })
+                                    .child(label),
+                            )
+                            .when(tab.dirty, |d| {
+                                d.child(div().size(px(6.)).flex_none().rounded_full().bg(c.accent))
+                            })
+                            .child(
+                                div()
+                                    .id(("tab-close", id))
+                                    .size(px(TAB_CLOSE_WIDTH))
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(5.))
+                                    .text_color(c.muted)
+                                    .hover(move |d| d.bg(c.muted.opacity(0.14)).text_color(c.ink))
+                                    .cursor_pointer()
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .on_click(move |_, window, cx| {
+                                        cx.stop_propagation();
+                                        let _ = close.update(cx, |ws, cx| {
+                                            if let Some(index) = ws
+                                                .tabs
+                                                .iter()
+                                                .position(|tab| tab.reader.entity_id() == target)
+                                            {
+                                                ws.close_tab(index, window, cx);
+                                            }
+                                        });
+                                    })
+                                    .child(crate::icons::icon("\u{e711}", 9.)),
+                            ),
                     )
                     .child(reorder::tab_zones(
                         handle,
@@ -1641,7 +1650,7 @@ impl Workspace {
             );
         }
         bar = bar.child(reorder::drop_zone(
-            div().flex_1().h_full().border_b_1().border_color(c.line),
+            div().flex_1().h_full().border_b_1().border_color(c.hairline()),
             handle,
             // Blank space always means the end, never a hidden group member.
             DropSite::End,
@@ -1661,10 +1670,10 @@ impl Workspace {
                         .items_center()
                         .justify_center()
                         .border_b_1()
-                        .border_color(c.line)
+                        .border_color(c.hairline())
                         .cursor_pointer()
                         .text_color(c.muted)
-                        .hover(move |d| d.bg(c.canvas))
+                        .hover(move |d| d.bg(c.muted.opacity(0.10)).text_color(c.ink))
                         .drag_over::<DraggedTab>(move |d, _, _, _| {
                             d.bg(c.accent.opacity(0.16)).text_color(c.accent)
                         })
@@ -1695,7 +1704,7 @@ impl Workspace {
             .items_center()
             .justify_center()
             .border_b_1()
-            .border_color(c.line);
+            .border_color(c.hairline());
         bar.child(if from.is_some() {
             reorder::drop_zone(
                 end.bg(c.selection_background(0.08))

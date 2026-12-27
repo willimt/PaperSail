@@ -52,7 +52,7 @@ impl Reader {
             .flex_none()
             .px_2()
             .border_b_1()
-            .border_color(c.line)
+            .border_color(c.hairline())
             .child(
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
@@ -78,10 +78,15 @@ impl Reader {
             .flex_col()
             .bg(c.panel)
             .border_r_1()
-            .border_color(c.line)
-            .px(px(5.))
+            .border_color(c.hairline())
+            .px(px(6.))
             .when(overlay, |d| {
-                d.absolute().left_0().top_0().shadow_md().occlude()
+                d.absolute()
+                    .left_0()
+                    .top_0()
+                    .rounded_r(px(10.))
+                    .shadow_lg()
+                    .occlude()
             })
             .child(header);
         if self.search.hits.is_empty() {
@@ -171,7 +176,7 @@ impl Reader {
                                 .items_center()
                                 .px_2()
                                 .gap_1()
-                                .rounded_sm()
+                                .rounded(px(6.))
                                 .border_l_2()
                                 .border_color(if selected {
                                     c.accent

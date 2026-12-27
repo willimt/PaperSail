@@ -309,7 +309,7 @@ impl Reader {
             .gap_2()
             .border_1()
             .border_color(transparent_black())
-            .rounded(px(5.))
+            .rounded(px(6.))
             .cursor_pointer()
             .when(selected, |d| d.bg(c.selection_background(0.14)))
             .hover(move |d| d.border_color(c.accent.opacity(0.45)));
@@ -437,11 +437,9 @@ impl Reader {
             .left((viewport.width - width) * 0.5)
             .top(top)
             .w(width)
-            .rounded(px(9.))
             .occlude()
             .flex()
             .flex_col()
-            .shadow_lg()
             .on_mouse_down_out(cx.listener(move |r, e: &MouseDownEvent, w, cx| {
                 if r.focus_mode || !anchor.get().contains(&e.position) {
                     r.close_picker(w, cx);
@@ -455,7 +453,7 @@ impl Reader {
                     .px_3()
                     .py_2()
                     .border_b_1()
-                    .border_color(c.line)
+                    .border_color(c.hairline())
                     .child(header::symbol("\u{e721}", 15., c.accent))
                     .child(div().min_w_0().flex_1().child(self.palette.input.clone()))
                     .child(self.header_button(
@@ -467,7 +465,7 @@ impl Reader {
                         cx,
                     )),
             )
-            .when(count > 0, |d| d.child(div().p_1().child(list)))
+            .when(count > 0, |d| d.child(div().p(px(5.)).child(list)))
             .when(count == 0, |d| {
                 let query = self.palette.input.read(cx).value().trim();
                 let numeric_hint;

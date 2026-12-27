@@ -288,13 +288,14 @@ impl Reader {
         } else {
             width < 248.
         };
-        let mut tabs = div()
-            .flex_none()
+        let mut track = div()
+            .w_full()
             .flex()
-            .flex_wrap()
             .items_center()
+            .p(px(2.))
             .gap(px(2.))
-            .pb(px(6.));
+            .rounded(px(8.))
+            .bg(c.muted.opacity(0.09));
         for (tab, name, label) in [
             (NavigationTab::Outline, "nav-outline", tr("目录")),
             (NavigationTab::Bookmarks, "nav-bookmarks", tr("书签")),
@@ -302,31 +303,35 @@ impl Reader {
             (NavigationTab::Annotations, "nav-annotations", tr("批注")),
         ] {
             let selected = self.outline.tab == tab;
-            tabs = tabs.child(
+            track = track.child(
                 div()
                     .id(name)
                     .tab_index(0)
                     .cursor_pointer()
-                    .px(px(if !compact {
-                        8.
-                    } else if crate::i18n::language().is_english() {
-                        4.
-                    } else {
-                        6.
-                    }))
-                    .h(px(28.))
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(25.))
+                    .px(px(4.))
                     .flex()
                     .items_center()
-                    .rounded(px(4.))
+                    .justify_center()
+                    .rounded(px(6.))
                     .border_1()
-                    .border_color(transparent_black())
-                    .text_size(gpui::rems(12. / 16.))
-                    .text_color(if selected { c.ink } else { c.muted })
-                    .when(selected, |d| {
-                        d.bg(c.muted.opacity(0.13))
-                            .font_weight(FontWeight::SEMIBOLD)
+                    .border_color(if selected {
+                        c.line.opacity(0.55)
+                    } else {
+                        transparent_black()
                     })
-                    .hover(move |d| d.bg(c.muted.opacity(0.10)))
+                    .text_size(gpui::rems(if compact { 11. / 16. } else { 12. / 16. }))
+                    .when(selected, |d| {
+                        d.bg(c.paper)
+                            .shadow_sm()
+                            .text_color(c.ink)
+                            .font_weight(FontWeight::MEDIUM)
+                    })
+                    .when(!selected, |d| {
+                        d.text_color(c.muted).hover(move |d| d.text_color(c.ink))
+                    })
                     .focus(move |d| d.border_color(c.accent))
                     .on_click(cx.listener(move |reader, _, _, cx| {
                         reader.workspace_sidebar.mark_manual();
@@ -341,14 +346,26 @@ impl Reader {
                             }
                         }
                     }))
-                    .child(label),
+                    .child(div().truncate().child(label)),
             );
         }
+        let mut container = div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .pb(px(6.))
+            .child(track);
         if self.outline.tab == NavigationTab::Outline
             && let Some(Ok(chapters)) = &self.outline.content
             && !chapters.branches.is_empty()
         {
-            tabs = tabs.child(div().flex_1());
+            let mut controls = div()
+                .flex()
+                .items_center()
+                .justify_end()
+                .gap(px(2.))
+                .px(px(2.));
             for (expand, id, glyph, tip, enabled) in [
                 (
                     true,
@@ -365,27 +382,26 @@ impl Reader {
                     chapters.collapsed.len() < chapters.branches.len(),
                 ),
             ] {
-                tabs = tabs.child(
+                controls = controls.child(
                     div()
                         .id(id)
-                        .w(px(if compact { 19. } else { 22. }))
-                        .h(px(26.))
+                        .size(px(22.))
                         .flex_none()
                         .flex()
                         .justify_center()
                         .items_center()
-                        .rounded_sm()
+                        .rounded(px(5.))
                         .text_color(if enabled {
                             c.muted
                         } else {
                             c.muted.opacity(0.45)
                         })
-                        .child(crate::icons::icon(glyph, 12.))
+                        .child(crate::icons::icon(glyph, 11.))
                         .tooltip(move |_, cx| cx.new(|_| ChapterTip(tip.into(), c)).into())
                         .when(enabled, |d| {
                             d.tab_index(0)
                                 .cursor_pointer()
-                                .hover(move |d| d.bg(c.canvas).text_color(c.ink))
+                                .hover(move |d| d.bg(c.muted.opacity(0.10)).text_color(c.ink))
                                 .focus(move |d| d.border_1().border_color(c.accent))
                                 .on_click(cx.listener(move |r, _, _, cx| {
                                     r.set_all_chapters_expanded(expand, cx)
@@ -393,8 +409,9 @@ impl Reader {
                         }),
                 );
             }
+            container = container.child(controls);
         }
-        tabs
+        container
     }
 
     pub(super) fn active_chapter(&self) -> Option<usize> {
@@ -429,11 +446,22 @@ impl Reader {
     pub(super) fn outline_list(&self, c: Colors, cx: &Context<Self>) -> AnyElement {
         let message = |label: String| {
             div()
-                .px_2()
-                .py_3()
-                .text_size(gpui::rems(13. / 16.))
-                .text_color(c.muted)
-                .child(label)
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(8.))
+                .px_4()
+                .text_center()
+                .child(super::header::symbol("\u{e8fd}", 20., c.muted.opacity(0.45)))
+                .child(
+                    div()
+                        .text_size(gpui::rems(12. / 16.))
+                        .text_color(c.muted)
+                        .child(label),
+                )
                 .into_any_element()
         };
         let chapters = match &self.outline.content {
@@ -470,15 +498,18 @@ impl Reader {
                         let mut row = div()
                             .id(("chapter", i))
                             .w_full()
-                            .h(px(29.))
+                            .h(px(30.))
                             .flex()
                             .items_center()
                             .pl(px(2. + 10. * entry.depth.min(6) as f32))
                             .pr_2()
                             .text_size(gpui::rems(13. / 16.))
-                            .rounded_sm()
+                            .rounded(px(6.))
                             .text_color(c.ink)
-                            .when(active == Some(i), |d| d.bg(c.selection_background(0.15)))
+                            .when(active == Some(i), |d| {
+                                d.bg(c.selection_background(0.14))
+                                    .font_weight(FontWeight::MEDIUM)
+                            })
                             .when_some(target, |d, target| {
                                 d.on_mouse_down(
                                     MouseButton::Right,
@@ -495,7 +526,7 @@ impl Reader {
                             .when(target.is_some() || external || has_children, |d| {
                                 d.cursor_pointer()
                                     .tab_index(0)
-                                    .hover(move |d| d.bg(c.muted.opacity(0.11)))
+                                    .hover(move |d| d.bg(c.muted.opacity(0.08)))
                                     .focus(move |d| d.bg(c.selection_background(0.15)))
                                     .on_click(cx.listener(move |r, _, window, cx| {
                                         if let Some(target) = target {

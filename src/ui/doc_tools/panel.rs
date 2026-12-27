@@ -41,7 +41,7 @@ impl Reader {
             .flex()
             .items_center()
             .gap(px(10.))
-            .rounded_sm()
+            .rounded(px(6.))
             .focus(move |d| d.bg(c.selection_background(0.14)))
             .hover(move |d| d.bg(c.canvas))
             .cursor_pointer()
@@ -358,7 +358,7 @@ impl Reader {
                         .items_center()
                         .gap_1()
                         .border_b_1()
-                        .border_color(c.line)
+                        .border_color(c.hairline())
                         .when(!at_root && !self.tools.busy, |d| {
                             d.child(self.header_button(
                                 ("tools-back", "\u{e72b}", tr("返回文档工具")),

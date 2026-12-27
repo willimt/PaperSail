@@ -603,7 +603,7 @@ impl Reader {
             .items_center()
             .bg(c.panel)
             .border_b_1()
-            .border_color(c.line)
+            .border_color(c.hairline())
             .when(self.search.running && self.search.scanned > 0, |bar| {
                 bar.child(
                     div()
@@ -631,9 +631,9 @@ impl Reader {
                     .border_color(if self.search.input.focus_handle(cx).is_focused(window) {
                         c.accent
                     } else {
-                        c.line
+                        c.line.opacity(0.75)
                     })
-                    .rounded_md()
+                    .rounded(px(8.))
                     .text_sm()
                     .child(
                         self.header_control(

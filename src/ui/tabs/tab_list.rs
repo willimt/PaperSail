@@ -98,7 +98,7 @@ impl Workspace {
             .items_center()
             .gap_2()
             .px_2()
-            .rounded_sm()
+            .rounded(px(6.))
             .cursor_pointer()
             .when(selected, |d| d.bg(c.selection_background(0.13)))
             .child(if i == self.active {
@@ -219,7 +219,6 @@ impl Workspace {
                 .flex_col()
                 .text_color(c.ink)
                 .occlude()
-                .shadow_md()
                 .on_mouse_down_out(cx.listener(move |ws, e: &MouseDownEvent, w, cx| {
                     if !button.get().contains(&e.position) {
                         ws.dismiss_tab_menu(w, cx);

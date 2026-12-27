@@ -84,7 +84,6 @@ impl Reader {
             .top(px(top))
             .flex()
             .flex_col()
-            .shadow_md()
             .text_color(c.ink)
             .occlude();
         if !self.markup.panel {
@@ -127,10 +126,10 @@ impl Reader {
         }
         let header = row()
             .h(px(39.))
-            .px(px(8.))
+            .px(px(10.))
             .flex_none()
             .border_b_1()
-            .border_color(c.line)
+            .border_color(c.hairline())
             .child(
                 div()
                     .px(px(6.))
@@ -477,8 +476,8 @@ impl Reader {
             .flex_none()
             .p(px(2.))
             .gap(px(2.))
-            .bg(c.muted.opacity(0.08))
-            .rounded_md();
+            .bg(c.muted.opacity(0.09))
+            .rounded(px(7.));
         for (i, (id, label)) in [
             ("sum-all", tr("全部")),
             ("sum-marks", tr("标记")),
@@ -508,8 +507,16 @@ impl Reader {
                 .min_w_0()
                 .px(px(2.))
                 .h(px(22.))
+                .rounded(px(5.))
                 .text_size(gpui::rems(11. / 16.))
-                .when(active, |s| s.bg(c.paper).text_color(c.ink)),
+                .when(active, |s| {
+                    s.bg(c.paper)
+                        .border_1()
+                        .border_color(c.line.opacity(0.55))
+                        .shadow_sm()
+                        .text_color(c.ink)
+                        .font_weight(FontWeight::MEDIUM)
+                }),
             );
         }
 
@@ -543,15 +550,28 @@ impl Reader {
             div()
                 .flex_1()
                 .min_h_0()
-                .py(px(18.))
-                .text_size(gpui::rems(12. / 16.))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(8.))
+                .px_4()
                 .text_center()
-                .text_color(c.muted)
-                .child(if self.markup.loading {
-                    tr("正在读取…")
-                } else {
-                    tr("没有匹配的批注")
-                })
+                .child(crate::icons::icon_colored(
+                    "\u{e70f}",
+                    20.,
+                    c.muted.opacity(0.45),
+                ))
+                .child(
+                    div()
+                        .text_size(gpui::rems(12. / 16.))
+                        .text_color(c.muted)
+                        .child(if self.markup.loading {
+                            tr("正在读取…")
+                        } else {
+                            tr("没有匹配的批注")
+                        }),
+                )
                 .into_any_element()
         } else {
             let list_rows = Arc::clone(&rows);
@@ -581,12 +601,12 @@ impl Reader {
                                 .id(("summary-item", i))
                                 .tab_index(0)
                                 .w_full()
-                                .h(px(27.))
+                                .h(px(28.))
                                 .px(px(6.))
                                 .overflow_hidden()
                                 .cursor_pointer()
-                                .rounded_sm()
-                                .hover(move |s| s.bg(c.muted.opacity(0.11)))
+                                .rounded(px(6.))
+                                .hover(move |s| s.bg(c.muted.opacity(0.08)))
                                 .focus(move |s| s.bg(c.selection_background(0.15)))
                                 .tooltip(move |_, cx| cx.new(|_| SummaryTip(tip.clone(), c)).into())
                                 .child(crate::icons::icon_colored(glyph, 11., icon_color))
@@ -638,7 +658,7 @@ impl Reader {
             .flex_none()
             .py(px(6.))
             .border_t_1()
-            .border_color(c.line)
+            .border_color(c.hairline())
             .child(
                 div()
                     .text_size(gpui::rems(11. / 16.))
@@ -663,9 +683,7 @@ impl Reader {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .pt(px(5.))
-            .border_t_1()
-            .border_color(c.line)
+            .pt(px(2.))
             .gap(px(6.))
             .child(filters)
             .child(content)
