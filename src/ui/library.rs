@@ -343,7 +343,9 @@ impl Reader {
                                             .rounded(px(2.))
                                             .overflow_hidden()
                                             .shadow_sm()
-                                            .when(!c.dark, |d| d.border_1().border_color(c.hairline()))
+                                            .when(!c.dark, |d| {
+                                                d.border_1().border_color(c.hairline())
+                                            })
                                             .child(raster_layer(
                                                 thumbnail.image.clone(),
                                                 size(width, height),

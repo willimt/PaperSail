@@ -490,16 +490,7 @@ impl Workspace {
     ) -> Entity<Reader> {
         let workspace = cx.weak_entity();
         let worker = service.new_tab();
-        let reader = cx.new(|cx| {
-            Reader::new(
-                workspace,
-                worker,
-                dictionary,
-                sidebar,
-                defaults,
-                cx,
-            )
-        });
+        let reader = cx.new(|cx| Reader::new(workspace, worker, dictionary, sidebar, defaults, cx));
         cx.subscribe_in(&reader, window, Self::on_request).detach();
         reader
     }
@@ -1410,9 +1401,7 @@ impl Workspace {
                                     .when(active, |d| {
                                         d.border_1().border_color(color.opacity(0.45))
                                     })
-                                    .when(!active, |d| {
-                                        d.hover(move |d| d.bg(color.opacity(0.18)))
-                                    })
+                                    .when(!active, |d| d.hover(move |d| d.bg(color.opacity(0.18))))
                                     .child(super::header::symbol(
                                         if group.collapsed {
                                             "\u{e76c}"
@@ -1650,7 +1639,11 @@ impl Workspace {
             );
         }
         bar = bar.child(reorder::drop_zone(
-            div().flex_1().h_full().border_b_1().border_color(c.hairline()),
+            div()
+                .flex_1()
+                .h_full()
+                .border_b_1()
+                .border_color(c.hairline()),
             handle,
             // Blank space always means the end, never a hidden group member.
             DropSite::End,

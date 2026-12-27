@@ -90,27 +90,28 @@ fn manual_navigation_after_resize(manual: bool, results_open: bool) -> bool {
     manual || !results_open
 }
 
-fn sidebar_visible_for(
+#[derive(Clone, Copy)]
+struct SidebarView {
     focus_mode: bool,
     count: usize,
     results_open: bool,
-    open: bool,
-    manual: bool,
     window_width: f32,
     sidebar_width: f32,
     split: bool,
-) -> bool {
-    if focus_mode || count == 0 {
+}
+
+fn sidebar_visible_for(state: SidebarState, view: SidebarView) -> bool {
+    if view.focus_mode || view.count == 0 {
         return false;
     }
     // Only collapse an automatically opened navigation sidebar. Leave manual navigation alone.
-    if results_open {
+    if view.results_open {
         return true;
     }
-    if !open || manual {
-        return open;
+    if !state.open || state.manual {
+        return state.open;
     }
-    auto_sidebar_fits(window_width, sidebar_width, split)
+    auto_sidebar_fits(view.window_width, view.sidebar_width, view.split)
 }
 
 impl Reader {
@@ -126,14 +127,15 @@ impl Reader {
 
     pub(super) fn sidebar_visible(&self, window: &Window) -> bool {
         sidebar_visible_for(
-            self.focus_mode,
-            self.count,
-            self.search.results_open,
-            self.workspace_sidebar.is_open(),
-            self.workspace_sidebar.is_manual(),
-            f32::from(window.viewport_size().width),
-            self.sidebar_width(window),
-            self.reference.is_some() || self.split.is_some(),
+            self.workspace_sidebar.state.get(),
+            SidebarView {
+                focus_mode: self.focus_mode,
+                count: self.count,
+                results_open: self.search.results_open,
+                window_width: f32::from(window.viewport_size().width),
+                sidebar_width: self.sidebar_width(window),
+                split: self.reference.is_some() || self.split.is_some(),
+            },
         )
     }
 
@@ -278,28 +280,76 @@ mod tests {
 
     #[test]
     fn sidebar_visibility_does_not_depend_on_outline_and_respects_manual_and_fit() {
-        use super::sidebar_visible_for;
+        use super::{SidebarState, SidebarView, sidebar_visible_for};
+
+        let state = |open, manual| SidebarState {
+            open,
+            manual,
+            width: None,
+        };
+        let view =
+            |focus_mode, count, results_open, window_width, sidebar_width, split| SidebarView {
+                focus_mode,
+                count,
+                results_open,
+                window_width,
+                sidebar_width,
+                split,
+            };
 
         // Focus mode and empty documents always hide the sidebar.
-        assert!(!sidebar_visible_for(true, 10, true, true, true, 1280., 224., false));
-        assert!(!sidebar_visible_for(false, 0, true, true, true, 1280., 224., false));
+        assert!(!sidebar_visible_for(
+            state(true, true),
+            view(true, 10, true, 1280., 224., false)
+        ));
+        assert!(!sidebar_visible_for(
+            state(true, true),
+            view(false, 0, true, 1280., 224., false)
+        ));
 
         // Search results always keep the sidebar visible when a document is open.
-        assert!(sidebar_visible_for(false, 10, true, false, true, 640., 224., false));
+        assert!(sidebar_visible_for(
+            state(false, true),
+            view(false, 10, true, 640., 224., false)
+        ));
 
         // Closed state stays closed regardless of viewport width or manual flag.
-        assert!(!sidebar_visible_for(false, 10, false, false, false, 1280., 224., false));
-        assert!(!sidebar_visible_for(false, 10, false, false, true, 1280., 224., false));
+        assert!(!sidebar_visible_for(
+            state(false, false),
+            view(false, 10, false, 1280., 224., false)
+        ));
+        assert!(!sidebar_visible_for(
+            state(false, true),
+            view(false, 10, false, 1280., 224., false)
+        ));
 
         // Manual open overrides narrow and split auto-collapse rules.
-        assert!(sidebar_visible_for(false, 10, false, true, true, 640., 224., false));
-        assert!(sidebar_visible_for(false, 10, false, true, true, 840., 224., true));
+        assert!(sidebar_visible_for(
+            state(true, true),
+            view(false, 10, false, 640., 224., false)
+        ));
+        assert!(sidebar_visible_for(
+            state(true, true),
+            view(false, 10, false, 840., 224., true)
+        ));
 
         // Automatic open depends only on viewport fit (not outline presence).
-        assert!(sidebar_visible_for(false, 10, false, true, false, 1280., 224., false));
-        assert!(!sidebar_visible_for(false, 10, false, true, false, 800., 224., false));
-        assert!(!sidebar_visible_for(false, 10, false, true, false, 840., 224., true));
-        assert!(sidebar_visible_for(false, 10, false, true, false, 944., 224., true));
+        assert!(sidebar_visible_for(
+            state(true, false),
+            view(false, 10, false, 1280., 224., false)
+        ));
+        assert!(!sidebar_visible_for(
+            state(true, false),
+            view(false, 10, false, 800., 224., false)
+        ));
+        assert!(!sidebar_visible_for(
+            state(true, false),
+            view(false, 10, false, 840., 224., true)
+        ));
+        assert!(sidebar_visible_for(
+            state(true, false),
+            view(false, 10, false, 944., 224., true)
+        ));
     }
 
     #[test]

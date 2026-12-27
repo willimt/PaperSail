@@ -455,7 +455,11 @@ impl Reader {
                 .gap(px(8.))
                 .px_4()
                 .text_center()
-                .child(super::header::symbol("\u{e8fd}", 20., c.muted.opacity(0.45)))
+                .child(super::header::symbol(
+                    "\u{e8fd}",
+                    20.,
+                    c.muted.opacity(0.45),
+                ))
                 .child(
                     div()
                         .text_size(gpui::rems(12. / 16.))
