@@ -8,7 +8,7 @@
     <img src="https://img.shields.io/badge/Built%20with-Rust%20%2B%20GPUI%20%2B%20PDFium-1D4ED8?style=flat-square" alt="Built with Rust + GPUI + PDFium" />
     <img src="https://img.shields.io/badge/Portable%20ZIP-~28%20MB-059669?style=flat-square" alt="Portable ZIP ~28 MB" />
     <img src="https://img.shields.io/badge/Privacy-Offline%20First%20%2B%20Native%20Encryption-6D28D9?style=flat-square" alt="Privacy: Offline First + Native Encryption" />
-    <img src="https://img.shields.io/badge/Version-v1.9.2-334155?style=flat-square" alt="Version v1.9.2" />
+    <img src="https://img.shields.io/badge/Version-v1.9.3-334155?style=flat-square" alt="Version v1.9.3" />
   </p>
   <p>
     <a href="README.md">简体中文</a> ·
