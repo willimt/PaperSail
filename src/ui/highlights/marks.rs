@@ -69,43 +69,6 @@ fn hit_quad([tl, tr, bl, br]: [[f32; 2]; 4], p: [f32; 2], below: f32) -> bool {
     !(positive && negative)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{MarkId, Pick, SelectedMark, TextStyle, choose_hit, hit_quad};
-
-    #[test]
-    fn skewed_marks_hit_their_quad_and_descender_area() {
-        let corners = [[0., 20.], [100., 0.], [0., 30.], [100., 10.]];
-        assert!(hit_quad(corners, [50., 15.], 0.));
-        assert!(!hit_quad(corners, [98., 29.], 0.));
-        assert!(hit_quad(corners, [50., 24.], 0.30));
-        assert!(!hit_quad(corners, [50., 24.], 0.));
-    }
-
-    #[test]
-    fn successive_clicks_cycle_marks_while_context_keeps_the_selected_one() {
-        let stack = || {
-            [2, 1, 0]
-                .map(|i| SelectedMark {
-                    id: MarkId::Local(i),
-                    style: TextStyle::Highlight,
-                    original_color: [0; 3],
-                    editable: true,
-                })
-                .into_iter()
-        };
-        let pick = |previous: Option<usize>, mode| {
-            choose_hit(stack(), previous.map(MarkId::Local), mode).map(|m| m.id)
-        };
-        assert_eq!(pick(None, Pick::Click), Some(MarkId::Local(2)));
-        assert_eq!(pick(Some(2), Pick::RepeatedClick), Some(MarkId::Local(1)));
-        assert_eq!(pick(Some(1), Pick::Context), Some(MarkId::Local(1)));
-        assert_eq!(pick(Some(1), Pick::Click), Some(MarkId::Local(0)));
-        assert_eq!(pick(Some(0), Pick::Click), Some(MarkId::Local(2)));
-        assert!(choose_hit(stack().take(1), Some(MarkId::Local(2)), Pick::RepeatedClick).is_none());
-    }
-}
-
 #[derive(Clone, Copy)]
 enum Pick {
     Context,
@@ -279,5 +242,42 @@ impl Reader {
             self.annotations.change_mark(selected, None);
             self.notify_annotation_change(cx);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MarkId, Pick, SelectedMark, TextStyle, choose_hit, hit_quad};
+
+    #[test]
+    fn skewed_marks_hit_their_quad_and_descender_area() {
+        let corners = [[0., 20.], [100., 0.], [0., 30.], [100., 10.]];
+        assert!(hit_quad(corners, [50., 15.], 0.));
+        assert!(!hit_quad(corners, [98., 29.], 0.));
+        assert!(hit_quad(corners, [50., 24.], 0.30));
+        assert!(!hit_quad(corners, [50., 24.], 0.));
+    }
+
+    #[test]
+    fn successive_clicks_cycle_marks_while_context_keeps_the_selected_one() {
+        let stack = || {
+            [2, 1, 0]
+                .map(|i| SelectedMark {
+                    id: MarkId::Local(i),
+                    style: TextStyle::Highlight,
+                    original_color: [0; 3],
+                    editable: true,
+                })
+                .into_iter()
+        };
+        let pick = |previous: Option<usize>, mode| {
+            choose_hit(stack(), previous.map(MarkId::Local), mode).map(|m| m.id)
+        };
+        assert_eq!(pick(None, Pick::Click), Some(MarkId::Local(2)));
+        assert_eq!(pick(Some(2), Pick::RepeatedClick), Some(MarkId::Local(1)));
+        assert_eq!(pick(Some(1), Pick::Context), Some(MarkId::Local(1)));
+        assert_eq!(pick(Some(1), Pick::Click), Some(MarkId::Local(0)));
+        assert_eq!(pick(Some(0), Pick::Click), Some(MarkId::Local(2)));
+        assert!(choose_hit(stack().take(1), Some(MarkId::Local(2)), Pick::RepeatedClick).is_none());
     }
 }
