@@ -10,6 +10,7 @@ mod bookmark_list;
 pub(super) struct Library {
     marks: Vec<Bookmark>,
     marks_loaded: bool,
+    marks_scroll: UniformListScrollHandle,
     rename: Option<bookmark_list::Rename>,
     menu: Option<bookmark_list::BookmarkMenu>,
     thumbnails: HashMap<usize, Thumbnail>,
@@ -27,6 +28,7 @@ impl Reader {
     pub(super) fn clear_marks(&mut self) {
         self.library.marks.clear();
         self.library.marks_loaded = false;
+        self.library.marks_scroll = UniformListScrollHandle::new();
         self.library.rename = None;
         self.library.menu = None;
     }
@@ -307,7 +309,7 @@ impl Reader {
     }
 
     pub(super) fn preview_list(&self, c: Colors, cx: &Context<Self>) -> AnyElement {
-        uniform_list(
+        let list = uniform_list(
             "thumbnails",
             self.count,
             cx.processor(move |r, range: Range<usize>, w, cx| {
@@ -335,7 +337,7 @@ impl Reader {
                                     } else {
                                         transparent_black()
                                     })
-                                    .when(active, |d| d.bg(c.selection_background(0.10)))
+                                    .when(active, |d| d.bg(c.selected))
                                     .child(
                                         div()
                                             .w(px(width))
@@ -343,7 +345,7 @@ impl Reader {
                                             .rounded(px(2.))
                                             .overflow_hidden()
                                             .shadow_sm()
-                                            .when(!c.dark, |d| {
+                                            .when(!active && !c.dark, |d| {
                                                 d.border_1().border_color(c.hairline())
                                             })
                                             .child(raster_layer(
@@ -363,7 +365,7 @@ impl Reader {
                                     } else {
                                         transparent_black()
                                     })
-                                    .when(active, |d| d.bg(c.selection_background(0.10)))
+                                    .when(active, |d| d.bg(c.selected))
                                     .child(
                                         div()
                                             .w(px(70.))
@@ -378,8 +380,10 @@ impl Reader {
                         div()
                             .id(("page-tile", i))
                             .tab_index(0)
-                            .h(px(158.))
+                            .h(px(158.).max(px(138.) + w.rem_size() * 1.25))
                             .w_full()
+                            .border_1()
+                            .border_color(transparent_black())
                             .flex()
                             .flex_col()
                             .items_center()
@@ -387,8 +391,8 @@ impl Reader {
                             .gap(px(4.))
                             .rounded(px(8.))
                             .cursor_pointer()
-                            .hover(move |s| s.bg(c.muted.opacity(0.06)))
-                            .focus(move |s| s.bg(c.selection_background(0.12)))
+                            .hover(move |s| s.bg(c.canvas))
+                            .focus(move |s| s.bg(c.selected).border_color(c.accent))
                             .child(tile)
                             .child(
                                 div()
@@ -411,11 +415,8 @@ impl Reader {
                     })
                     .collect()
             }),
-        )
-        .track_scroll(self.pages_scroll.clone())
-        .flex_1()
-        .min_h_0()
-        .into_any_element()
+        );
+        ScrollBar::list("page-scrollbar", &self.pages_scroll, c.muted, list).into_any_element()
     }
 
     pub(super) fn release_thumbnails(&mut self, w: &mut Window, cx: &mut Context<Self>) {

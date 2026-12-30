@@ -58,6 +58,7 @@ pub(in crate::ui) struct MarkupTool {
     pub(in crate::ui) pending_cleanup_stores: Vec<super::highlights::draft::Store>,
     pub(in crate::ui) draft_task: Option<Task<()>>,
     panel: bool,
+    panel_scroll: ScrollHandle,
     mode: Option<Kind>,
     page: usize,
     stroke: Vec<Vertex>,
@@ -202,6 +203,7 @@ impl Reader {
             return;
         }
         self.dismiss_doc_tools();
+        self.markup.panel_scroll.set_offset(Point::default());
         self.markup.panel = true;
         cx.notify();
     }
@@ -221,6 +223,15 @@ impl Reader {
     ) -> bool {
         if self.text_box_open() {
             return self.text_box_key(event, w, cx);
+        }
+        if self.markup.panel
+            && !event.keystroke.modifiers.modified()
+            && ScrollBar::scroll_key(&self.markup.panel_scroll, &event.keystroke.key)
+        {
+            w.prevent_default();
+            cx.stop_propagation();
+            cx.notify();
+            return true;
         }
         if event.keystroke.key == "escape" && self.markup_active() {
             self.markup.close_panel();

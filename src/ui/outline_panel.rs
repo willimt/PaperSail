@@ -1,5 +1,5 @@
 use super::reference::ReferenceTarget;
-use super::{Colors, Reader};
+use super::{Colors, Reader, ScrollBar};
 use crate::i18n::tr;
 use crate::pdf::outline::Outline;
 use gpui::{prelude::*, *};
@@ -356,7 +356,7 @@ impl Reader {
             .p(px(2.))
             .gap(px(2.))
             .rounded(px(8.))
-            .bg(c.muted.opacity(0.09));
+            .bg(c.canvas);
         for (tab, name, glyph) in NavigationTab::TABS {
             let label = tab.label();
             let selected = self.outline.tab == tab;
@@ -367,7 +367,7 @@ impl Reader {
                     .cursor_pointer()
                     .flex_1()
                     .min_w_0()
-                    .h(px(27.).max(size + px(10.)))
+                    .h(px(28.).max(size + px(10.)))
                     .px(px(4.))
                     .flex()
                     .items_center()
@@ -383,12 +383,12 @@ impl Reader {
                     .when(selected, |d| {
                         d.bg(c.paper)
                             .shadow_sm()
-                            .text_color(c.accent_on_selection())
+                            .text_color(c.accent)
                             .font_weight(FontWeight::MEDIUM)
                     })
                     .when(!selected, |d| {
                         d.text_color(c.muted_on_selection())
-                            .hover(move |d| d.bg(c.paper.opacity(0.5)).text_color(c.ink))
+                            .hover(move |d| d.bg(c.paper).text_color(c.ink))
                     })
                     .focus(move |d| d.border_color(c.accent))
                     .on_click(cx.listener(move |reader, _, _, cx| {
@@ -415,7 +415,7 @@ impl Reader {
             .flex_none()
             .flex()
             .flex_col()
-            .gap(px(6.))
+            .gap(px(4.))
             .pb(px(6.))
             .child(track);
         if self.outline.tab == NavigationTab::Outline
@@ -427,7 +427,8 @@ impl Reader {
                 .items_center()
                 .justify_end()
                 .gap(px(2.))
-                .px(px(2.));
+                .px(px(2.))
+                .child(div().flex_1().h(px(1.)).mr(px(6.)).bg(c.hairline()));
             for (expand, id, glyph, tip, enabled) in [
                 (
                     true,
@@ -447,7 +448,9 @@ impl Reader {
                 controls = controls.child(
                     div()
                         .id(id)
-                        .size(px(22.))
+                        .size(px(24.))
+                        .border_1()
+                        .border_color(transparent_black())
                         .flex_none()
                         .flex()
                         .justify_center()
@@ -464,7 +467,7 @@ impl Reader {
                             d.tab_index(0)
                                 .cursor_pointer()
                                 .hover(move |d| d.bg(c.muted.opacity(0.10)).text_color(c.ink))
-                                .focus(move |d| d.border_1().border_color(c.accent))
+                                .focus(move |d| d.border_color(c.accent))
                                 .on_click(cx.listener(move |r, _, _, cx| {
                                     r.set_all_chapters_expanded(expand, cx)
                                 }))
@@ -564,17 +567,20 @@ impl Reader {
                         let mut row = div()
                             .id(("chapter", i))
                             .w_full()
-                            .h(px(30.).max(w.rem_size() * 1.5))
+                            .h(px(32.).max(w.rem_size() * 1.55))
                             .flex()
                             .items_center()
                             .pl(px(2. + 10. * entry.depth.min(6) as f32))
-                            .pr_2()
-                            .text_size(gpui::rems(13. / 16.))
+                            .pr(px(8.))
+                            .border_1()
+                            .border_color(transparent_black())
+                            .text_size(crate::typography::BODY)
                             .rounded(px(6.))
                             .text_color(c.ink)
                             .when(active == Some(i), |d| {
-                                d.bg(c.selection_background(0.14))
-                                    .font_weight(FontWeight::MEDIUM)
+                                d.bg(c.selected)
+                                    .text_color(c.accent)
+                                    .font_weight(FontWeight::SEMIBOLD)
                             })
                             .when_some(target, |d, target| {
                                 d.on_mouse_down(
@@ -592,8 +598,14 @@ impl Reader {
                             .when(target.is_some() || external || has_children, |d| {
                                 d.cursor_pointer()
                                     .tab_index(0)
-                                    .hover(move |d| d.bg(c.muted.opacity(0.08)))
-                                    .focus(move |d| d.bg(c.selection_background(0.15)))
+                                    .hover(move |d| {
+                                        if active == Some(i) {
+                                            d.border_color(c.accent)
+                                        } else {
+                                            d.bg(c.canvas)
+                                        }
+                                    })
+                                    .focus(move |d| d.bg(c.selected).border_color(c.accent))
                                     .on_click(cx.listener(move |r, _, window, cx| {
                                         if let Some(target) = target {
                                             r.dismiss_overlay_sidebar(window);
@@ -661,8 +673,12 @@ impl Reader {
                                     d.child(
                                         div()
                                             .flex_none()
-                                            .text_xs()
-                                            .text_color(c.muted)
+                                            .text_size(crate::typography::CAPTION)
+                                            .text_color(if active == Some(i) {
+                                                c.accent
+                                            } else {
+                                                c.muted
+                                            })
                                             .child((target.page + 1).to_string()),
                                     )
                                 }),
@@ -670,18 +686,19 @@ impl Reader {
                     })
                     .collect()
             }),
-        )
-        .track_scroll(self.outline.scroll.clone())
-        .w_full()
-        .flex_1()
-        .min_h_0();
+        );
         div()
             .w_full()
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
-            .child(list)
+            .child(ScrollBar::list(
+                "outline-scrollbar",
+                &self.outline.scroll,
+                c.muted,
+                list,
+            ))
             .when(chapters.outline.truncated, |d| {
                 d.child(message(tr("仅列出前 8192 项").into()))
             })

@@ -19,6 +19,7 @@ pub(super) struct DocumentTools {
     task: Option<Task<()>>,
     pub(super) export: Option<Rc<()>>,
     panel: Panel,
+    scroll: ScrollHandle,
     pub(super) range: Option<Entity<FindInput>>,
     rotation: i32,
     append: Vec<PathBuf>,
@@ -220,6 +221,7 @@ impl Reader {
         }
         if !self.tools.busy {
             self.tools.panel = Panel::Actions;
+            self.tools.scroll.set_offset(Point::default());
             self.tools.status.clear();
         }
         self.tools.visible = true;
@@ -291,6 +293,12 @@ impl Reader {
             .range
             .as_ref()
             .is_some_and(|i| i.focus_handle(cx).is_focused(w));
+        if !typing && !k.modifiers.modified() && ScrollBar::scroll_key(&self.tools.scroll, &k.key) {
+            w.prevent_default();
+            cx.stop_propagation();
+            cx.notify();
+            return true;
+        }
         if typing
             && self
                 .tools
@@ -605,6 +613,7 @@ impl Reader {
     fn organize(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.tools.visible = true;
         self.tools.panel = Panel::Organize;
+        self.tools.scroll.set_offset(Point::default());
         self.tools.status.clear();
         if self.tools.range.is_none() {
             self.tools.range = Some(cx.new(|cx| {

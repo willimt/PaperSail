@@ -91,7 +91,10 @@ impl Reader {
                 drag_region().child(
                     div()
                         .pl(px(14.))
-                        .text_size(gpui::rems(13. / 16.))
+                        .min_w_0()
+                        .truncate()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_size(crate::typography::BODY)
                         .text_color(colors.ink)
                         .child(title),
                 ),

@@ -35,7 +35,10 @@ use tab_list::TabList;
 
 pub(super) const BAR_HEIGHT: f32 = 36.;
 const TAB_MIN_WIDTH: f32 = 112.;
-const TAB_MAX_WIDTH: f32 = 228.;
+// Allow large type to use otherwise empty space before shortening names.
+fn tab_max_width(font_size: f32) -> f32 {
+    (18. * font_size).ceil().clamp(228., 356.)
+}
 const TAB_CLOSE_WIDTH: f32 = 22.;
 const TAB_LIST_WIDTH: f32 = 36.;
 const TAB_ARROW_WIDTH: f32 = 28.;
@@ -148,7 +151,7 @@ fn fit_tab_widths(widths: &mut [f32], strip: &[StripEntry], bar_width: f32, font
         }
         low = (available / slots).floor();
     } else {
-        let mut high = TAB_MAX_WIDTH;
+        let mut high = tab_max_width(font_size);
         while high - low > 1. {
             let mid = ((low + high) / 2.).floor();
             if fits(mid) {
@@ -409,7 +412,7 @@ impl TabBarCache {
                 .unwrap_or_else(|| {
                     let width = (measure(&name.text) + tab_chrome(size, tab.dirty))
                         .ceil()
-                        .clamp(TAB_MIN_WIDTH, TAB_MAX_WIDTH);
+                        .clamp(TAB_MIN_WIDTH, tab_max_width(size));
                     CachedTabText {
                         name,
                         dirty: tab.dirty,
@@ -1387,7 +1390,7 @@ impl Workspace {
         let max_single = if overflow {
             overflow_tab_width(bar_width)
         } else {
-            TAB_MAX_WIDTH
+            tab_max_width(f32::from(font_size))
         };
         let mut bar = div()
             .h(px(BAR_HEIGHT))
@@ -1622,9 +1625,9 @@ impl Workspace {
                             .border_1()
                             .when(active, |d| {
                                 d.bg(c.paper)
-                                    .border_color(c.line.opacity(0.65))
+                                    .border_color(c.line)
                                     .shadow_sm()
-                                    .text_color(c.ink)
+                                    .text_color(c.accent)
                                     .font_weight(FontWeight::MEDIUM)
                             })
                             .when(!active, |d| {
@@ -1684,6 +1687,7 @@ impl Workspace {
                                     .rounded(px(5.))
                                     .text_color(c.muted)
                                     .hover(move |d| d.bg(c.muted.opacity(0.14)).text_color(c.ink))
+                                    .active(move |d| d.bg(c.selected).text_color(c.accent))
                                     .cursor_pointer()
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                         cx.stop_propagation()
@@ -1891,6 +1895,18 @@ mod tests {
             fit_tab_widths(&mut widths, &entries, budget + TAB_LIST_WIDTH, font);
             assert_eq!(widths, original);
         }
+    }
+
+    #[test]
+    fn larger_tabs_use_spare_width_without_displacing_neighbors() {
+        use super::{StripEntry::Tab, fit_tab_widths, tab_max_width, visible_tab_range};
+        assert_eq!(tab_max_width(12.), 228.);
+        let mut widths = [tab_max_width(20.), 284.];
+        fit_tab_widths(&mut widths, &[Tab(0), Tab(1)], 900., 20.);
+        assert_eq!(widths, [356., 284.]);
+        fit_tab_widths(&mut widths, &[Tab(0), Tab(1)], 550., 20.);
+        assert_eq!(widths, [257., 257.]);
+        assert_eq!(visible_tab_range(&widths, 1, 550.), (0..2, false));
     }
 
     #[test]

@@ -468,6 +468,7 @@ impl Reader {
         };
         let title = div()
             .id("companion-title")
+            .text_color(c.accent)
             .flex_1()
             .min_w_0()
             .truncate()
@@ -496,7 +497,7 @@ impl Reader {
                     c.muted
                 })
                 .tooltip(move |_, cx| cx.new(|_| HeaderTip(tip.into(), c)).into())
-                .when(checked, |d| d.bg(c.selection_background(0.13)))
+                .when(checked, |d| d.bg(c.selected))
                 .when(!enabled, |d| d.text_color(c.muted.opacity(0.4)))
                 .when(enabled, |d| {
                     d.tab_index(0)
@@ -675,9 +676,9 @@ impl Reader {
             .gap(px(ROW_GAP))
             .px(px(toolbar.padding))
             .py(px(TOOLBAR_PADDING))
-            .bg(c.panel)
+            .bg(c.chrome)
             .border_b_1()
-            .border_color(c.line)
+            .border_color(c.hairline())
             .line_height(relative(1.1))
             .text_size(font_size);
         let toolbar = match toolbar.layout {

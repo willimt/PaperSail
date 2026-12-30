@@ -44,7 +44,57 @@ const COLORS: &[(&str, [u8; 3])] = &[
     ("深灰色", [52, 61, 74]),
 ];
 
+// Size a row from its actual label and the user's active shortcut. The
+// swatch, gap, panel padding and borders must also fit at large UI sizes.
+fn menu_dimensions(
+    view: Size<Pixels>,
+    rem: Pixels,
+    widest: f32,
+    rows: usize,
+    has_picker: bool,
+) -> (Pixels, Pixels) {
+    let width = px((widest.ceil() + 64.).max(224.)).min(view.width - px(12.));
+    let picker = if has_picker {
+        rem * 1.1 + px(32.)
+    } else {
+        px(0.)
+    };
+    let available = view.height - px(12. + 12. + 14.) - picker;
+    let height = (rem * 1.45)
+        .max(px(30.))
+        .min(available / rows.max(1) as f32);
+    (width, height)
+}
+
 impl Action {
+    fn labels(self, reader: &Reader) -> (&'static str, Option<String>) {
+        let label = match self {
+            Action::Reference(_) => "在参考页打开",
+            Action::Lookup => "查词",
+            Action::Translate => "AI 翻译",
+            Action::Copy => "复制选区",
+            Action::SmartCopy => "智能复制",
+            Action::Mark(style) => style.label(),
+            Action::Bookmark => "新建书签",
+            Action::Remove => "移除标记",
+            Action::Color => "标记颜色",
+        };
+        let shortcut = match self {
+            Action::Lookup => Some(crate::shortcuts::ShortcutAction::LookupSelection),
+            Action::Translate => Some(crate::shortcuts::ShortcutAction::TranslateSelection),
+            Action::Copy => Some(crate::shortcuts::ShortcutAction::CopySelection),
+            Action::SmartCopy => Some(crate::shortcuts::ShortcutAction::SmartCopySelection),
+            Action::Mark(TextStyle::Highlight) => {
+                Some(crate::shortcuts::ShortcutAction::HighlightSelection)
+            }
+            Action::Remove => Some(crate::shortcuts::ShortcutAction::DeleteSelectedMarkup),
+            _ => None,
+        }
+        .map(|act| reader.prefs.shortcuts.display_primary(act))
+        .filter(|keys| !keys.is_empty());
+        (tr(label), shortcut)
+    }
+
     fn enabled(self, reader: &Reader) -> bool {
         let selection = reader.selection.result.as_ref();
         match self {
@@ -256,10 +306,11 @@ impl Reader {
             .flex()
             .items_center()
             .justify_between()
-            .px_1()
-            .h(px(27.))
+            .px(px(6.))
+            .rounded(px(6.))
+            .h(px(28.))
             .when(self.selection.menu_selected == index, |s| {
-                s.bg(colors.canvas)
+                s.bg(colors.selected)
             })
             .when(!enabled, |s| s.opacity(0.5));
         for (i, &(name, color)) in COLORS.iter().enumerate() {
@@ -280,8 +331,10 @@ impl Reader {
                     })
                     .child(
                         div()
-                            .size(px(16.))
+                            .size(px(17.))
                             .rounded_full()
+                            .border_1()
+                            .border_color(colors.ink.opacity(0.24))
                             .bg(rgb(u32::from_be_bytes([0, r, g, b]))),
                     )
                     .when(enabled, |swatch| {
@@ -300,8 +353,8 @@ impl Reader {
             .flex_col()
             .child(
                 div()
-                    .px_2()
-                    .pt_1()
+                    .px(px(10.))
+                    .pt(px(4.))
                     .text_color(colors.muted)
                     .text_size(gpui::rems(11. / 16.))
                     .child(tr("标记颜色")),
@@ -312,23 +365,50 @@ impl Reader {
     pub(in crate::ui) fn selection_menu(
         &self,
         colors: Colors,
+        window: &Window,
         cx: &Context<Self>,
     ) -> Option<Anchored> {
         let anchor = self.selection.menu_at?;
+        let rem = window.rem_size();
+        let font = font(self.prefs.ui_font.clone());
+        let mut widest = 0_f32;
+        let mut has_picker = false;
+        let items: Vec<_> = self
+            .mark_menu_items()
+            .into_iter()
+            .map(|action| {
+                let (label, keys) = action.labels(self);
+                has_picker |= matches!(action, Action::Color);
+                let label_width =
+                    tabs::text_width(window, &font, rem * crate::typography::BODY.0, label);
+                let key_width = keys.as_deref().map_or(0., |text| {
+                    tabs::text_width(window, &font, rem * crate::typography::CAPTION.0, text)
+                });
+                widest = widest.max(label_width + key_width);
+                (action, label, keys)
+            })
+            .collect();
+        let (width, row_height) = menu_dimensions(
+            window.viewport_size(),
+            rem,
+            widest,
+            items.len() - usize::from(has_picker),
+            has_picker,
+        );
         let mut menu = colors
             .popup()
             .occlude()
-            .w(px(226.))
+            .w(width)
             .flex()
             .flex_col()
-            .text_size(gpui::rems(13. / 16.))
-            .p(px(4.))
-            .shadow_md()
+            .text_size(crate::typography::BODY)
+            .line_height(relative(1.22))
+            .p(px(5.))
             .on_mouse_down_out(cx.listener(|r, _, _, cx| {
                 r.selection.menu_at = None;
                 cx.notify();
             }));
-        for (index, &action) in self.mark_menu_items().iter().enumerate() {
+        for (index, (action, label, shortcut)) in items.into_iter().enumerate() {
             if matches!(
                 action,
                 Action::Mark(TextStyle::Highlight) | Action::Bookmark | Action::Remove
@@ -339,45 +419,22 @@ impl Reader {
                 menu = menu.child(self.mark_color_picker(index, colors, cx));
                 continue;
             }
-            let label = match action {
-                Action::Reference(_) => "在参考页打开",
-                Action::Lookup => "查词",
-                Action::Translate => "AI 翻译",
-                Action::Copy => "复制选区",
-                Action::SmartCopy => "智能复制",
-                Action::Mark(style) => style.label(),
-                Action::Bookmark => "新建书签",
-                Action::Remove => "移除标记",
-                Action::Color => unreachable!(),
-            };
-            let shortcut = match action {
-                Action::Lookup => Some(crate::shortcuts::ShortcutAction::LookupSelection),
-                Action::Translate => Some(crate::shortcuts::ShortcutAction::TranslateSelection),
-                Action::Copy => Some(crate::shortcuts::ShortcutAction::CopySelection),
-                Action::SmartCopy => Some(crate::shortcuts::ShortcutAction::SmartCopySelection),
-                Action::Mark(TextStyle::Highlight) => {
-                    Some(crate::shortcuts::ShortcutAction::HighlightSelection)
-                }
-                Action::Remove => Some(crate::shortcuts::ShortcutAction::DeleteSelectedMarkup),
-                _ => None,
-            }
-            .map(|act| self.prefs.shortcuts.display_primary(act))
-            .filter(|keys| !keys.is_empty());
             let enabled = action.enabled(self);
             menu = menu.child(
                 div()
                     .id(("selection-menu-item", index))
-                    .h(px(28.))
-                    .px_2()
+                    .h(row_height)
+                    .px(px(10.))
+                    .gap(px(12.))
                     .flex()
                     .items_center()
                     .justify_between()
-                    .rounded_sm()
+                    .rounded(px(6.))
                     .when(!enabled, |item| item.text_color(colors.muted).opacity(0.65))
                     .when(enabled, |item| {
                         item.cursor_pointer()
                             .when(self.selection.menu_selected == index, |item| {
-                                item.bg(colors.canvas)
+                                item.bg(colors.selected)
                             })
                             .on_hover(cx.listener(move |r, over: &bool, _, cx| {
                                 if *over && r.selection.menu_selected != index {
@@ -391,7 +448,9 @@ impl Reader {
                         div()
                             .flex()
                             .items_center()
-                            .gap_2()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(8.))
                             .when_some(
                                 match action {
                                     Action::Mark(style) => Some(self.mark_color_for(style)),
@@ -400,19 +459,23 @@ impl Reader {
                                 |row, [r, g, b]| {
                                     row.child(
                                         div()
-                                            .size(px(8.))
+                                            .size(px(9.))
+                                            .flex_none()
+                                            .border_1()
+                                            .border_color(colors.ink.opacity(0.25))
                                             .rounded_full()
                                             .bg(rgb(u32::from_be_bytes([0, r, g, b]))),
                                     )
                                 },
                             )
-                            .child(tr(label)),
+                            .child(div().min_w_0().truncate().child(label)),
                     )
                     .when_some(shortcut, |item, keys| {
                         item.child(
                             div()
+                                .flex_none()
                                 .text_color(colors.muted)
-                                .text_size(gpui::rems(11. / 16.))
+                                .text_size(crate::typography::CAPTION)
                                 .child(keys),
                         )
                     }),
@@ -424,5 +487,25 @@ impl Reader {
                 .snap_to_window_with_margin(px(6.))
                 .child(menu),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SELECTION, menu_dimensions};
+    use gpui::{px, size};
+
+    #[test]
+    fn selection_menu_fits_the_longest_link_selection_at_sixteen_points() {
+        let view = size(px(550.), px(400.));
+        let rem = px(26.3);
+        // The color picker replaces a row. A link adds one.
+        let rows = SELECTION.len();
+        let (width, h) = menu_dimensions(view, rem, 252., rows, true);
+        assert!(width >= px(316.));
+        assert!(h >= rem);
+        assert!(h * rows + rem * 1.1 + px(70.) <= view.height);
+        let (width, _) = menu_dimensions(view, rem, 610., rows, true);
+        assert_eq!(width, px(538.));
     }
 }

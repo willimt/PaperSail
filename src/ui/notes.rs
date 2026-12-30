@@ -629,11 +629,10 @@ impl Reader {
             .right(px(14.))
             .top(px(top))
             .w(px(width.max(1.)))
-            .rounded(px(6.))
+            .rounded(px(10.))
             .overflow_hidden()
             .flex()
             .flex_col()
-            .shadow_md()
             .occlude()
             .on_mouse_down_out(cx.listener(|r, _, w, cx| {
                 if r.apply_note_draft(cx) {
@@ -656,6 +655,7 @@ impl Reader {
                 .flex()
                 .items_center()
                 .h(px(39.))
+                .rounded_t(px(9.))
                 .px(px(12.))
                 .gap(px(8.))
                 .bg(c.chrome)
@@ -730,7 +730,7 @@ impl Reader {
                     .bg(c.paper)
                     .border_l_2()
                     .border_color(if d.input.focus_handle(cx).is_focused(window) {
-                        c.accent.opacity(0.60)
+                        c.accent
                     } else {
                         c.line
                     })
@@ -770,6 +770,7 @@ impl Reader {
                         .gap(px(6.))
                         .px(px(12.))
                         .py(px(8.))
+                        .rounded_b(px(9.))
                         .bg(c.panel)
                         .border_t_1()
                         .border_color(c.line)

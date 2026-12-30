@@ -235,6 +235,15 @@ impl Reader {
                 div()
                     .w(px(2.))
                     .h_full()
+                    .flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(32.))
+                            .rounded_full()
+                            .bg(c.muted.opacity(0.45)),
+                    )
                     .when(self.sidebar_drag.is_some(), |d| d.bg(c.accent))
                     .group_hover("sidebar-divider", |d| d.bg(c.accent)),
             )

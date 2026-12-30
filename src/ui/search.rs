@@ -492,7 +492,7 @@ impl Reader {
         }));
     }
 
-    fn toggle_search_results(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn toggle_search_results(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.search.results_open = !self.search.results_open;
         self.search.show_selected_row();
         window.focus(&self.search.input.focus_handle(cx));
@@ -621,9 +621,10 @@ impl Reader {
                 cx,
             )
             .when(compact, |d| d.w(px(36.)))
-            .when(!compact, |d| d.px(px(6.)))
+            .when(!compact, |d| d.px(px(8.)))
             .min_h(rems(1.25))
-            .text_xs()
+            .text_size(crate::typography::LABEL)
+            .when(active, |d| d.font_weight(FontWeight::SEMIBOLD))
             .whitespace_nowrap()
             .when(compact && short == "ab", |d| d.underline())
             .child(SharedString::new_static(if compact {
@@ -661,7 +662,7 @@ impl Reader {
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .w(px(272.))
+                    .w((window.viewport_size().width * 0.34).clamp(px(272.), px(410.)))
                     .min_w(px(144.))
                     .pl(px(8.))
                     .pr(px(4.))
@@ -670,7 +671,7 @@ impl Reader {
                     .border_color(if self.search.input.focus_handle(cx).is_focused(window) {
                         c.accent
                     } else {
-                        c.line.opacity(0.75)
+                        c.line
                     })
                     .rounded(px(8.))
                     .text_sm()
@@ -726,11 +727,13 @@ impl Reader {
             .child(
                 div()
                     .id("find-status")
+                    .pl(px(if compact { 2. } else { 8. }))
                     .flex_1()
                     .min_w((window.rem_size() * 5.5).max(px(96.)))
                     .truncate()
-                    .text_xs()
-                    .text_color(c.muted)
+                    .text_size(crate::typography::LABEL)
+                    .text_color(if enabled { c.accent } else { c.muted })
+                    .when(enabled, |d| d.font_weight(FontWeight::MEDIUM))
                     .when(!detail.is_empty(), |d| {
                         d.tooltip(move |_, cx| {
                             cx.new(|_| super::tabs::HeaderTip(detail.clone(), c)).into()

@@ -144,6 +144,15 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "复制" => "Duplicate",
         "导出 .zip" => "Export .zip",
         "打开 .typ" => "Edit .typ",
+        "正在转换，日志将在这里显示。" => {
+            "Conversion in progress. The log will appear here."
+        }
+        "添加 Markdown 文件并转换后，可在这里查看日志。" => {
+            "Add a Markdown file and convert it to see the log here."
+        }
+        "点击下方「转换当前」后，可在这里查看日志。" => {
+            "Click Convert Current to see the log here."
+        }
         "暂无日志。点击下方「转换当前」或「全部转换」开始生成。" => {
             "No logs yet. Click Convert Current or Convert All to start."
         }

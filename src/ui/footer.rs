@@ -125,7 +125,13 @@ impl Reader {
                     .min_w_0()
                     .overflow_hidden()
                     .when(chapter, |d| {
-                        d.cursor_pointer()
+                        d.flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .when(width >= NARROW, |d| {
+                                d.child(header::symbol("\u{e8fd}", 12., c.accent))
+                            })
+                            .cursor_pointer()
                             .tab_index(0)
                             .hover(move |d| d.text_color(c.accent))
                             .focus(move |d| d.text_color(c.accent))
@@ -147,7 +153,10 @@ impl Reader {
                         };
                         move |_, cx| cx.new(|_| tabs::HeaderTip(text.clone(), c)).into()
                     })
-                    .child(super::file_labels::title(status, 12.))
+                    .child(
+                        super::file_labels::title(status, 12.)
+                            .when(chapter, |d| d.min_w_0().flex_1()),
+                    )
                     .into_any_element()
             }));
         let (mut footer, actions) = self.annotation_controls(footer, c, window, cx);
@@ -174,9 +183,9 @@ impl Reader {
                         .items_center()
                         .flex_none()
                         .rounded(px(7.))
-                        .bg(c.muted.opacity(0.08))
+                        .bg(c.paper)
                         .border_1()
-                        .border_color(c.line.opacity(0.45))
+                        .border_color(c.line)
                         .child(self.page_step_button(true, c, cx))
                         .child(self.page_number_control(c, budget, window, cx))
                         .child(self.page_step_button(false, c, cx)),

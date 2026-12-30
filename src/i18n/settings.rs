@@ -108,7 +108,7 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "文档渲染和英文查词在本机完成。" => {
             "PDF rendering and word lookup run on this device."
         }
-        "Windows PDF 阅读器 · © 2026 willimt" => "PDF reader for Windows · © 2026 willimt",
+        "PDF 阅读器 · © 2026 willimt" => "PDF reader · © 2026 willimt",
         "项目信息" => "Project",
         "GitHub 仓库" => "GitHub repository",
         "打开仓库" => "Open repository",

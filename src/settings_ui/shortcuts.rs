@@ -245,10 +245,25 @@ fn effective_terms(query: &str, shortcuts: &ShortcutOverrides) -> Vec<SearchTerm
     terms
 }
 
+fn binding_row(colors: Colors) -> Div {
+    div()
+        .w_full()
+        .flex_none()
+        .min_h(px(38.))
+        .py(px(6.))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(10.))
+        .when(colors.compact, |d| d.flex_col().items_start().gap(px(4.)))
+        .text_size(crate::typography::BODY)
+}
+
 fn keycap(label: SharedString, customized: bool, colors: Colors) -> Div {
     div()
         .flex_none()
-        .whitespace_nowrap()
+        .max_w(relative(1.))
+        .line_height(relative(1.4))
         .px(px(6.))
         .py(px(1.))
         .border_1()
@@ -257,7 +272,8 @@ fn keycap(label: SharedString, customized: bool, colors: Colors) -> Div {
         } else {
             colors.line
         }))
-        .rounded(px(4.))
+        .rounded(px(5.))
+        .when(customized, |d| d.text_color(rgb(colors.accent)))
         .bg(rgb(if customized {
             colors.selected
         } else {
@@ -299,15 +315,16 @@ pub(super) fn page(
     let editor_state = editor.read(cx);
 
     let mut header = div()
-        .pt(px(14.))
+        .pt(px(16.))
         .pb(px(4.))
+        .when(colors.compact, |d| d.flex_col().items_start())
         .flex()
         .items_center()
         .justify_between()
         .gap(px(10.))
         .child(
             div()
-                .flex_1()
+                .when(!colors.compact, |d| d.flex_1())
                 .min_w_0()
                 .text_size(rems(12. / 16.))
                 .text_color(rgb(colors.muted))
@@ -319,7 +336,7 @@ pub(super) fn page(
         let editor_reset_all = editor.clone();
         header = header.child(
             button_style("全部恢复默认", false, colors)
-                .h(px(24.))
+                .min_h(px(28.))
                 .px(px(8.))
                 .on_click(cx.listener(move |reader, _, _, cx| {
                     reader.set_preference(cx, |p| p.shortcuts.reset_all());
@@ -349,59 +366,48 @@ pub(super) fn page(
         page = page
             .child(
                 div()
-                    .pt(px(18.))
+                    .pt(px(20.))
                     .pb(px(4.))
-                    .text_size(rems(12. / 16.))
+                    .text_size(crate::typography::HEADING)
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(colors.muted))
+                    .text_color(rgb(colors.text))
                     .child(if english { group.english } else { group.title }),
             )
             .children(rows.map(|entry| {
                 let label = if english { entry.english } else { entry.action };
-                let actions = div().flex_1().min_w_0().child(label);
+                let actions = div()
+                    .when(!colors.compact, |d| d.flex_1())
+                    .min_w_0()
+                    .child(label);
                 match entry.binding {
-                    Binding::Fixed(keys) => div()
-                        .w_full()
-                        .flex_none()
-                        .min_h(px(34.))
-                        .py(px(6.))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(10.))
+                    Binding::Fixed(keys) => binding_row(colors)
                         .border_b_1()
                         .border_color(rgb(colors.line))
-                        .text_size(rems(13. / 16.))
                         .child(actions)
                         .child(
                             div()
-                                .max_w(relative(0.54))
+                                .max_w(relative(if colors.compact { 1. } else { 0.54 }))
                                 .child(render_static_bindings(keys, language, colors)),
                         )
                         .into_any_element(),
                     Binding::Follow(target) => {
                         let keys = shortcuts.display_joined(target);
-                        div()
-                            .w_full()
-                            .flex_none()
-                            .min_h(px(34.))
-                            .py(px(6.))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(10.))
+                        binding_row(colors)
                             .border_b_1()
                             .border_color(rgb(colors.line))
-                            .text_size(rems(13. / 16.))
                             .child(actions)
-                            .child(div().max_w(relative(0.54)).child(if keys.is_empty() {
+                            .child(
                                 div()
-                                    .text_size(rems(12. / 16.))
-                                    .text_color(rgb(colors.muted))
-                                    .child(tr("未设置"))
-                            } else {
-                                render_static_bindings(&keys, language, colors)
-                            }))
+                                    .max_w(relative(if colors.compact { 1. } else { 0.54 }))
+                                    .child(if keys.is_empty() {
+                                        div()
+                                            .text_size(rems(12. / 16.))
+                                            .text_color(rgb(colors.muted))
+                                            .child(tr("未设置"))
+                                    } else {
+                                        render_static_bindings(&keys, language, colors)
+                                    }),
+                            )
                             .into_any_element()
                     }
                     Binding::Custom(action) => {
@@ -413,6 +419,7 @@ pub(super) fn page(
 
                         let bind_button = div()
                             .id(("shortcut-bind", action as usize))
+                            .max_w(relative(1.))
                             .tab_index(0)
                             .cursor_pointer()
                             .rounded(px(4.))
@@ -464,7 +471,8 @@ pub(super) fn page(
                             });
 
                         let mut right = div()
-                            .max_w(relative(0.58))
+                            .max_w(relative(if colors.compact { 1. } else { 0.58 }))
+                            .flex_wrap()
                             .flex()
                             .items_center()
                             .justify_end()
@@ -521,18 +529,7 @@ pub(super) fn page(
                             .flex_none()
                             .border_b_1()
                             .border_color(rgb(colors.line))
-                            .child(
-                                div()
-                                    .min_h(px(34.))
-                                    .py(px(5.))
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(px(10.))
-                                    .text_size(rems(13. / 16.))
-                                    .child(actions)
-                                    .child(right),
-                            );
+                            .child(binding_row(colors).child(actions).child(right));
 
                         if let Some(conflict) = editor_state
                             .conflict
@@ -571,9 +568,10 @@ pub(super) fn page(
                                     .items_center()
                                     .justify_between()
                                     .gap(px(10.))
+                                    .when(colors.compact, |d| d.flex_col().items_start())
                                     .child(
                                         div()
-                                            .flex_1()
+                                            .when(!colors.compact, |d| d.flex_1())
                                             .min_w_0()
                                             .text_size(rems(12. / 16.))
                                             .text_color(rgb(colors.text))
@@ -587,7 +585,7 @@ pub(super) fn page(
                                             .gap(px(6.))
                                             .child(
                                                 button_style("替换", true, colors)
-                                                    .h(px(24.))
+                                                    .min_h(px(28.))
                                                     .px(px(8.))
                                                     .on_click(cx.listener(
                                                         move |reader, _, _, cx| {
@@ -604,7 +602,7 @@ pub(super) fn page(
                                             )
                                             .child(
                                                 button_style("取消", false, colors)
-                                                    .h(px(24.))
+                                                    .min_h(px(28.))
                                                     .px(px(8.))
                                                     .on_click(cx.listener(move |_, _, _, cx| {
                                                         editor_cancel

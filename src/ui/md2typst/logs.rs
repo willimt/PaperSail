@@ -38,6 +38,17 @@ fn log_text(events: &[StageEvent]) -> String {
     text
 }
 
+fn empty_log_hint(files: usize, converting: bool) -> &'static str {
+    if converting {
+        return "正在转换，日志将在这里显示。";
+    }
+    match files {
+        0 => "添加 Markdown 文件并转换后，可在这里查看日志。",
+        1 => "点击下方「转换当前」后，可在这里查看日志。",
+        _ => "暂无日志。点击下方「转换当前」或「全部转换」开始生成。",
+    }
+}
+
 pub(super) fn render(win: &MarkdownWindow, c: ThemeColors, cx: &Context<MarkdownWindow>) -> Div {
     let mut root = div().flex().flex_col().gap(px(10.));
 
@@ -100,6 +111,8 @@ pub(super) fn render(win: &MarkdownWindow, c: ThemeColors, cx: &Context<Markdown
                 .flex()
                 .items_center()
                 .justify_between()
+                .flex_wrap()
+                .gap(px(8.))
                 .child(section_hdr("本次转换日志", c))
                 .when(!win.logs.is_empty(), |d| {
                     d.child(ui_button("md-copy-log", tr("复制日志"), false, c).on_click(
@@ -116,24 +129,39 @@ pub(super) fn render(win: &MarkdownWindow, c: ThemeColors, cx: &Context<Markdown
         root = root.child(
             div()
                 .p(px(12.))
-                .rounded(px(5.))
+                .rounded(px(8.))
                 .border_1()
                 .border_color(rgb(c.line))
                 .bg(rgb(c.panel))
                 .text_size(gpui::rems(12. / 16.))
                 .text_color(rgb(c.muted))
-                .child(tr("暂无日志。点击下方「转换当前」或「全部转换」开始生成。")),
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .line_height(gpui::relative(1.45))
+                .child(crate::icons::icon_colored(
+                    "\u{e8fd}",
+                    16.,
+                    rgb(c.muted).into(),
+                ))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(tr(empty_log_hint(win.queue.len(), win.batch.is_some()))),
+                ),
         );
     } else {
         let mut box_div = div()
             .p(px(10.))
-            .rounded(px(5.))
+            .rounded(px(8.))
             .border_1()
             .border_color(rgb(c.line))
             .bg(rgb(c.panel))
             .flex()
             .flex_col()
-            .gap(px(4.));
+            .gap(px(7.))
+            .line_height(gpui::relative(1.4));
         let mut previous_path = None;
         for evt in &win.logs {
             if previous_path != Some(&evt.file_path) {
@@ -142,6 +170,7 @@ pub(super) fn render(win: &MarkdownWindow, c: ThemeColors, cx: &Context<Markdown
                     div()
                         .text_size(gpui::rems(12. / 16.))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgb(c.accent))
                         .child(evt.file_path.display().to_string()),
                 );
             }
@@ -193,7 +222,7 @@ fn diagnostics(mut root: Div, items: &[crate::md2typst::DiagnosticItem], c: Them
             root = root.child(
                 div()
                     .p(px(10.))
-                    .rounded(px(5.))
+                    .rounded(px(8.))
                     .border_1()
                     .border_color(rgb(c.line))
                     .bg(rgb(c.panel))
@@ -229,4 +258,18 @@ fn diagnostics(mut root: Div, items: &[crate::md2typst::DiagnosticItem], c: Them
     }
 
     root
+}
+
+#[cfg(test)]
+mod tests {
+    use super::empty_log_hint;
+
+    #[test]
+    fn empty_logs_only_suggest_available_actions() {
+        assert!(empty_log_hint(0, false).starts_with("添加 Markdown"));
+        let single = empty_log_hint(1, false);
+        assert!(single.contains("转换当前") && !single.contains("全部转换"));
+        assert!(empty_log_hint(2, false).contains("全部转换"));
+        assert!(!empty_log_hint(2, true).contains("点击"));
+    }
 }

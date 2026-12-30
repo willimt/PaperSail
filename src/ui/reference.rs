@@ -489,6 +489,15 @@ impl Reader {
                 div()
                     .w(px(2.))
                     .h_full()
+                    .flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(32.))
+                            .rounded_full()
+                            .bg(c.muted.opacity(0.45)),
+                    )
                     .when(self.reference_drag.is_some(), |d| d.bg(c.accent))
                     .group_hover("reference-divider", |d| d.bg(c.accent)),
             )
@@ -807,7 +816,7 @@ impl Reader {
                     .truncate()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_size(rems(12. / 16.))
-                    .text_color(c.ink)
+                    .text_color(c.accent)
                     .child(tr("参考页")),
             );
         let header = div()
@@ -818,9 +827,9 @@ impl Reader {
             .gap(px(ROW_GAP))
             .px(px(if stacked { 4. } else { 8. }))
             .py(px(TOOLBAR_PADDING))
-            .bg(c.panel)
+            .bg(c.chrome)
             .border_b_1()
-            .border_color(c.line);
+            .border_color(c.hairline());
         let header = match g.toolbar {
             ToolbarLayout::Inline => header.child(
                 row()

@@ -105,6 +105,7 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "取消操作" => "Cancel operation",
         "另一个窗口正在准备更新" => "Another window is preparing an update",
         "图文" => "Graphics",
+        "手写签名板" => "Draw signature",
         "图片签名" => "Image signature",
         "图章" => "Stamp",
         "在页面上添加便签" => "Add a note to the page",
@@ -165,7 +166,7 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "打印页码范围无效" => "Invalid print page range",
         "批注列表" => "Annotations",
         "批注坐标超出页面" => "Annotation coordinates are outside the page",
-        "批注工具" => "Tools",
+        "批注工具" => "Markup",
         "批注摘要已保存。" => "Annotation summary saved.",
         "批注笔迹为空" => "The annotation stroke is empty",
         "批注草稿过大" => "The annotation draft is too large",
@@ -479,11 +480,9 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "关闭翻译" => "Close translation",
         "▾ 收起原文" => "▾ Hide source",
         "▸ 查看清洗后原文" => "▸ Show cleaned source",
-        "尚未配置第三方 AI 接口与模型。" => {
-            "Third-party AI endpoint and model are not configured."
-        }
-        "请先在「设置 → AI 与翻译」填写 OpenAI 兼容接口地址、密钥和模型名称。" => {
-            "Open Settings → AI & Translation to configure your OpenAI-compatible endpoint, API key, and model."
+        "尚未配置 AI 服务" => "Set up your AI service",
+        "请在「AI 与翻译」中填写服务地址、密钥和模型。" => {
+            "Add your endpoint, API key and model in AI & Translation."
         }
         "前往设置" => "Open Settings",
         "正在请求 AI 生成译文…" => "Requesting AI translation…",

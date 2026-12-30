@@ -12,7 +12,8 @@ use std::{cell::Cell, rc::Rc};
 
 pub(super) const HEIGHT: f32 = 38.;
 const BUTTON: f32 = 28.;
-const GAP: f32 = 3.;
+const GAP: f32 = 4.;
+const LOGO_WIDTH: f32 = 25.;
 const TIGHT_GAP: f32 = 2.;
 const DRAG_WIDTH: f32 = 40.;
 
@@ -33,7 +34,7 @@ impl TitleLayout {
         let update_icon = update && tight + TIGHT_GAP + BUTTON <= width;
         let spaced = fixed + gaps * GAP + if update_icon { BUTTON + GAP } else { 0. };
         let divided = spaced + (9. + GAP) * if document { 3. } else { 1. };
-        let branded = divided + 23. + GAP;
+        let branded = divided + LOGO_WIDTH + GAP;
         Self {
             gap: if width >= spaced { GAP } else { TIGHT_GAP },
             dividers: width >= divided,
@@ -81,9 +82,9 @@ pub(super) fn divider(c: Colors) -> Div {
     div()
         .flex_none()
         .w(px(1.))
-        .h(px(14.))
+        .h(px(16.))
         .mx(px(4.))
-        .bg(c.line.opacity(0.55))
+        .bg(c.line.opacity(0.85))
 }
 
 impl Reader {
@@ -128,11 +129,12 @@ impl Reader {
     ) -> Stateful<Div> {
         self.action_control(id, tip, c, click, cx)
             .text_color(if active { c.accent } else { c.muted })
-            .when(active, |d| d.bg(c.selection_background(0.14)))
+            .when(active, |d| d.bg(c.selected))
             .focus(move |d| d.border_color(c.accent))
+            .active(move |d| d.bg(c.selected).text_color(c.accent).border_color(c.accent))
             .hover(move |d| {
                 if active {
-                    d.bg(c.selection_background(0.20))
+                    d.bg(c.selected).text_color(c.ink)
                 } else {
                     d.bg(c.muted.opacity(0.10)).text_color(c.ink)
                 }
@@ -224,9 +226,9 @@ impl Reader {
             .items_center()
             .flex_none()
             .rounded(px(7.))
-            .bg(c.muted.opacity(0.08))
+            .bg(c.paper)
             .border_1()
-            .border_color(c.line.opacity(0.45))
+            .border_color(c.line)
             .child(step(
                 "minus",
                 "\u{e738}",
@@ -306,8 +308,8 @@ impl Reader {
                     .min_w_0()
                     .truncate()
                     .text_size(gpui::rems(12. / 16.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(c.muted)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c.ink)
                     .child(if self.search.results_open {
                         tr("查找结果")
                     } else if self.navigation_has_labels(width, window) {
@@ -316,7 +318,17 @@ impl Reader {
                         self.outline.tab.label()
                     }),
             )
-            .when(width >= 180., |d| {
+            .when(self.search.results_open, |d| {
+                d.child(self.header_button(
+                    ("hide-find-results", "\u{e76b}", tr("收起查找结果")),
+                    None,
+                    false,
+                    c,
+                    Self::toggle_search_results,
+                    cx,
+                ))
+            })
+            .when(width >= 180. && !self.search.results_open, |d| {
                 d.child(anchored_button(
                     self.anchors.chapters.clone(),
                     self.header_button(
@@ -352,7 +364,7 @@ impl Reader {
             )
             .size(px(26.))
             .rounded(px(6.))
-            .when(!open, |d| d.bg(c.muted.opacity(0.08)).text_color(c.ink))
+            .when(!open, |d| d.text_color(c.muted))
             .child(crate::icons::icon(
                 if open { "\u{e70e}" } else { "\u{e70d}" },
                 10.,
@@ -400,7 +412,12 @@ impl Reader {
                 ),
             ))
             .when(layout.logo, |bar| {
-                bar.child(img(self.icon.clone()).size(px(15.)).mx(px(4.)).flex_none())
+                bar.child(
+                    img(self.icon.clone())
+                        .size(px(LOGO_WIDTH - 8.))
+                        .mx(px(4.))
+                        .flex_none(),
+                )
             })
             .when(document, |bar| {
                 bar.child(self.header_button(
@@ -671,7 +688,7 @@ mod tests {
                             occupied += (if document { 3. } else { 1. }) * (9. + layout.gap);
                         }
                         if layout.logo {
-                            occupied += 23. + layout.gap;
+                            occupied += super::LOGO_WIDTH + layout.gap;
                         }
                         if layout.update_icon {
                             assert!(update);

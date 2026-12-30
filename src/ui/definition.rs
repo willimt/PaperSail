@@ -77,8 +77,7 @@ impl Reader {
             .flex_col()
             .px(px(13.))
             .py(px(if compact { 8. } else { 12. }))
-            .line_height(relative(1.32))
-            .shadow_md()
+            .line_height(relative(1.4))
             .occlude()
             .on_mouse_down_out(cx.listener(|r, _, _, cx| {
                 r.cancel_page_interaction();
@@ -129,7 +128,10 @@ impl Reader {
                     .relative()
                     .flex()
                     .flex_col()
-                    .mt(px(6.))
+                    .mt(px(8.))
+                    .pt(px(8.))
+                    .border_t_1()
+                    .border_color(c.hairline())
                     .min_h_0()
                     .child(
                         div()
@@ -138,7 +140,7 @@ impl Reader {
                             .pr(px(12.))
                             .overflow_y_scroll()
                             .track_scroll(&card.scroll)
-                            .text_sm()
+                            .text_size(crate::typography::BODY)
                             .child(gloss.to_owned()),
                     )
                     .child(ScrollBar::vertical("word-scroll", &card.scroll, c.muted)),

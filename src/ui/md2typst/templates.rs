@@ -1,4 +1,6 @@
-use super::{MarkdownWindow, ThemeColors, open_with_system_path, preview, ui_button};
+use super::{
+    MarkdownWindow, ThemeColors, open_with_system_path, option_button, preview, ui_button,
+};
 use crate::i18n::tr;
 use crate::md2typst::templates::TemplateManager;
 use gpui::{
@@ -147,7 +149,7 @@ pub(super) fn render(win: &MarkdownWindow, c: ThemeColors, cx: &Context<Markdown
             .flex_wrap()
             .gap(px(6.))
             .child(
-                ui_button(
+                option_button(
                     ("tpl-use", idx),
                     if active {
                         tr("已选用")
@@ -283,13 +285,14 @@ pub(super) fn render(win: &MarkdownWindow, c: ThemeColors, cx: &Context<Markdown
         root = root.child(
             div()
                 .p(px(12.))
-                .rounded(px(6.))
+                .rounded(px(8.))
                 .border_1()
                 .border_color(rgb(if active { c.accent } else { c.line }))
                 .bg(rgb(if active { c.selected } else { c.panel }))
                 .flex()
                 .flex_col()
-                .gap(px(6.))
+                .gap(px(8.))
+                .line_height(gpui::relative(1.4))
                 .child(
                     div()
                         .flex()
@@ -299,14 +302,15 @@ pub(super) fn render(win: &MarkdownWindow, c: ThemeColors, cx: &Context<Markdown
                             div()
                                 .id(("tpl-sample", idx))
                                 .tooltip(preview::tip(tpl, c))
-                                .child(preview::thumbnail(tpl, 32., c)),
+                                .child(preview::thumbnail(tpl, 40., c)),
                         )
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
                                 .line_clamp(2)
-                                .text_size(gpui::rems(13. / 16.))
+                                .when(active, |d| d.text_color(rgb(c.accent)))
+                                .text_size(crate::typography::BODY)
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(tpl.display_name().to_string()),
                         )
@@ -339,7 +343,7 @@ fn tag_chip(label: impl Into<SharedString>, accent: bool, c: ThemeColors) -> Div
     div()
         .px(px(6.))
         .py(px(2.))
-        .rounded(px(3.))
+        .rounded(px(5.))
         .border_1()
         .border_color(rgb(if accent { c.accent } else { c.line }))
         .bg(rgb(c.paper))

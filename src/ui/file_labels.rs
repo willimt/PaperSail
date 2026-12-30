@@ -90,8 +90,8 @@ pub(crate) fn file_details(path: &Path, muted: Hsla) -> Div {
         .min_w_0()
         .flex()
         .flex_col()
-        .gap(px(2.))
-        .child(title(tabs::file_label(path), 13.).font_weight(FontWeight::MEDIUM))
+        .gap(px(3.))
+        .child(title(tabs::file_label(path), 13.).font_weight(FontWeight::SEMIBOLD))
         .children(directory_line(path, muted))
 }
 

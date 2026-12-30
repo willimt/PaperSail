@@ -99,7 +99,7 @@ impl FindInput {
             .map(|span| {
                 let mut run = style.to_run(span[1] - span[0]);
                 if empty {
-                    run.color = style.color.opacity(0.65);
+                    run.color = style.color.opacity(super::PLACEHOLDER_OPACITY);
                 }
                 if focused && selection.contains(&span[0]) {
                     run.background_color = Some(style.color.opacity(0.19));

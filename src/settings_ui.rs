@@ -3,6 +3,7 @@ use crate::{
     i18n::{Language, set_language, tr},
     preferences::{Appearance, HighlightColor, Palette, Preferences, data_dir},
     session::Session,
+    typography::{BODY, CAPTION, HEADING, LABEL},
     ui::{Reader, ScrollBar},
 };
 use gpui::{
@@ -98,7 +99,17 @@ fn compact_settings(width: f32, rem: f32, english: bool) -> bool {
     (width - navigation - 52.).min(760.) < body_rem * rem.max(16.)
 }
 
-fn navigation_width(prefs: &Preferences, window: &Window, compact: bool) -> gpui::Pixels {
+// Navigation padding and the scrollbar rail are outside the selection.
+fn navigation_metrics(widest: f32, font_size: f32, preferred: f32, width: f32) -> (f32, bool) {
+    let with_icons = widest + font_size + 48.;
+    let available = (width * 0.36).min((width - 328.).max(150.));
+    (
+        with_icons.max(preferred).min(available),
+        with_icons <= available,
+    )
+}
+
+fn navigation_layout(prefs: &Preferences, window: &Window, compact: bool) -> (gpui::Pixels, bool) {
     // Measure the selected (heavier) label so switching categories never
     // changes the position of the content. Narrow windows allow wrapping.
     let font_size = window.rem_size() * (13. / 16.);
@@ -124,9 +135,13 @@ fn navigation_width(prefs: &Preferences, window: &Window, compact: bool) -> gpui
     } else {
         184.
     };
-    (widest + font_size + px(48.))
-        .max(px(preferred))
-        .min(window.viewport_size().width / 3.)
+    let (width, icons) = navigation_metrics(
+        widest.into(),
+        font_size.into(),
+        preferred,
+        window.viewport_size().width.into(),
+    );
+    (px(width), icons)
 }
 
 #[derive(Clone, Copy)]
@@ -195,14 +210,14 @@ fn control_style_id(
         .flex()
         .items_center()
         .justify_center()
-        .min_h(px(27.))
+        .min_h(px(29.))
         .max_w(gpui::relative(1.))
         .line_height(gpui::relative(1.35))
-        .py(px(2.))
+        .py(px(4.))
         .px(px(10.))
-        .rounded(px(4.))
+        .rounded(px(6.))
         .cursor_pointer()
-        .text_size(gpui::rems(12. / 16.))
+        .text_size(LABEL)
         .border_1()
         .border_color(rgb(if selected { colors.accent } else { colors.line }))
         .bg(rgb(if selected {
@@ -210,13 +225,20 @@ fn control_style_id(
         } else {
             colors.paper
         }))
-        .text_color(rgb(colors.text))
+        .text_color(rgb(if selected { colors.accent } else { colors.text }))
+        .when(selected, |d| d.font_weight(FontWeight::SEMIBOLD))
+        .active(move |s| s.bg(rgb(colors.selected)).border_color(rgb(colors.accent)))
         .hover(move |style| {
             style
                 .bg(rgb(colors.selected))
                 .border_color(rgb(hover_border))
         })
-        .focus(move |style| style.border_color(rgb(colors.accent)))
+        .focus(move |style| {
+            style
+                .border_color(rgb(colors.accent))
+                .text_color(rgb(colors.accent))
+                .underline()
+        })
         .child(tr(label))
 }
 
@@ -248,23 +270,26 @@ fn choice_group(colors: Colors) -> Div {
         .max_w(gpui::relative(1.))
         .flex()
         .flex_wrap()
-        .gap(px(1.))
-        .p(px(2.))
-        .border_1()
-        .border_color(rgb(colors.line))
-        .rounded(px(5.))
+        .gap(px(2.))
+        .p(px(3.))
+        .rounded(px(8.))
         .bg(rgb(colors.panel))
 }
 
 fn choice_style(label: &'static str, selected: bool, colors: Colors) -> Stateful<Div> {
     control_style(label, selected, colors, colors.line)
-        .min_h(px(23.))
-        .py(px(1.))
-        .px(px(7.))
+        .min_h(px(26.))
+        .py(px(2.))
+        .px(px(8.))
+        .rounded(px(5.))
         .bg(rgb(if selected { colors.paper } else { colors.panel }))
         .border_color(rgb(if selected { colors.line } else { colors.panel }))
-        .text_color(rgb(if selected { colors.text } else { colors.muted }))
-        .when(selected, |d| d.font_weight(FontWeight::SEMIBOLD))
+        .text_color(rgb(if selected {
+            colors.accent
+        } else {
+            colors.muted
+        }))
+        .when(selected, |d| d.shadow_sm())
 }
 
 fn choice(
@@ -307,9 +332,10 @@ fn row_with_detail(colors: Colors, title: &'static str, hint: impl Into<SharedSt
         .items_center()
         .justify_between()
         .gap(px(16.))
-        .when(colors.compact, |d| d.flex_col().items_start().gap(px(7.)))
+        .line_height(gpui::relative(1.42))
+        .when(colors.compact, |d| d.flex_col().items_start().gap(px(8.)))
         .when(!colors.compact, |d| d.flex_wrap())
-        .py(px(11.))
+        .py(px(if colors.compact { 12. } else { 10. }))
         .border_b_1()
         .border_color(rgb(colors.line))
         .child(
@@ -322,14 +348,14 @@ fn row_with_detail(colors: Colors, title: &'static str, hint: impl Into<SharedSt
                 .gap(px(3.))
                 .child(
                     div()
-                        .text_size(gpui::rems(13. / 16.))
+                        .text_size(BODY)
                         .font_weight(FontWeight::MEDIUM)
                         .child(tr(title)),
                 )
                 .when(!hint.is_empty(), |d| {
                     d.child(
                         div()
-                            .text_size(gpui::rems(12. / 16.))
+                            .text_size(LABEL)
                             .text_color(rgb(colors.muted))
                             .child(hint),
                     )
@@ -358,21 +384,13 @@ fn toggle_with_detail(
     cx: &Context<Reader>,
     change: fn(&mut Preferences, bool),
 ) -> Stateful<Div> {
-    let track = div()
-        .w(px(30.))
-        .h(px(16.))
-        .flex_none()
-        .rounded_full()
-        .px(px(2.))
-        .flex()
-        .items_center()
-        .when(checked, |d| d.justify_end())
-        .bg(rgb(if checked { colors.accent } else { colors.line }))
-        .child(div().size(px(12.)).rounded_full().bg(rgb(if checked {
-            colors.on_accent
-        } else {
-            colors.muted
-        })));
+    let track = crate::ui::switch_track(
+        checked,
+        colors.accent,
+        colors.on_accent,
+        colors.panel,
+        colors.muted,
+    );
     row_with_detail(
         Colors {
             compact: false,
@@ -382,12 +400,14 @@ fn toggle_with_detail(
         hint,
     )
     .id(title)
+    .flex_nowrap()
     .child(track)
     .when(enabled, |d| {
         d.tab_index(0)
             .cursor_pointer()
             .hover(move |s| s.bg(rgb(colors.panel)))
-            .focus(move |s| s.border_color(rgb(colors.accent)))
+            .active(move |s| s.bg(rgb(colors.selected)))
+            .focus(move |s| s.border_color(rgb(colors.accent)).bg(rgb(colors.selected)))
             .on_click(cx.listener(move |reader, _, _, cx| {
                 reader.set_preference(cx, |p| change(p, !checked));
             }))
@@ -397,9 +417,11 @@ fn toggle_with_detail(
 
 fn section_label(label: &'static str, colors: Colors) -> Div {
     div()
-        .pt(px(20.))
-        .pb(px(6.))
-        .text_size(gpui::rems(14. / 16.))
+        .flex_none()
+        .pt(px(16.))
+        .pb(px(4.))
+        .text_size(HEADING)
+        .line_height(gpui::relative(1.32))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(colors.text))
         .child(tr(label))
@@ -423,7 +445,7 @@ fn palette_preview(
         preview.accent,
     );
     let sample = div()
-        .h(px(55.))
+        .h(px(58.))
         .w_full()
         .overflow_hidden()
         .flex()
@@ -432,11 +454,19 @@ fn palette_preview(
         .border_color(rgb(colors.line))
         .child(
             div()
-                .h(px(9.))
+                .h(px(11.))
                 .flex_none()
-                .bg(rgb(sidebar))
+                .flex()
+                .items_center()
+                .gap(px(3.))
+                .px(px(5.))
+                .bg(rgb(preview.chrome))
                 .border_b_1()
-                .border_color(rgb(line)),
+                .border_color(rgb(line))
+                .children(
+                    [accent, preview.muted, line]
+                        .map(|dot| div().size(px(3.)).rounded_full().bg(rgb(dot))),
+                ),
         )
         .child(
             div()
@@ -445,7 +475,7 @@ fn palette_preview(
                 .bg(rgb(surface))
                 .child(
                     div()
-                        .w(px(22.))
+                        .w(px(24.))
                         .h_full()
                         .bg(rgb(sidebar))
                         .border_r_1()
@@ -457,13 +487,22 @@ fn palette_preview(
                                 .h(px(3.))
                                 .rounded_sm()
                                 .bg(rgb(accent)),
-                        ),
+                        )
+                        .children([14., 10.].map(|width| {
+                            div()
+                                .mt(px(5.))
+                                .ml(px(4.))
+                                .h(px(2.))
+                                .w(px(width))
+                                .bg(rgb(line))
+                        })),
                 )
                 .child(
                     div().flex_1().flex().justify_center().pt(px(6.)).child(
                         div()
-                            .w(px(44.))
+                            .w(px(48.))
                             .h_full()
+                            .shadow_sm()
                             .bg(rgb(paper))
                             .border_1()
                             .border_color(rgb(line))
@@ -479,7 +518,7 @@ fn palette_preview(
         .tab_index(0)
         .min_w_0()
         .flex_1()
-        .rounded(px(5.))
+        .rounded(px(8.))
         .overflow_hidden()
         .border_1()
         .border_color(rgb(if selected { colors.accent } else { colors.line }))
@@ -490,19 +529,29 @@ fn palette_preview(
         }))
         .cursor_pointer()
         .hover(move |s| s.border_color(rgb(colors.accent)))
-        .focus(move |s| s.bg(rgb(colors.selected)).border_color(rgb(colors.accent)))
+        .focus(move |s| {
+            s.bg(rgb(colors.selected))
+                .border_color(rgb(colors.accent))
+                .underline()
+        })
         .on_click(
             cx.listener(move |reader, _, _, cx| reader.set_preference(cx, |p| p.palette = palette)),
         )
         .child(sample)
         .child(
             div()
-                .min_h(px(25.))
+                .min_h(px(29.))
                 .px(px(8.))
+                .line_height(gpui::relative(1.45))
+                .gap(px(4.))
+                .when(selected, |d| {
+                    d.text_color(rgb(colors.accent))
+                        .font_weight(FontWeight::SEMIBOLD)
+                })
                 .flex()
                 .items_center()
                 .justify_between()
-                .text_size(gpui::rems(12. / 16.))
+                .text_size(LABEL)
                 .child(tr(label))
                 .when(selected, |d| {
                     d.child(settings_icon("\u{e73e}", colors.accent))
@@ -673,9 +722,7 @@ impl Reader {
             .find(|(i, _)| *i == self.settings_tab)
             .or(matches.first())
             .map(|(i, _)| *i);
-        let nav_width = navigation_width(&self.prefs, window, colors.compact);
-        // Keep full English words at larger sizes. The page heading still shows its icon.
-        let show_icons = !self.prefs.language.is_english() || nav_width > window.rem_size() * 8.2;
+        let (nav_width, show_icons) = navigation_layout(&self.prefs, window, colors.compact);
         let search_focus = filter.focus_handle(cx);
         let click_focus = search_focus.clone();
         let clear_filter = filter.clone();
@@ -686,16 +733,17 @@ impl Reader {
             .flex_none()
             .items_center()
             .gap(px(6.))
-            .h((window.rem_size() * 1.5).max(px(30.)))
+            .h((window.rem_size() * 1.55).max(px(32.)))
+            .mr(px(9.))
             .px(px(7.))
-            .rounded(px(5.))
+            .rounded(px(7.))
             .bg(rgb(colors.paper))
             .border_1()
             .border_color(rgb(colors.line))
             .when(search_focus.is_focused(window), |d| {
                 d.border_color(rgb(colors.accent))
             })
-            .text_size(gpui::rems(13. / 16.))
+            .text_size(BODY)
             .on_click(cx.listener(move |_, _, window, cx| {
                 editor_search.update(cx, |e, cx| {
                     e.cancel(cx);
@@ -712,8 +760,11 @@ impl Reader {
                         .id("clear-settings-filter")
                         .tab_index(0)
                         .cursor_pointer()
-                        .rounded_sm()
+                        .rounded(px(4.))
                         .px_1()
+                        .border_1()
+                        .border_color(gpui::transparent_black())
+                        .focus(move |s| s.border_color(rgb(colors.accent)))
                         .hover(move |s| s.bg(rgb(colors.selected)))
                         .on_click(cx.listener(move |_, _, window, cx| {
                             clear_filter.update(cx, |input, cx| input.clear(cx));
@@ -724,6 +775,7 @@ impl Reader {
             });
         let mut sections = div()
             .id("settings-categories")
+            .pr(px(12.))
             .flex()
             .flex_col()
             .gap(px(2.));
@@ -736,7 +788,7 @@ impl Reader {
                         .px(px(9.))
                         .pt(px(if index == 0 { 2. } else { 16. }))
                         .pb(px(4.))
-                        .text_size(gpui::rems(11. / 16.))
+                        .text_size(CAPTION)
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(colors.muted))
                         .child(tr(group)),
@@ -751,20 +803,29 @@ impl Reader {
                     .flex_none()
                     .flex()
                     .items_center()
-                    .min_h(px(30.))
-                    .py(px(4.))
-                    .line_height(gpui::relative(1.3))
+                    .min_h(px(34.))
+                    .py(px(5.))
+                    .line_height(gpui::relative(1.32))
                     .gap(px(8.))
-                    .px(px(8.))
-                    .rounded(px(4.))
+                    .px(px(7.))
+                    .rounded(px(7.))
                     .border_1()
                     .border_color(gpui::transparent_black())
-                    .text_size(gpui::rems(13. / 16.))
+                    .text_size(BODY)
                     .cursor_pointer()
                     .when(selected, |d| {
-                        d.bg(rgb(colors.selected)).font_weight(FontWeight::SEMIBOLD)
+                        d.bg(rgb(colors.selected))
+                            .text_color(rgb(colors.accent))
+                            .font_weight(FontWeight::SEMIBOLD)
                     })
-                    .hover(move |style| style.bg(rgb(colors.selected)))
+                    .hover(move |style| {
+                        style.bg(rgb(if selected {
+                            colors.selected
+                        } else {
+                            colors.paper
+                        }))
+                    })
+                    .active(move |style| style.bg(rgb(colors.selected)))
                     .focus(move |style| style.border_color(rgb(colors.accent)))
                     .on_click(cx.listener(move |reader, _, _, cx| {
                         if reader.settings_tab != index {
@@ -795,8 +856,8 @@ impl Reader {
             .flex()
             .flex_col()
             .gap(px(12.))
-            .px(px(8.))
-            .py(px(10.))
+            .pl(px(8.))
+            .py(px(12.))
             .w(nav_width)
             .bg(rgb(colors.panel))
             .border_r_1()
@@ -814,7 +875,7 @@ impl Reader {
                     self.dictionary
                         .update(cx, |state, cx| state.load_custom(cx));
                 }
-                let pad = px(if colors.compact { 16. } else { 26. });
+                let pad = px(if colors.compact { 16. } else { 24. });
                 div()
                     .flex_1()
                     .min_w_0()
@@ -823,7 +884,7 @@ impl Reader {
                     .flex_col()
                     .child(
                         div()
-                            .min_h(px(47.))
+                            .min_h(px(50.))
                             .flex_none()
                             .flex()
                             .items_center()
@@ -837,12 +898,26 @@ impl Reader {
                                     .w_full()
                                     .flex()
                                     .items_center()
-                                    .gap(px(9.))
-                                    .child(settings_icon(CATEGORIES[index].icon, colors.muted))
+                                    .gap(px(10.))
+                                    .child(
+                                        div()
+                                            .size(px(29.))
+                                            .flex_none()
+                                            .rounded(px(8.))
+                                            .bg(rgb(colors.selected))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .child(settings_icon(
+                                                CATEGORIES[index].icon,
+                                                colors.accent,
+                                            )),
+                                    )
                                     .child(
                                         div()
                                             .min_w_0()
                                             .text_size(gpui::rems(1.))
+                                            .line_height(gpui::relative(1.34))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .child(tr(CATEGORIES[index].label)),
                                     ),
@@ -857,7 +932,7 @@ impl Reader {
                             .flex()
                             .flex_col()
                             .px(pad)
-                            .pb(px(28.))
+                            .pb(px(16.))
                             .child(if index == SHORTCUTS_SECTION {
                                 shortcuts::page(
                                     &query,
@@ -878,8 +953,12 @@ impl Reader {
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(gpui::rems(14. / 16.))
+                .flex_col()
+                .p(px(16.))
+                .gap(px(12.))
+                .text_size(BODY)
                 .text_color(rgb(colors.muted))
+                .child(crate::icons::icon("\u{e721}", 20.))
                 .child(tr("没有找到匹配的设置"))
                 .into_any_element(),
         };
@@ -968,14 +1047,14 @@ impl Reader {
                                     )
                                     .child(
                                         div()
-                                            .text_size(gpui::rems(12. / 16.))
+                                            .text_size(LABEL)
                                             .text_color(rgb(colors.muted))
-                                            .child(tr("Windows PDF 阅读器 · © 2026 willimt")),
+                                            .child(tr("PDF 阅读器 · © 2026 willimt")),
                                     ),
                             )
                             .child(
                                 div()
-                                    .text_size(gpui::rems(12. / 16.))
+                                    .text_size(LABEL)
                                     .text_color(rgb(colors.muted))
                                     .child(concat!("v", env!("CARGO_PKG_VERSION"))),
                             ),
@@ -998,7 +1077,7 @@ impl Reader {
             }
         }
         if matches!(current, 0..=4) {
-            content = content.child(div().mt_5().flex().justify_end().child(button(
+            content = content.child(div().mt(px(14.)).flex().justify_end().child(button(
                 "恢复本页默认设置",
                 false,
                 colors,
@@ -1076,7 +1155,7 @@ impl Render for SettingsTip {
             .py_1()
             .shadow_sm()
             .text_color(rgb(self.1.text))
-            .text_size(gpui::rems(12. / 16.))
+            .text_size(LABEL)
             .child(self.0.clone())
     }
 }
@@ -1094,8 +1173,8 @@ fn icon_action(
         .id(id)
         .tab_index(0)
         .flex_none()
-        .size(px(24.))
-        .rounded(px(4.))
+        .size(px(28.))
+        .rounded(px(6.))
         .border_1()
         .border_color(gpui::transparent_black())
         .flex()
@@ -1132,6 +1211,15 @@ mod tests {
         // English page layout choices also need stacking at the body width cap.
         assert!(compact_settings(1600., large, true));
         assert!(!compact_settings(1600., large, false));
+    }
+
+    #[test]
+    fn navigation_reserves_room_for_the_scrollbar_and_the_settings_body() {
+        let (width, icons) = super::navigation_metrics(195., 21., 150., 520.);
+        assert!(!icons);
+        assert!(width >= 150. && 520. - width >= 328.);
+        let (width, icons) = super::navigation_metrics(134., 14., 204., 880.);
+        assert!(icons && width >= 134. + 14. + 48.);
     }
 
     #[test]

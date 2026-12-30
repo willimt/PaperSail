@@ -297,11 +297,16 @@ impl Reader {
             .flex()
             .items_center()
             .gap(px(2.))
-            .h(px(30.))
+            .h(px(32.))
+            .min_h(rems(1.55))
             .px(px(2.))
             .rounded(px(6.))
+            .border_1()
+            .border_color(transparent_black())
             .when(mark.position.page == self.page, |d| {
-                d.bg(c.selection_background(0.14))
+                d.bg(c.selected)
+                    .text_color(c.accent)
+                    .font_weight(FontWeight::MEDIUM)
             });
         if let Some(edit) = self
             .library
@@ -362,10 +367,19 @@ impl Reader {
         .cursor_pointer()
         .gap_1()
         .px_1()
-        .hover(move |s| s.bg(c.muted.opacity(0.08)))
-        .focus(move |s| s.bg(c.selection_background(0.18)))
+        .hover(move |s| s.bg(c.canvas))
+        .focus(move |s| s.bg(c.selected).border_color(c.accent))
         .child(header::symbol("\u{e8a4}", 12., c.accent))
-        .child(div().min_w_0().truncate().child(label.clone()))
+        .child(div().min_w_0().flex_1().truncate().child(label.clone()))
+        .when(mark.title.is_some(), |d| {
+            d.child(
+                div()
+                    .flex_none()
+                    .text_size(crate::typography::CAPTION)
+                    .text_color(c.muted)
+                    .child((p.page + 1).to_string()),
+            )
+        })
         .tooltip(move |_, cx| cx.new(|_| tabs::HeaderTip(label.clone(), c)).into())
         .on_click(cx.listener(move |r, _, w, cx| r.jump_to_bookmark(p, w, cx)))
     }
@@ -403,16 +417,19 @@ impl Reader {
                 )
                 .into_any_element();
         }
-        uniform_list(
+        let list = uniform_list(
             "bookmarks",
             self.library.marks.len(),
             cx.processor(move |r, range: Range<usize>, _, cx| {
                 range.map(|i| r.bookmark_row(i, c, cx)).collect()
             }),
+        );
+        ScrollBar::list(
+            "bookmark-scrollbar",
+            &self.library.marks_scroll,
+            c.muted,
+            list,
         )
-        .w_full()
-        .flex_1()
-        .min_h_0()
         .into_any_element()
     }
 }

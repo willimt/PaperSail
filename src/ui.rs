@@ -75,7 +75,35 @@ struct Colors {
     line: Hsla,
     accent: Hsla,
     on_accent: Hsla,
+    selected: Hsla,
     custom_selection: Option<Hsla>,
+}
+
+pub(crate) fn switch_track(
+    checked: bool,
+    accent: u32,
+    on_accent: u32,
+    panel: u32,
+    muted: u32,
+) -> Div {
+    div()
+        .w(px(34.))
+        .h(px(19.))
+        .flex_none()
+        .rounded_full()
+        .border_1()
+        .border_color(rgb(if checked { accent } else { muted }))
+        .px(px(2.))
+        .flex()
+        .items_center()
+        .when(checked, |d| d.justify_end())
+        .bg(rgb(if checked { accent } else { panel }))
+        .child(
+            div()
+                .size(px(13.))
+                .rounded_full()
+                .bg(rgb(if checked { on_accent } else { muted })),
+        )
 }
 
 impl Colors {
@@ -88,8 +116,8 @@ impl Colors {
             .rounded(px(10.))
             .bg(self.paper)
             .border_1()
-            .border_color(self.line.opacity(0.85))
-            .shadow_lg()
+            .border_color(self.line)
+            .shadow_md()
     }
 
     fn tooltip(self) -> Div {
@@ -98,8 +126,9 @@ impl Colors {
             .bg(self.paper)
             .border_1()
             .border_color(self.line.opacity(0.85))
-            .px(px(8.))
-            .py(px(4.))
+            .px(px(10.))
+            .py(px(6.))
+            .line_height(relative(1.4))
             .shadow_md()
             .text_color(self.ink)
             .text_size(gpui::rems(12. / 16.))
@@ -118,6 +147,7 @@ impl Colors {
             line: rgb(colors.line).into(),
             accent: rgb(colors.accent).into(),
             on_accent: rgb(colors.on_accent).into(),
+            selected: rgb(colors.selected).into(),
             custom_selection: (prefs.palette == crate::preferences::Palette::Custom)
                 .then(|| rgb(colors.selected).into()),
         }
@@ -1182,19 +1212,33 @@ impl Reader {
         div()
             .id(name)
             .h(px(30.))
-            .px_3()
-            .rounded_md()
+            .min_h(rems(1.35))
+            .px(px(12.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(transparent_black())
             .flex()
             .items_center()
             .justify_center()
             .tab_index(0)
-            .focus(move |d| d.bg(colors.canvas).border_1().border_color(colors.accent))
+            .focus(move |d| d.border_color(colors.accent))
             .whitespace_nowrap()
             .cursor_pointer()
             .text_size(gpui::rems(13. / 16.))
             .text_color(colors.ink)
-            .when(active, |d| d.bg(colors.panel).text_color(colors.accent))
-            .hover(move |d| d.bg(colors.canvas))
+            .when(active, |d| {
+                d.bg(colors.selected)
+                    .text_color(colors.accent)
+                    .font_weight(FontWeight::MEDIUM)
+            })
+            .hover(move |d| {
+                if active {
+                    d.border_color(colors.accent)
+                } else {
+                    d.bg(colors.panel)
+                }
+            })
+            .active(move |d| d.bg(colors.selected).text_color(colors.accent))
             .on_click(cx.listener(move |this, _, window, cx| click(this, window, cx)))
             .child(label)
     }
@@ -1622,7 +1666,7 @@ impl Render for Reader {
         if let Some(card) = self.definition_card(c, window, cx) {
             root = root.child(card);
         }
-        if let Some(toolbar) = self.translation_toolbar(c, cx) {
+        if let Some(toolbar) = self.translation_toolbar(c, window, cx) {
             root = root.child(toolbar);
         }
         if let Some(card) = self.translation_popup(c, window, cx) {
@@ -1634,7 +1678,7 @@ impl Render for Reader {
         if let Some((menu, cursor)) = self.view_menu {
             root = root.child(self.view_menu_popup(menu, cursor, c, window, cx));
         }
-        if let Some(menu) = self.selection_menu(c, cx) {
+        if let Some(menu) = self.selection_menu(c, window, cx) {
             root = root.child(menu);
         }
         if let Some(menu) = self.bookmark_menu(c, cx) {

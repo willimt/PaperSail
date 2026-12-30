@@ -124,12 +124,13 @@ impl Reader {
                 .justify_center()
                 .child(
                     c.popup()
-                        .w(px(362.))
+                        .w((w.rem_size() * 20.)
+                            .clamp(px(362.), px(480.))
+                            .min(w.viewport_size().width - px(32.)))
                         .flex()
                         .flex_col()
-                        .gap_3()
-                        .p_4()
-                        .shadow_md()
+                        .gap(px(12.))
+                        .p(px(18.))
                         .child(
                             div()
                                 .flex()
@@ -143,14 +144,15 @@ impl Reader {
                                         .child(tr("解锁 PDF")),
                                 ),
                         )
-                        .child(div().truncate().text_sm().text_color(c.muted).child(name))
+                        .child(file_labels::title(name, 12.).text_color(c.muted))
                         .child(
                             div()
                                 .px_2()
                                 .border_1()
                                 .bg(c.panel)
                                 .border_color(if focus { c.accent } else { c.line })
-                                .rounded_sm()
+                                .rounded(px(6.))
+                                .h(px(32.).max(w.rem_size() * 1.45))
                                 .child(input),
                         )
                         .when(retry, |d| {
@@ -186,7 +188,13 @@ impl Reader {
                                         Self::unlock_pdf,
                                         cx,
                                     )
-                                    .track_focus(&confirm),
+                                    .track_focus(&confirm)
+                                    .bg(c.accent)
+                                    .text_color(c.on_accent)
+                                    .hover(move |s| {
+                                        s.bg(c.accent).border_color(c.on_accent.opacity(0.65))
+                                    })
+                                    .focus(move |s| s.border_color(c.on_accent)),
                                 ),
                         ),
                 ),

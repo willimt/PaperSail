@@ -97,27 +97,27 @@ impl Palette {
         let [paper, panel, canvas, ink, muted, line, accent, selected] = match (self, dark) {
             (Self::Custom, _) => return custom.variant(dark).resolve(),
             (Self::Zed, false) => [
-                0xffffff, 0xf4f5f7, 0xe9ebef, 0x272b33, 0x606671, 0xd7dae0, 0x365eb2, 0xdfdfe0,
+                0xffffff, 0xf4f6f9, 0xe8ecf2, 0x202838, 0x546074, 0xd2d9e4, 0x2f58b5, 0xdce8fc,
             ],
             (Self::Zed, true) => [
-                0x282c33, 0x23262d, 0x1b1e24, 0xe0e4eb, 0xa8afbc, 0x393e49, 0x83b6f3, 0x454a56,
+                0x282d36, 0x222730, 0x181c23, 0xe9eef6, 0xb1bdce, 0x414a59, 0x8db9ff, 0x333f56,
             ],
             (Self::Fresh, false) => [
-                0xfcfdfe, 0xf5f7f9, 0xe8edf1, 0x243140, 0x5b6b7b, 0xd7dfe6, 0x4d7096, 0xe1e9f1,
+                0xfcfdff, 0xf2f7fa, 0xe3ecf1, 0x203343, 0x506479, 0xcddce5, 0x37618b, 0xd9e8f4,
             ],
             (Self::Fresh, true) => [
-                0x222c35, 0x1c252e, 0x151b21, 0xe7edf2, 0xafbdca, 0x37424e, 0xacc9e3, 0x304052,
+                0x242e38, 0x1c262e, 0x141c24, 0xe5eef6, 0xb2c2d1, 0x3b4a58, 0x9ecbf4, 0x314353,
             ],
             (Self::Ink, false) => [
-                0xfdfbf7, 0xf6f3ed, 0xe9e5db, 0x302b24, 0x776c60, 0xded7ca, 0x935d3b, 0xefe4d4,
+                0xfefcf8, 0xf8f4ed, 0xebe5da, 0x342a23, 0x685c50, 0xded5c8, 0x8a502c, 0xf2e3d1,
             ],
             (Self::Ink, true) => [
-                0x29241f, 0x211e1a, 0x181612, 0xeee8df, 0xbcb0a1, 0x413930, 0xdfac7f, 0x41352c,
+                0x2a251f, 0x231f1b, 0x1a1714, 0xf3ebe1, 0xc7b8a6, 0x4a4037, 0xebbb8b, 0x45372c,
             ],
         };
         let chrome = match (self, dark) {
-            (Self::Zed, true) => 0x22252b,
-            (Self::Zed, false) => 0xf0f1f4,
+            (Self::Zed, true) => 0x232831,
+            (Self::Zed, false) => 0xf8f9fc,
             _ => panel,
         };
         ResolvedPalette {
@@ -252,6 +252,26 @@ impl ThemeColors {
 mod tests {
     use super::*;
     use crate::preferences::Preferences;
+
+    // Settings, the queue and the template picker all draw labels and focus
+    // rings directly on these surfaces, including the selected row.
+    #[test]
+    fn built_in_labels_and_focus_rings_stay_readable_on_every_surface() {
+        for palette in [Palette::Zed, Palette::Fresh, Palette::Ink, Palette::Custom] {
+            for dark in [false, true] {
+                let p = palette.resolve(&CustomTheme::default(), dark);
+                for bg in [p.paper, p.panel, p.chrome, p.canvas, p.selected] {
+                    for fg in [p.ink, p.muted, p.accent] {
+                        assert!(
+                            has_text_contrast(fg, bg),
+                            "{palette:?}, dark={dark}: #{fg:06x} on #{bg:06x}"
+                        );
+                    }
+                }
+                assert!(has_text_contrast(p.on_accent, p.accent));
+            }
+        }
+    }
 
     #[test]
     fn preferences_recover_missing_or_damaged_colors_individually() {

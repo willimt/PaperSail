@@ -37,6 +37,24 @@ pub(super) enum TranslationStatus {
     Unconfigured,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RetryLocation {
+    Inline,
+    Footer,
+}
+
+// Interrupted requests own their recovery actions, even if a partial result can still be copied.
+fn retry_location(status: &TranslationStatus, has_source: bool) -> Option<RetryLocation> {
+    if !has_source {
+        return None;
+    }
+    match status {
+        TranslationStatus::Loading | TranslationStatus::Streaming => None,
+        TranslationStatus::Error(_) | TranslationStatus::Cancelled => Some(RetryLocation::Inline),
+        TranslationStatus::Done | TranslationStatus::Unconfigured => Some(RetryLocation::Footer),
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub(super) enum EntryKind {
     #[default]
@@ -1414,9 +1432,10 @@ impl Reader {
     ) -> Stateful<Div> {
         div()
             .id(id)
-            .h(px(25.))
-            .px_2()
-            .rounded(px(4.))
+            .min_h(px(27.))
+            .px(px(10.))
+            .py(px(3.))
+            .rounded(px(6.))
             .border_1()
             .border_color(if primary && enabled { c.accent } else { c.line })
             .bg(if primary && enabled {
@@ -1438,9 +1457,12 @@ impl Reader {
             .when(!enabled, |d| d.opacity(0.55))
             .when(enabled, |d| {
                 d.cursor_pointer()
+                    .tab_index(0)
+                    .focus(move |s| s.border_color(if primary { c.on_accent } else { c.accent }))
+                    .active(move |s| s.border_color(if primary { c.on_accent } else { c.accent }))
                     .hover(move |s| {
                         if primary {
-                            s.opacity(0.92)
+                            s.border_color(c.on_accent.opacity(0.65))
                         } else {
                             s.bg(c.canvas)
                         }
@@ -1454,7 +1476,12 @@ impl Reader {
             .child(tr(label))
     }
 
-    pub(super) fn translation_toolbar(&self, c: Colors, cx: &Context<Self>) -> Option<Anchored> {
+    pub(super) fn translation_toolbar(
+        &self,
+        c: Colors,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<Anchored> {
         if !self.prefs.ai.selection_toolbar
             || self.selection.menu_at.is_some()
             || self.definition.is_some()
@@ -1468,21 +1495,40 @@ impl Reader {
         let can_annotate = selected.can_annotate && self.can_annotate && !self.saving_annotations();
         let has_lookup = selected.lookup_term().is_some();
 
-        let gap = if anchor.y > px(96.) {
-            px(-10.)
-        } else {
-            px(12.)
+        // Place the tools outside the selected lines, including a backwards drag.
+        let bounds = self.scroll.bounds();
+        let project = |page: usize, y: f32| {
+            let sheet = self.layout.sheets.get(page)?;
+            Some(bounds.top() + self.scroll.offset().y + px(sheet.top + sheet.height * y))
         };
-        let above = anchor.y > px(96.);
+        let first = selected
+            .pages
+            .first()
+            .and_then(|(p, runs)| project(*p, runs.first()?.band.top))
+            .unwrap_or(anchor.y - px(10.));
+        let last = selected
+            .pages
+            .last()
+            .and_then(|(p, runs)| project(*p, runs.last()?.band.bottom))
+            .unwrap_or(anchor.y + px(10.));
+        let (above, y) = toolbar_edge(
+            first,
+            last,
+            anchor.y,
+            bounds.top(),
+            bounds.bottom(),
+            (window.rem_size() * 2. + px(16.)).max(px(48.)),
+        );
 
         let bar = c
             .popup()
+            .max_w(window.viewport_size().width - px(16.))
             .flex()
+            .flex_wrap()
             .items_center()
             .gap(px(4.))
             .p(px(4.))
             .rounded(px(6.))
-            .shadow_md()
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(Self::translation_action_pill(
@@ -1561,10 +1607,16 @@ impl Reader {
                 } else {
                     Corner::TopLeft
                 })
-                .position(point(anchor.x, anchor.y + gap))
+                .position(point(anchor.x, y))
                 .snap_to_window_with_margin(px(6.))
                 .child(bar),
         )
+    }
+
+    fn retry_translation(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(entry) = self.translation.active.as_ref() {
+            self.retranslate_active(entry.target_language, true, cx);
+        }
     }
 
     fn translation_panel_content(
@@ -1577,6 +1629,12 @@ impl Reader {
     ) -> Div {
         let entry = self.translation.active.as_ref();
         let active_target = entry.map(|e| e.target_language);
+        let retry = entry.and_then(|e| {
+            retry_location(
+                &e.status,
+                !e.cleaned_text.is_empty() || e.source_png.is_some() || e.source_region.is_some(),
+            )
+        });
         let is_busy = entry.is_some_and(|e| {
             matches!(
                 e.status,
@@ -1628,7 +1686,8 @@ impl Reader {
                 div()
                     .id("ai-ocr-engine-badge")
                     .flex_none()
-                    .h(px(19.))
+                    .min_h(px(21.))
+                    .line_height(relative(1.35))
                     .px(px(5.))
                     .rounded(px(4.))
                     .border_1()
@@ -1683,7 +1742,7 @@ impl Reader {
             .flex()
             .items_center()
             .ml_auto()
-            .gap_1()
+            .gap(px(4.))
             .flex_none()
             .cursor(CursorStyle::Arrow)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
@@ -1708,8 +1767,8 @@ impl Reader {
                 header_right = header_right.child(
                     div()
                         .id(id)
-                        .h(px(22.))
-                        .px(px(6.))
+                        .min_h(px(24.))
+                        .px(px(7.))
                         .rounded(px(4.))
                         .border_1()
                         .border_color(if selected { c.accent } else { c.line })
@@ -1719,11 +1778,17 @@ impl Reader {
                             c.panel
                         })
                         .text_size(gpui::rems(11. / 16.))
-                        .text_color(if selected { c.accent } else { c.muted })
+                        .text_color(if selected {
+                            c.accent_on_selection()
+                        } else {
+                            c.muted
+                        })
                         .flex()
                         .items_center()
                         .when(clickable, |d| {
-                            d.cursor_pointer()
+                            d.tab_index(0)
+                                .focus(move |s| s.border_color(c.accent).text_color(c.ink))
+                                .cursor_pointer()
                                 .hover(move |s| s.border_color(c.accent))
                                 .on_click(cx.listener(move |r, _, _, cx| {
                                     r.retranslate_active(lang, false, cx);
@@ -1770,30 +1835,15 @@ impl Reader {
         ));
         header = header.child(header_right);
 
-        let sidebar_fill_editor = is_sidebar
-            && entry.is_some_and(|e| {
-                matches!(e.status, TranslationStatus::Done)
-                    || (matches!(
-                        e.status,
-                        TranslationStatus::Cancelled | TranslationStatus::Error(_)
-                    ) && !e.translated_text.is_empty())
-            });
+        // The result editor can fill spare height. Keep the whole column
+        // scrollable when expanded source text, errors or history need it.
         let mut body = div()
             .id("translation-body")
-            .when(sidebar_fill_editor, |d| {
-                d.flex_1().min_h_0().overflow_hidden()
-            })
-            .when(!sidebar_fill_editor, |d| {
-                d.track_scroll(&self.translation.scroll)
-                    .when(is_sidebar, |d| d.flex_1())
-                    .when_some(popup_body_max_h, |d, h| d.max_h(h))
-                    .min_h_0()
-                    .overflow_y_scroll()
-            })
-            .p_3()
+            .when_some(popup_body_max_h, |d, h| d.max_h(h))
+            .p(px(14.))
             .flex()
             .flex_col()
-            .gap_2();
+            .gap(px(10.));
 
         if let Some(entry) = entry {
             if entry.truncated {
@@ -1827,6 +1877,8 @@ impl Reader {
                         .child(
                             div()
                                 .id("ai-toggle-source")
+                                .tab_index(0)
+                                .focus(move |s| s.text_color(c.accent).underline())
                                 .flex()
                                 .items_center()
                                 .gap_1()
@@ -1870,115 +1922,55 @@ impl Reader {
                 TranslationStatus::Unconfigured => {
                     body = body.child(
                         div()
-                            .p_3()
-                            .rounded(px(5.))
-                            .bg(c.panel)
-                            .border_1()
-                            .border_color(c.line)
+                            .flex_none()
                             .flex()
                             .flex_col()
-                            .gap_2()
+                            .gap(px(4.))
                             .child(
                                 div()
-                                    .text_sm()
+                                    .text_size(crate::typography::BODY)
+                                    .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(c.ink)
-                                    .child(tr("尚未配置第三方 AI 接口与模型。")),
+                                    .child(tr("尚未配置 AI 服务")),
                             )
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_size(crate::typography::LABEL)
+                                    .line_height(relative(1.4))
                                     .text_color(c.muted)
-                                    .child(tr("请先在「设置 → AI 与翻译」填写 OpenAI 兼容接口地址、密钥和模型名称。")),
-                            )
-                            .child(
-                                div().flex().child(Self::translation_action_pill(
-                                    "ai-open-settings",
-                                    "前往设置",
-                                    true,
-                                    true,
-                                    c,
-                                    |r, _, cx| {
-                                        r.open_settings(
-                                            Some(crate::settings_ui::AI_SECTION),
-                                            cx,
-                                        );
-                                    },
-                                    cx,
-                                )),
+                                    .child(tr("请在「AI 与翻译」中填写服务地址、密钥和模型。")),
                             ),
                     );
                 }
                 TranslationStatus::Loading => {
                     body = body.child(
                         div()
-                            .py_2()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
+                            .flex_none()
+                            .text_size(crate::typography::BODY)
+                            .text_color(c.muted)
                             .child(
-                                div().text_sm().text_color(c.muted).child(
-                                    entry
-                                        .loading_message
-                                        .clone()
-                                        .unwrap_or_else(|| tr("正在请求 AI 生成译文…").into()),
-                                ),
-                            )
-                            .child(Self::translation_action_pill(
-                                "ai-cancel-loading",
-                                "取消",
-                                false,
-                                true,
-                                c,
-                                |r, _, cx| {
-                                    r.cancel_translation_request();
-                                    cx.notify();
-                                },
-                                cx,
-                            )),
+                                entry
+                                    .loading_message
+                                    .clone()
+                                    .unwrap_or_else(|| tr("正在请求 AI 生成译文…").into()),
+                            ),
                     );
                 }
                 TranslationStatus::Streaming => {
                     body = body
                         .child(
                             div()
-                                .text_sm()
-                                .text_color(c.ink)
-                                .child(entry.translated_text.clone()),
+                                .flex_none()
+                                .text_size(crate::typography::CAPTION)
+                                .text_color(c.muted)
+                                .child(tr("正在流式输出…")),
                         )
                         .child(
                             div()
-                                .pt_1()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(c.muted)
-                                        .child(tr("正在流式输出…")),
-                                )
-                                .child(Self::translation_action_pill(
-                                    "ai-cancel-stream",
-                                    "停止",
-                                    false,
-                                    true,
-                                    c,
-                                    |r, _, cx| {
-                                        r.cancel_translation_request();
-                                        if let Some(text) = r
-                                            .translation
-                                            .active
-                                            .as_ref()
-                                            .map(|e| e.translated_text.clone())
-                                            .filter(|t| !t.is_empty())
-                                        {
-                                            r.sync_translation_editor(&text, cx);
-                                        }
-                                        cx.notify();
-                                    },
-                                    cx,
-                                )),
+                                .flex_none()
+                                .text_size(crate::typography::BODY)
+                                .text_color(c.ink)
+                                .child(entry.translated_text.clone()),
                         );
                 }
                 TranslationStatus::Done => {
@@ -1991,7 +1983,7 @@ impl Reader {
                         cx,
                     ));
                 }
-                TranslationStatus::Cancelled => {
+                TranslationStatus::Cancelled | TranslationStatus::Error(_) => {
                     if !entry.translated_text.is_empty() {
                         body = body.child(self.result_editor_box(
                             &entry.translated_text,
@@ -2002,25 +1994,17 @@ impl Reader {
                             cx,
                         ));
                     }
-                    body = body.child(div().flex_none().text_xs().text_color(c.muted).child(
-                        if entry.kind == EntryKind::ScreenshotOcr {
-                            tr("已取消本次识别。")
+                    let (notice, show_settings) =
+                        if let TranslationStatus::Error(err) = &entry.status {
+                            (err.clone(), true)
                         } else {
-                            tr("已取消本次翻译。")
-                        },
-                    ));
-                }
-                TranslationStatus::Error(err) => {
-                    if !entry.translated_text.is_empty() {
-                        body = body.child(self.result_editor_box(
-                            &entry.translated_text,
-                            is_sidebar,
-                            popup_body_max_h,
-                            c,
-                            window,
-                            cx,
-                        ));
-                    }
+                            let cancelled = if entry.kind == EntryKind::ScreenshotOcr {
+                                tr("已取消本次识别。")
+                            } else {
+                                tr("已取消本次翻译。")
+                            };
+                            (cancelled.into(), false)
+                        };
                     body = body.child(
                         div()
                             .flex_none()
@@ -2032,51 +2016,45 @@ impl Reader {
                             .flex()
                             .flex_col()
                             .gap_2()
-                            .child(div().text_xs().text_color(c.ink).child(err.clone()))
+                            .child(
+                                div()
+                                    .text_size(crate::typography::LABEL)
+                                    .line_height(relative(1.38))
+                                    .text_color(c.ink)
+                                    .child(notice),
+                            )
                             .child(
                                 div()
                                     .flex()
                                     .flex_wrap()
                                     .gap_2()
-                                    .when(
-                                        !entry.cleaned_text.is_empty()
-                                            || entry.source_png.is_some()
-                                            || entry.source_region.is_some(),
-                                        |row| {
-                                            row.child(Self::translation_action_pill(
-                                                "ai-retry-err",
-                                                "重试",
-                                                true,
-                                                true,
-                                                c,
-                                                move |r, _, cx| {
-                                                    if let Some(lang) = r
-                                                        .translation
-                                                        .active
-                                                        .as_ref()
-                                                        .map(|e| e.target_language)
-                                                    {
-                                                        r.retranslate_active(lang, true, cx);
-                                                    }
-                                                },
-                                                cx,
-                                            ))
-                                        },
-                                    )
-                                    .child(Self::translation_action_pill(
-                                        "ai-err-settings",
-                                        "检查设置",
-                                        false,
-                                        true,
-                                        c,
-                                        |r, _, cx| {
-                                            r.open_settings(
-                                                Some(crate::settings_ui::AI_SECTION),
-                                                cx,
-                                            );
-                                        },
-                                        cx,
-                                    )),
+                                    .when(retry == Some(RetryLocation::Inline), |row| {
+                                        row.child(Self::translation_action_pill(
+                                            "ai-retry-err",
+                                            "重试",
+                                            true,
+                                            true,
+                                            c,
+                                            Self::retry_translation,
+                                            cx,
+                                        ))
+                                    })
+                                    .when(show_settings, |d| {
+                                        d.child(Self::translation_action_pill(
+                                            "ai-err-settings",
+                                            "检查设置",
+                                            false,
+                                            true,
+                                            c,
+                                            |r, _, cx| {
+                                                r.open_settings(
+                                                    Some(crate::settings_ui::AI_SECTION),
+                                                    cx,
+                                                );
+                                            },
+                                            cx,
+                                        ))
+                                    }),
                             ),
                     );
                 }
@@ -2101,15 +2079,6 @@ impl Reader {
             );
         }
 
-        let mut container = div()
-            .flex()
-            .flex_col()
-            .w_full()
-            .when(is_sidebar, |d| d.h_full())
-            .min_h_0()
-            .child(header)
-            .child(body);
-
         if is_sidebar && self.translation.history.len() > 1 {
             let active_id = entry.map(|e| e.id);
             let mut strip = div()
@@ -2117,9 +2086,8 @@ impl Reader {
                 .flex()
                 .flex_wrap()
                 .items_center()
-                .gap_1()
-                .px_3()
-                .py(px(6.))
+                .gap(px(5.))
+                .pt(px(9.))
                 .border_t_1()
                 .border_color(c.line)
                 .bg(c.panel)
@@ -2155,7 +2123,11 @@ impl Reader {
                     div()
                         .id(("ai-hist", idx))
                         .flex_none()
-                        .h(px(20.))
+                        .tab_index(0)
+                        .focus(move |d| d.border_color(c.accent).underline())
+                        .hover(move |d| d.bg(c.selected).text_color(c.ink))
+                        .min_h(px(23.))
+                        .line_height(relative(1.35))
                         .px(px(6.))
                         .rounded(px(4.))
                         .border_1()
@@ -2166,7 +2138,11 @@ impl Reader {
                             c.paper
                         })
                         .text_size(gpui::rems(11. / 16.))
-                        .text_color(if selected { c.accent } else { c.muted })
+                        .text_color(if selected {
+                            c.accent_on_selection()
+                        } else {
+                            c.muted
+                        })
                         .flex()
                         .items_center()
                         .cursor_pointer()
@@ -2184,28 +2160,59 @@ impl Reader {
                         .child(format!("#{}", idx + 1)),
                 );
             }
-            container = container.child(strip);
+            body = body.child(strip);
         }
+
+        let body = if is_sidebar {
+            ScrollBar::panel(
+                "translation-scrollbar",
+                &self.translation.scroll,
+                c.muted,
+                body,
+            )
+            .into_any_element()
+        } else {
+            ScrollBar::auto_height(
+                "translation-scrollbar",
+                &self.translation.scroll,
+                c.muted,
+                body,
+            )
+            .into_any_element()
+        };
+        let mut container = div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .when(is_sidebar, |d| d.h_full())
+            .min_h_0()
+            .child(header)
+            .child(body);
 
         if let Some(entry) = entry {
             let has_text = !entry.translated_text.trim().is_empty();
             let is_ocr = entry.kind == EntryKind::ScreenshotOcr;
             let can_save_note = has_text && !is_busy && !entry.saved_as_note;
-            let can_retry = !is_busy
-                && (!entry.cleaned_text.is_empty()
-                    || entry.source_png.is_some()
-                    || entry.source_region.is_some());
+            let can_retry = retry == Some(RetryLocation::Footer);
 
-            if has_text || can_retry {
+            let needs_setup = matches!(entry.status, TranslationStatus::Unconfigured);
+            if has_text || can_retry || needs_setup || is_busy {
+                let copy_label = if entry.copied_feedback {
+                    "已复制"
+                } else if is_ocr {
+                    "复制文字"
+                } else {
+                    "复制译文"
+                };
                 let footer = div()
                     .flex_none()
                     .flex()
                     .flex_wrap()
                     .items_center()
                     .justify_between()
-                    .gap_2()
-                    .px_3()
-                    .py_2()
+                    .gap(px(6.))
+                    .px(px(12.))
+                    .py(px(7.))
                     .bg(c.panel)
                     .when(!is_sidebar, |d| d.rounded_b(px(9.)))
                     .border_t_1()
@@ -2217,21 +2224,31 @@ impl Reader {
                             .items_center()
                             .gap(px(6.))
                             .when(has_text, |row| {
-                                row.child(Self::translation_action_pill(
-                                    "ai-copy-result",
-                                    if entry.copied_feedback {
-                                        "已复制"
-                                    } else if is_ocr {
-                                        "复制文字"
+                                if is_sidebar {
+                                    let glyph = if entry.copied_feedback {
+                                        "\u{e73e}"
                                     } else {
-                                        "复制译文"
-                                    },
-                                    false,
-                                    true,
-                                    c,
-                                    |r, _, cx| r.copy_translation(cx),
-                                    cx,
-                                ))
+                                        "\u{e8c8}"
+                                    };
+                                    row.child(self.header_button(
+                                        ("ai-copy-result", glyph, tr(copy_label)),
+                                        None,
+                                        entry.copied_feedback,
+                                        c,
+                                        |r, _, cx| r.copy_translation(cx),
+                                        cx,
+                                    ))
+                                } else {
+                                    row.child(Self::translation_action_pill(
+                                        "ai-copy-result",
+                                        copy_label,
+                                        false,
+                                        true,
+                                        c,
+                                        |r, _, cx| r.copy_translation(cx),
+                                        cx,
+                                    ))
+                                }
                             })
                             .when(is_ocr && has_text && !is_busy, |row| {
                                 row.child(Self::translation_action_pill(
@@ -2258,18 +2275,54 @@ impl Reader {
                                     None,
                                     false,
                                     c,
-                                    |r, _, cx| {
-                                        if let Some(lang) =
-                                            r.translation.active.as_ref().map(|e| e.target_language)
-                                        {
-                                            r.retranslate_active(lang, true, cx);
-                                        }
-                                    },
+                                    Self::retry_translation,
                                     cx,
                                 ))
                             }),
                     )
-                    .when(has_text, |row| {
+                    // Cancellation stays visible even when the reply is many pages long.
+                    .when(is_busy, |row| {
+                        row.child(Self::translation_action_pill(
+                            "ai-cancel-request",
+                            if matches!(entry.status, TranslationStatus::Streaming) {
+                                "停止"
+                            } else {
+                                "取消"
+                            },
+                            false,
+                            true,
+                            c,
+                            |r, _, cx| {
+                                r.cancel_translation_request();
+                                r.sync_cancelled_translation_editor(cx);
+                                cx.notify();
+                            },
+                            cx,
+                        ))
+                    })
+                    // Keep setup reachable when the source or error text scrolls.
+                    .when(needs_setup, |row| {
+                        row.child(Self::translation_action_pill(
+                            "ai-open-settings",
+                            "前往设置",
+                            true,
+                            true,
+                            c,
+                            |r, _, cx| r.open_settings(Some(crate::settings_ui::AI_SECTION), cx),
+                            cx,
+                        ))
+                    })
+                    .when(has_text && !is_busy, |row| {
+                        if is_sidebar && is_ocr && can_save_note {
+                            return row.child(self.header_button(
+                                ("ai-save-note", "\u{e70b}", tr("存为附注")),
+                                None,
+                                false,
+                                c,
+                                |r, _, cx| r.save_translation_as_note(cx),
+                                cx,
+                            ));
+                        }
                         row.child(Self::translation_action_pill(
                             "ai-save-note",
                             if entry.saved_as_note {
@@ -2310,11 +2363,7 @@ impl Reader {
             .py(px(2.))
             .bg(c.paper)
             .border_l_2()
-            .border_color(if focused {
-                c.accent.opacity(0.65)
-            } else {
-                c.line
-            })
+            .border_color(if focused { c.accent } else { c.line })
             .text_sm()
             .text_color(c.ink)
             .child(self.translation.editor.clone());
@@ -2343,7 +2392,9 @@ impl Reader {
         );
         let view = window.viewport_size();
         let title = px(self.title_bar_height());
-        let width = px(420.).min((view.width - px(16.)).max(px(220.)));
+        let width = (window.rem_size() * 19.)
+            .clamp(px(420.), px(510.))
+            .min((view.width - px(16.)).max(px(220.)));
         let max_h = (view.height - title - popup::MARGIN * 2.).clamp(px(160.), px(390.));
         let body_max_h = (max_h - px(96.)).max(px(64.));
         let popup = c
@@ -2353,7 +2404,6 @@ impl Reader {
             .overflow_hidden()
             .flex()
             .flex_col()
-            .shadow_md()
             .occlude()
             .on_mouse_down_out(cx.listener(move |r, _, _, cx| {
                 if !is_busy {
@@ -2447,6 +2497,28 @@ impl Reader {
     }
 }
 
+fn toolbar_edge(
+    first: Pixels,
+    last: Pixels,
+    pointer: Pixels,
+    top: Pixels,
+    bottom: Pixels,
+    needed: Pixels,
+) -> (bool, Pixels) {
+    let gap = px(6.);
+    let start = first.min(last);
+    let end = last.max(first);
+    if start - top >= needed {
+        (true, start - gap)
+    } else if bottom - end >= needed {
+        (false, end + gap)
+    } else if pointer - top >= needed {
+        (true, pointer - px(16.))
+    } else {
+        (false, pointer + px(16.))
+    }
+}
+
 fn estimate_popup_editor_height(text: &str, max_h: f32) -> f32 {
     let estimated_lines = text
         .lines()
@@ -2480,7 +2552,42 @@ fn history_preview(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::estimate_popup_editor_height;
+    use super::{
+        RetryLocation, TranslationStatus, estimate_popup_editor_height, retry_location,
+        toolbar_edge,
+    };
+    use gpui::px;
+
+    #[test]
+    fn failed_requests_offer_one_retry_next_to_the_error() {
+        use TranslationStatus::*;
+        let error = Error("HTTP 429".into());
+        assert_eq!(retry_location(&error, true), Some(RetryLocation::Inline));
+        for status in [Loading, Streaming] {
+            assert_eq!(retry_location(&status, true), None);
+        }
+        assert_eq!(
+            retry_location(&Cancelled, true),
+            Some(RetryLocation::Inline)
+        );
+        for status in [Done, Unconfigured] {
+            assert_eq!(retry_location(&status, true), Some(RetryLocation::Footer));
+        }
+        for status in [Done, Cancelled, Unconfigured, error] {
+            assert_eq!(retry_location(&status, false), None);
+        }
+    }
+
+    #[test]
+    fn selection_tools_clear_lines_in_either_drag_direction() {
+        let edge = |a, b, focus| toolbar_edge(px(a), px(b), px(focus), px(74.), px(368.), px(56.));
+        for (a, b) in [(180., 252.), (252., 180.)] {
+            assert_eq!(edge(a, b, b), (true, px(174.)));
+        }
+        assert_eq!(edge(85., 124., 85.), (false, px(130.)));
+        assert_eq!(edge(-540., 340., 340.), (true, px(324.)));
+        assert_eq!(edge(96., 900., 96.), (false, px(112.)));
+    }
 
     #[test]
     fn popup_editor_height_weights_wide_cjk_characters_higher() {

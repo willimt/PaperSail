@@ -1,5 +1,5 @@
 use super::*;
-use crate::ui::{file_details, header, search};
+use crate::ui::{ScrollBar, file_details, header, search};
 
 #[derive(Clone, Copy)]
 pub(super) struct Layout {
@@ -99,7 +99,7 @@ impl Workspace {
                         } else {
                             transparent_black()
                         })
-                        .when(selected, |d| d.bg(c.selection_background(0.14)))
+                        .when(selected, |d| d.bg(c.selected))
                         .when(!selected, |d| d.hover(move |d| d.bg(c.canvas)))
                         .child(
                             div()
@@ -189,7 +189,7 @@ impl Workspace {
                 } else {
                     c.muted_on_selection()
                 })
-                .when(active, |d| d.bg(c.selection_background(0.15)))
+                .when(active, |d| d.bg(c.selected))
                 .cursor_pointer()
                 .hover(move |d| d.bg(hover))
                 .tooltip(move |_, cx| cx.new(|_| HeaderTip(label.to_owned(), c)).into())
@@ -237,8 +237,7 @@ impl Workspace {
                 .flex()
                 .flex_col()
                 .text_color(c.ink)
-                .rounded(px(9.))
-                .shadow_lg()
+                .rounded(px(10.))
                 .occlude()
                 .on_mouse_down_out(cx.listener(|ws, _, w, cx| ws.dismiss_global_search(w, cx)))
                 .on_key_down(cx.listener(Self::global_search_key))
@@ -302,8 +301,18 @@ impl Workspace {
                 .when(count > 0, |d| {
                     d.child(
                         div()
+                            .relative()
                             .p_1()
+                            .when(count > layout.visible, |d| d.pr(px(12.)))
                             .child(list)
+                            .child(
+                                ScrollBar::for_list("global-scrollbar", &state.scroll, c.muted)
+                                    .on_start(cx.listener(|ws, _, _, _| {
+                                        if let Some(state) = &mut ws.global_search {
+                                            state.follow = Follow::Scrolled;
+                                        }
+                                    })),
+                            )
                             .on_scroll_wheel(cx.listener(|ws, _, _, _| {
                                 if let Some(state) = &mut ws.global_search {
                                     state.follow = Follow::Scrolled;
@@ -318,7 +327,9 @@ impl Workspace {
                         .gap_3()
                         .px_3()
                         .py_2()
-                        .when(count > 0, |d| d.border_t_1().border_color(c.line))
+                        .rounded_b(px(9.))
+                        .bg(c.panel)
+                        .when(count > 0, |d| d.border_t_1().border_color(c.hairline()))
                         .line_height(relative(1.3))
                         .text_color(c.muted)
                         .text_xs()

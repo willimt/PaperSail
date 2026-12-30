@@ -20,7 +20,8 @@ fn row() -> Div {
 fn section(title: &'static str, c: Colors) -> Div {
     div().flex().flex_col().gap(px(6.)).child(
         div()
-            .text_size(gpui::rems(11. / 16.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_size(crate::typography::LABEL)
             .text_color(c.muted)
             .child(title),
     )
@@ -125,7 +126,7 @@ impl Reader {
             return Some(surface.child(strip));
         }
         let header = row()
-            .h(px(39.))
+            .h(px(40.))
             .px(px(10.))
             .flex_none()
             .border_b_1()
@@ -166,19 +167,20 @@ impl Reader {
                 },
                 cx,
             ));
+        let width = (w.rem_size() * 16.)
+            .max(px(if crate::i18n::language().is_english() {
+                392.
+            } else {
+                324.
+            }))
+            .min(w.viewport_size().width - px(16.));
         let body = div()
             .id("markup-scroll")
-            .max_h((w.viewport_size().height - px(top + 49.)).max(px(72.)))
-            .overflow_y_scroll()
-            .child(self.markup_tools(c, w, cx));
+            .max_h((w.viewport_size().height - px(top + 50.)).max(px(72.)))
+            .child(self.markup_tools(c, width, w, cx));
         Some(
             surface
-                .w(px(if crate::i18n::language().is_english() {
-                    392.
-                } else {
-                    324.
-                })
-                .min(w.viewport_size().width - px(16.)))
+                .w(width)
                 .child(header)
                 .on_mouse_down_out(cx.listener(|r, event: &MouseDownEvent, w, cx| {
                     if r.focus_mode || !r.anchors.markup.get().contains(&event.position) {
@@ -187,7 +189,12 @@ impl Reader {
                         cx.notify();
                     }
                 }))
-                .child(body),
+                .child(ScrollBar::auto_height(
+                    "markup-scrollbar",
+                    &self.markup.panel_scroll,
+                    c.muted,
+                    body,
+                )),
         )
     }
 
@@ -266,8 +273,8 @@ impl Reader {
         styles.child(weights)
     }
 
-    fn markup_tools(&self, c: Colors, w: &Window, cx: &Context<Self>) -> Div {
-        let mut body = div().flex().flex_col().gap(px(12.)).p(px(12.));
+    fn markup_tools(&self, c: Colors, width: Pixels, w: &Window, cx: &Context<Self>) -> Div {
+        let mut body = div().flex().flex_col().gap(px(12.)).p(px(14.));
         if !self.can_annotate {
             return body.child(
                 div()
@@ -276,7 +283,7 @@ impl Reader {
                     .child(tr("此文档的权限仅允许查看批注。")),
             );
         }
-        let mut shapes = row().flex_wrap().gap(px(3.));
+        let mut shapes = row().flex_wrap().gap(px(4.));
         for (id, kind) in [
             ("draw-ink", Kind::Ink),
             ("draw-rect", Kind::Rectangle),
@@ -383,11 +390,14 @@ impl Reader {
             .child(
                 self.header_button(
                     ("draw-sign", drawing_icon(Kind::Signature), tr("手写签名")),
-                    Some(tr("手写签名")),
+                    Some(tr("手写签名板")),
                     self.markup.pad,
                     c,
                     |r, w, cx| {
                         r.markup.pad = !r.markup.pad;
+                        if r.markup.pad {
+                            r.markup.panel_scroll.scroll_to_bottom();
+                        }
                         w.focus(&r.focus);
                         cx.notify();
                     },
@@ -395,7 +405,7 @@ impl Reader {
                 )
                 .flex_auto()
                 .min_h(rems(1.3))
-                .bg(c.panel),
+                .bg(if self.markup.pad { c.selected } else { c.panel }),
             )
             .child(
                 self.header_button(
@@ -416,10 +426,12 @@ impl Reader {
             );
         body = body.child(section(tr("签名"), c).child(signatures));
         if self.markup.pad {
-            body = body.child(self.signature_pad(cx)).child(
+            // The canvas has no intrinsic width in this scrolling flex column.
+            // Subtract both panel borders and the padding on each side.
+            body = body.child(self.signature_pad(cx).w(width - px(30.))).child(
                 row()
                     .flex_wrap()
-                    .gap(px(2.))
+                    .gap(px(6.))
                     .child(
                         self.button(
                             "sign-clear",
@@ -476,7 +488,7 @@ impl Reader {
             .flex_none()
             .p(px(2.))
             .gap(px(2.))
-            .bg(c.muted.opacity(0.09))
+            .bg(c.canvas)
             .rounded(px(7.));
         for (i, (id, label)) in [
             ("sum-all", tr("全部")),
@@ -575,7 +587,7 @@ impl Reader {
                 .into_any_element()
         } else {
             let list_rows = Arc::clone(&rows);
-            uniform_list(
+            let list = uniform_list(
                 "annotations-list",
                 rows.len(),
                 cx.processor(move |_r, range: std::ops::Range<usize>, _, cx| {
@@ -601,13 +613,16 @@ impl Reader {
                                 .id(("summary-item", i))
                                 .tab_index(0)
                                 .w_full()
-                                .h(px(28.))
+                                .h(px(32.))
+                                .min_h(rems(1.55))
+                                .border_1()
+                                .border_color(transparent_black())
                                 .px(px(6.))
                                 .overflow_hidden()
                                 .cursor_pointer()
                                 .rounded(px(6.))
                                 .hover(move |s| s.bg(c.muted.opacity(0.08)))
-                                .focus(move |s| s.bg(c.selection_background(0.15)))
+                                .focus(move |s| s.bg(c.selected).border_color(c.accent))
                                 .tooltip(move |_, cx| cx.new(|_| SummaryTip(tip.clone(), c)).into())
                                 .child(crate::icons::icon_colored(glyph, 11., icon_color))
                                 .child(
@@ -633,11 +648,13 @@ impl Reader {
                         })
                         .collect()
                 }),
+            );
+            ScrollBar::list(
+                "annotations-scrollbar",
+                &self.markup.summary_scroll,
+                c.muted,
+                list,
             )
-            .track_scroll(self.markup.summary_scroll.clone())
-            .w_full()
-            .flex_1()
-            .min_h_0()
             .into_any_element()
         };
 

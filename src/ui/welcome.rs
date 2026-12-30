@@ -14,10 +14,10 @@ struct WelcomeLayout {
 
 impl WelcomeLayout {
     fn new(window_width: f32, height: f32, rem: f32) -> Self {
-        let short = height < 600. || height < 31. * rem;
+        let short = height < 600. || height < 26. * rem;
         let padding = if short { 14. } else { 26. };
-        let width = (window_width - 2. * padding).min((45. * rem).clamp(680., 940.));
-        let compact = width < (37. * rem).max(610.);
+        let width = (window_width - 2. * padding).min((46. * rem).clamp(680., 980.));
+        let compact = width < (36. * rem).max(610.);
         let show_keys = width >= rem * 28.;
         // Reserve space for the title bar, actions and shortcuts.
         // The entire page still scrolls if a custom font wraps unexpectedly.
@@ -53,25 +53,22 @@ pub(super) fn reading_progress(position: ReadingPosition, c: Colors) -> Div {
         .flex()
         .flex_col()
         .items_end()
-        .gap(px(4.))
+        .min_w(rems(4.5))
+        .gap(px(5.))
         .text_color(c.muted_on_selection())
-        .text_size(rems(11. / 16.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_size(crate::typography::CAPTION)
         .child(label)
         .when_some(fraction, |d, amount| {
             d.child(
-                div()
-                    .w(rems(4.5))
-                    .h(px(3.))
-                    .rounded_full()
-                    .bg(c.line)
-                    .child(
-                        div()
-                            .w(relative(amount))
-                            .min_w(px(2.))
-                            .h_full()
-                            .rounded_full()
-                            .bg(c.accent),
-                    ),
+                div().w_full().h(px(4.)).rounded_full().bg(c.line).child(
+                    div()
+                        .w(relative(amount))
+                        .min_w(px(2.))
+                        .h_full()
+                        .rounded_full()
+                        .bg(c.accent),
+                ),
             )
         })
 }
@@ -110,9 +107,9 @@ fn water(c: Colors) -> impl IntoElement {
             }
             let mut birds = PathBuilder::stroke(px(1.25));
             for (x, y, span) in [
-                (0.23, 0.36, 0.025),
-                (0.33, 0.25, 0.035),
-                (0.42, 0.41, 0.019),
+                (0.21, 0.37, 0.025),
+                (0.30, 0.25, 0.035),
+                (0.37, 0.39, 0.019),
             ] {
                 birds.move_to(at(x - span, y));
                 birds.curve_to(at(x, y + span), at(x - span * 0.25, y - span * 0.18));
@@ -144,26 +141,33 @@ fn welcome_action(
         .id(id)
         .tab_index(0)
         .cursor_pointer()
-        .min_h(px(40.))
+        .min_h(px(42.))
         .py(px(8.))
         .px(px(14.))
         .flex()
         .items_center()
         .justify_center()
-        .gap(px(9.))
-        .rounded(px(8.))
+        .gap(px(8.))
+        .rounded(px(9.))
         .border_1()
         .bg(if primary { c.accent } else { c.paper })
         .border_color(if primary { c.accent } else { c.line })
         .text_color(ink)
         .hover(move |d| {
             if primary {
-                d.opacity(0.9)
+                d.border_color(c.on_accent.opacity(0.65))
             } else {
                 d.bg(c.selection_background(0.07)).border_color(c.accent)
             }
         })
         .focus(move |d| d.border_color(if primary { c.on_accent } else { c.accent }))
+        .active(move |d| {
+            if primary {
+                d.border_color(c.on_accent)
+            } else {
+                d.bg(c.selected)
+            }
+        })
         .child(header::symbol(
             glyph,
             16.,
@@ -180,8 +184,12 @@ fn welcome_action(
             d.child(
                 div()
                     .flex_none()
-                    .text_size(rems(11. / 16.))
-                    .text_color(if primary { ink } else { c.muted })
+                    .rounded(px(4.))
+                    .border_1()
+                    .border_color(ink.opacity(0.36))
+                    .px(px(5.))
+                    .text_size(crate::typography::CAPTION)
+                    .text_color(ink)
                     .child(key),
             )
         })
@@ -247,13 +255,13 @@ impl Reader {
                 .on_click(cx.listener(|r, _, _, cx| r.open_markdown(Vec::new(), cx))),
             );
         let picture_height = if compact {
-            if short { 74. } else { 106. }
+            if short { 82. } else { 122. }
         } else if short {
-            145.
+            152.
         } else if recent.is_empty() {
-            220.
+            212.
         } else {
-            180.
+            174.
         };
         let boat = (picture_height * 0.87_f32).min(layout.width * 0.23);
         let picture = div()
@@ -282,12 +290,12 @@ impl Reader {
         let heading = div()
             .flex()
             .flex_col()
-            .gap(px(5.))
+            .gap(px(if short { 4. } else { 8. }))
             .child(
                 div()
-                    .line_height(relative(1.15))
+                    .line_height(relative(1.12))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px((rem * 2.2).clamp(29., if short { 32. } else { 46. })))
+                    .text_size(px((rem * 2.3).clamp(30., if short { 34. } else { 46. })))
                     .child("PaperSail"),
             )
             .child(
@@ -305,12 +313,12 @@ impl Reader {
             .justify_center()
             .w_full()
             .overflow_hidden()
-            .rounded(px(14.))
+            .rounded(px(if short { 12. } else { 16. }))
             .bg(if c.custom_selection.is_some() {
                 c.panel
             } else {
                 c.paper
-                    .blend(c.accent.opacity(if c.dark { 0.085 } else { 0.065 }))
+                    .blend(c.accent.opacity(if c.dark { 0.10 } else { 0.075 }))
             })
             .min_h(px(picture_height))
             .child(picture);
@@ -329,7 +337,7 @@ impl Reader {
                     .items_start()
                     .pl(px(28.))
                     .py(px(16.))
-                    .gap(px(if short { 14. } else { 22. }))
+                    .gap(px(if short { 14. } else { 20. }))
                     .child(heading)
                     .child(actions),
             )
@@ -358,7 +366,17 @@ impl Reader {
                     .border_color(c.line)
                     .hover(move |d| d.bg(c.selection_background(0.06)).border_color(c.accent))
                     .focus(move |d| d.bg(c.selection_background(0.1)).border_color(c.accent))
-                    .child(header::symbol("\u{e736}", 19., c.accent))
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(if short { 34. } else { 40. }))
+                            .rounded(px(9.))
+                            .bg(c.selection_background(0.10))
+                            .child(header::symbol("\u{e736}", 17., c.accent)),
+                    )
                     .child(
                         div()
                             .flex_1()
@@ -393,6 +411,7 @@ impl Reader {
                     .child(
                         div()
                             .flex_1()
+                            .text_size(crate::typography::HEADING)
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(tr("最近打开")),
                     )
@@ -410,7 +429,9 @@ impl Reader {
                             .text_size(rems(12. / 16.))
                             .text_color(c.accent)
                             .hover(move |d| d.bg(c.selection_background(0.08)))
-                            .focus(move |d| d.bg(c.selection_background(0.14)))
+                            .border_1()
+                            .border_color(transparent_black())
+                            .focus(move |d| d.bg(c.selected).border_color(c.accent))
                             .on_click(cx.listener(|r, _, w, cx| r.quick_open(w, cx)))
                             .child(header::symbol("\u{e721}", 12., c.accent))
                             .child(crate::tr_format!(
@@ -443,12 +464,14 @@ impl Reader {
                 .flex()
                 .items_center()
                 .gap(px(7.))
-                .px(px(6.))
+                .px(px(5.))
                 .py(px(3.))
-                .rounded_md()
+                .border_1()
+                .border_color(transparent_black())
+                .rounded(px(6.))
                 .text_color(c.muted)
                 .text_size(rems(12. / 16.))
-                .focus(move |d| d.bg(c.selection_background(0.13)).text_color(c.ink))
+                .focus(move |d| d.bg(c.selected).text_color(c.ink).border_color(c.accent))
                 .hover(move |d| d.bg(c.selection_background(0.08)).text_color(c.ink))
                 .child(header::symbol(icon, 13., c.muted))
                 .child(SharedString::new_static(label))
@@ -571,9 +594,10 @@ impl Reader {
             .tab_index(0)
             .cursor_pointer()
             .rounded(px(9.))
-            .when(resume, |s| s.bg(c.selection_background(0.055)))
-            .hover(move |s| s.bg(c.selection_background(0.09)))
-            .focus(move |s| s.bg(c.selection_background(0.12)).border_color(c.accent))
+            .when(resume, |s| s.bg(c.selection_background(0.07)))
+            .hover(move |s| s.bg(c.selection_background(0.10)).border_color(c.line))
+            .focus(move |s| s.bg(c.selected).border_color(c.accent))
+            .active(move |s| s.bg(c.selected))
             .tooltip(move |_, cx| cx.new(|_| tabs::HeaderTip(full_path.clone(), c)).into())
             .child(
                 div()
@@ -582,7 +606,9 @@ impl Reader {
                     .items_center()
                     .justify_center()
                     .size(rems(2.))
-                    .rounded(px(6.))
+                    .max_w(px(42.))
+                    .max_h(px(42.))
+                    .rounded(px(8.))
                     .bg(if resume { c.accent } else { c.panel })
                     .child(header::symbol(
                         if resume { "\u{e736}" } else { "\u{e8a5}" },
@@ -590,7 +616,7 @@ impl Reader {
                         if resume { c.on_accent } else { c.muted },
                     )),
             )
-            .child(file_details(&path, c.muted))
+            .child(file_details(&path, c.muted_on_selection()))
             .when(resume && wide, |d| {
                 d.child(
                     div()
@@ -614,7 +640,9 @@ impl Reader {
                     .rounded(px(6.))
                     .text_color(c.muted)
                     .hover(move |d| d.bg(c.paper).text_color(c.accent))
-                    .focus(move |d| d.border_1().border_color(c.accent))
+                    .border_1()
+                    .border_color(transparent_black())
+                    .focus(move |d| d.border_color(c.accent))
                     .tooltip(move |_, cx| {
                         cx.new(|_| tabs::HeaderTip(tr("在文件夹中显示").into(), c))
                             .into()

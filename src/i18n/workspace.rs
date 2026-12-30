@@ -75,7 +75,7 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "添加便签（Ctrl+Shift+N）" => "Add a note (Ctrl+Shift+N)",
         "查找（Ctrl+F）" => "Find (Ctrl+F)",
         "文档工具与属性" => "Document tools and properties",
-        "文档工具" => "Tools",
+        "文档工具" => "PDF tools",
         "设置（Ctrl+,）" => "Settings (Ctrl+,)",
         "命令面板（Ctrl+Shift+P）" => "Command palette (Ctrl+Shift+P)",
         "打开 PDF 文档" => "Open PDF",

@@ -1,13 +1,54 @@
 use super::*;
 use crate::i18n::tr;
 
+type ToolHandler = fn(&mut Reader, &mut Window, &mut Context<Reader>);
+
+// Size the popup from the same localized actions it renders.
+const ACTIONS: [(&str, &str, &str, ToolHandler); 5] = [
+    (
+        "tool-properties",
+        "\u{e946}",
+        "文档属性",
+        Reader::show_properties,
+    ),
+    ("tool-organize", "\u{e8b7}", "整理页面", Reader::organize),
+    (
+        "tool-snapshot",
+        "\u{e722}",
+        "区域截图",
+        Reader::start_snapshot,
+    ),
+    (
+        "tool-markdown",
+        "\u{e8a5}",
+        "从 Markdown 生成 PDF…",
+        |r, _, cx| {
+            r.dismiss_doc_tools();
+            r.open_markdown(Vec::new(), cx);
+        },
+    ),
+    ("tool-print", "\u{e749}", "打印", |r, _, cx| {
+        r.tools.panel = Panel::Print;
+        cx.notify();
+    }),
+];
+
+// Reserve space for the leading icon, trailing chevron, gaps and scroll rail.
+fn panel_width(view: f32, rem: f32, widest_action: Option<f32>) -> f32 {
+    let desired = match widest_action {
+        Some(text) => (text.ceil() + 96.).max(250.),
+        None => (rem * 21.).clamp(386., 540.),
+    };
+    desired.min((view - 16.).max(1.))
+}
+
 impl Reader {
     fn document_button(
         &self,
         id: &'static str,
         label: &'static str,
         c: Colors,
-        f: fn(&mut Self, &mut Window, &mut Context<Self>),
+        f: ToolHandler,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         self.button(
@@ -29,30 +70,29 @@ impl Reader {
         &self,
         (id, glyph, title): (&'static str, &'static str, &'static str),
         c: Colors,
-        invoke: fn(&mut Self, &mut Window, &mut Context<Self>),
+        invoke: ToolHandler,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         div()
             .id(id)
             .tab_index(0)
             .flex_none()
-            .h(px(31.))
+            .h(px(34.))
+            .min_h(rems(1.45))
             .px(px(8.))
             .flex()
             .items_center()
             .gap(px(10.))
             .rounded(px(6.))
-            .focus(move |d| d.bg(c.selection_background(0.14)))
-            .hover(move |d| d.bg(c.canvas))
+            .border_1()
+            .border_color(transparent_black())
+            .focus(move |d| d.border_color(c.accent).bg(c.selected))
+            .hover(move |d| d.bg(c.panel).text_color(c.accent))
+            .active(move |d| d.bg(c.selected))
             .cursor_pointer()
             .child(crate::icons::icon_colored(glyph, 13., c.muted))
-            .child(div().flex_1().child(title))
-            .child(
-                div()
-                    .text_size(gpui::rems(11. / 16.))
-                    .text_color(c.muted)
-                    .child("›"),
-            )
+            .child(div().flex_1().min_w_0().truncate().child(title))
+            .child(crate::icons::icon_colored("\u{e76c}", 11., c.muted))
             .on_click(cx.listener(move |r, _, w, cx| {
                 // Subpages replace the clicked row; keep a live keyboard target.
                 w.focus(&r.focus);
@@ -66,42 +106,9 @@ impl Reader {
         c: Colors,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        body.child(self.document_action(
-            ("tool-properties", "\u{e946}", tr("文档属性")),
-            c,
-            Self::show_properties,
-            cx,
-        ))
-        .child(self.document_action(
-            ("tool-organize", "\u{e8b7}", tr("整理页面")),
-            c,
-            Self::organize,
-            cx,
-        ))
-        .child(self.document_action(
-            ("tool-snapshot", "\u{e722}", tr("区域截图")),
-            c,
-            Self::start_snapshot,
-            cx,
-        ))
-        .child(self.document_action(
-            ("tool-markdown", "\u{e8a5}", tr("从 Markdown 生成 PDF…")),
-            c,
-            |r, _, cx| {
-                r.dismiss_doc_tools();
-                r.open_markdown(Vec::new(), cx);
-            },
-            cx,
-        ))
-        .child(self.document_action(
-            ("tool-print", "\u{e749}", tr("打印")),
-            c,
-            |r, _, cx| {
-                r.tools.panel = Panel::Print;
-                cx.notify();
-            },
-            cx,
-        ))
+        body.children(ACTIONS.into_iter().map(|(id, icon, label, handler)| {
+            self.document_action((id, icon, tr(label)), c, handler, cx)
+        }))
     }
 
     fn organize_page(
@@ -199,7 +206,7 @@ impl Reader {
     }
 
     fn print_page(&self, mut body: Stateful<Div>, c: Colors, cx: &Context<Self>) -> Stateful<Div> {
-        let mut scale = div().flex().gap_1();
+        let mut scale = div().flex().flex_wrap().gap(px(4.));
         for (id, label, actual) in [
             ("print-fit", tr("适合纸张"), false),
             ("print-actual", tr("原始尺寸"), true),
@@ -259,9 +266,15 @@ impl Reader {
         }
         let at_root = self.tools.panel == Panel::Actions;
         let bounds = window.viewport_size();
-        let width = (f32::from(bounds.width) - 16.)
-            .min(if at_root { 268. } else { 386. })
-            .max(1.);
+        let widest = at_root.then(|| {
+            let face = font(self.prefs.ui_font.clone());
+            let size = window.rem_size() * crate::typography::BODY.0;
+            ACTIONS
+                .into_iter()
+                .map(|(_, _, label, _)| tabs::text_width(window, &face, size, tr(label)))
+                .fold(0., f32::max)
+        });
+        let width = panel_width(bounds.width.into(), window.rem_size().into(), widest);
         let anchor = self.anchors.tools.get();
         let left = if self.focus_mode || anchor.size.width == px(0.) {
             f32::from(bounds.width) - width - 8.
@@ -277,13 +290,12 @@ impl Reader {
         let button = |id, label, f| self.document_button(id, label, c, f, cx);
         let mut body = div()
             .id("tools-scroll")
-            .overflow_y_scroll()
             .min_h_0()
             .flex()
             .flex_col()
-            .gap(px(if at_root { 1. } else { 8. }))
-            .p(px(if at_root { 5. } else { 12. }))
-            .max_h(px((f32::from(bounds.height) - top - 112.).max(72.)));
+            .gap(px(if at_root { 2. } else { 10. }))
+            .p(px(if at_root { 6. } else { 14. }))
+            .max_h(px((f32::from(bounds.height) - top - 54.).max(72.)));
         if self.tools.busy || self.saving_annotations() {
             body = body.child(tr("正在处理…"));
             if self.tools.task.is_some() {
@@ -340,7 +352,6 @@ impl Reader {
                 .w(px(width))
                 .text_size(gpui::rems(13. / 16.))
                 .text_color(c.ink)
-                .shadow_lg()
                 .occlude()
                 .flex()
                 .flex_col()
@@ -351,9 +362,9 @@ impl Reader {
                 }))
                 .child(
                     div()
-                        .h(px(38.))
+                        .h(px(40.))
                         .flex_none()
-                        .px_2()
+                        .px(px(8.))
                         .flex()
                         .items_center()
                         .gap_1()
@@ -385,19 +396,39 @@ impl Reader {
                             cx,
                         )),
                 )
-                .child(body)
-                .when(!status.is_empty(), |d| {
-                    d.child(
-                        div()
-                            .px_3()
-                            .py_2()
-                            .border_t_1()
-                            .border_color(c.line)
-                            .text_xs()
-                            .text_color(c.muted)
-                            .child(status.to_owned()),
-                    )
-                }),
+                .child(ScrollBar::auto_height(
+                    "tools-scrollbar",
+                    &self.tools.scroll,
+                    c.muted,
+                    body.when(!status.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .pt(px(8.))
+                                .border_t_1()
+                                .border_color(c.hairline())
+                                .text_size(crate::typography::LABEL)
+                                .text_color(c.muted)
+                                .child(status.to_owned()),
+                        )
+                    }),
+                )),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::panel_width;
+
+    #[test]
+    fn tools_keep_a_chevron_gutter_but_stay_inside_the_window() {
+        assert_eq!(panel_width(1080., 16., Some(126.)), 250.);
+        assert!(panel_width(550., 26., Some(208.)) >= 304.);
+        for view in [550., 720., 1080.] {
+            for text in [None, Some(400.), Some(1200.)] {
+                assert!(panel_width(view, 26., text) <= view - 16.);
+            }
+        }
     }
 }

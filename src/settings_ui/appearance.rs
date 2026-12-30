@@ -31,8 +31,8 @@ pub(super) fn section(
         .flex()
         .flex_col()
         .flex_none()
-        .gap(px(7.))
-        .pt(px(9.))
+        .gap(px(8.))
+        .pt(px(10.))
         .pb(px(12.))
         .children(presets.chunks(columns).map(|group| {
             div()
@@ -40,7 +40,7 @@ pub(super) fn section(
                 .flex_none()
                 .w_full()
                 .min_h(px(82.))
-                .gap(px(7.))
+                .gap(px(8.))
                 .children(group.iter().map(|&(name, palette)| {
                     palette_preview(palette, name, &reader.prefs, colors, cx)
                 }))

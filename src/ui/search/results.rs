@@ -1,6 +1,6 @@
 use super::{Colors, Reader, SearchHit};
 use crate::i18n::tr;
-use crate::ui::reference::ReferenceTarget;
+use crate::ui::{ScrollBar, reference::ReferenceTarget};
 use gpui::{prelude::*, *};
 use std::ops::Range;
 
@@ -10,7 +10,7 @@ fn match_style(c: Colors) -> HighlightStyle {
     HighlightStyle {
         font_weight: Some(FontWeight::SEMIBOLD),
         color: Some(c.accent),
-        background_color: Some(c.accent.opacity(0.12)),
+        background_color: Some(c.selected),
         ..Default::default()
     }
 }
@@ -85,7 +85,8 @@ impl Reader {
                     .shadow_lg()
                     .occlude()
             })
-            .child(header);
+            .when(overlay, |d| d.child(header))
+            .when(!overlay, |d| d.pt(px(6.)));
         if self.search.hits.is_empty() {
             let status = self.search.status(self.count, false);
             let label = if status.is_empty() {
@@ -99,16 +100,22 @@ impl Reader {
                 && (self.search.options.match_case || self.search.options.whole_word);
             return panel.child(
                 div()
-                    .pt_6()
-                    .px_2()
+                    .flex_1()
+                    .min_h_0()
+                    .justify_center()
+                    .px(px(12.))
                     .flex()
                     .flex_col()
                     .items_center()
                     .gap_2()
                     .text_center()
-                    .text_sm()
+                    .text_size(crate::typography::LABEL)
                     .text_color(c.muted)
-                    .child(crate::icons::icon("\u{e721}", 18.))
+                    .child(crate::icons::icon_colored(
+                        "\u{e721}",
+                        20.,
+                        c.muted.opacity(0.55),
+                    ))
                     .child(label)
                     .when(filtered, |d| {
                         d.child(
@@ -181,7 +188,7 @@ impl Reader {
                                     transparent_black()
                                 })
                                 .cursor_pointer()
-                                .when(selected, |row| row.bg(c.selection_background(0.13)))
+                                .when(selected, |row| row.bg(c.selected))
                                 .when(!selected, |row| row.hover(move |d| d.bg(c.canvas)))
                                 .child(
                                     div()
@@ -240,11 +247,12 @@ impl Reader {
                     })
                     .collect()
             }),
-        )
-        .track_scroll(self.search.results_scroll.clone())
-        .w_full()
-        .flex_1()
-        .min_h_0();
-        panel.child(list)
+        );
+        panel.child(ScrollBar::list(
+            "result-scrollbar",
+            &self.search.results_scroll,
+            c.muted,
+            list,
+        ))
     }
 }

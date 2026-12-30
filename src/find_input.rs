@@ -7,6 +7,10 @@ use multiline::Multiline;
 
 pub(crate) struct QueryChanged;
 
+// Keep empty fields legible in dark and light panels, using the same tint
+// for the single-line and multi-line editors.
+const PLACEHOLDER_OPACITY: f32 = 0.76;
+
 pub(crate) struct FindInput {
     hint: &'static str,
     focus: FocusHandle,
@@ -658,7 +662,7 @@ impl Render for FindInput {
                                 len: label.len(),
                                 font: style.font(),
                                 color: if empty {
-                                    style.color.opacity(0.62)
+                                    style.color.opacity(PLACEHOLDER_OPACITY)
                                 } else {
                                     style.color
                                 },

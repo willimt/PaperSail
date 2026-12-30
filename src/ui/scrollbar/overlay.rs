@@ -89,6 +89,46 @@ impl ScrollBar {
             .child(Self::vertical(id, scroll, color))
     }
 
+    /// The virtual list still owns its offset and keyboard navigation. Draw
+    /// the thumb against its underlying scroll handle after it lays out.
+    pub(crate) fn list(
+        id: &'static str,
+        scroll: &UniformListScrollHandle,
+        color: Hsla,
+        list: UniformList,
+    ) -> Div {
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .child(list.size_full().pr(px(RAIL)).track_scroll(scroll.clone()))
+            .child(Self::for_list(id, scroll, color))
+    }
+
+    pub(crate) fn for_list(
+        id: &'static str,
+        scroll: &UniformListScrollHandle,
+        color: Hsla,
+    ) -> Self {
+        Self::vertical(id, &scroll.0.borrow().base_handle, color)
+    }
+
+    /// A popup should hug short content, then scroll inside its height limit.
+    /// Its header and footer remain stationary while the thumb tracks the body.
+    pub(crate) fn auto_height(
+        id: &'static str,
+        scroll: &ScrollHandle,
+        color: impl Into<Hsla>,
+        content: Stateful<Div>,
+    ) -> Div {
+        div()
+            .relative()
+            .min_h_0()
+            .child(content.overflow_y_scroll().track_scroll(scroll))
+            .child(Self::vertical(id, scroll, color))
+    }
+
     pub(crate) fn vertical(
         id: &'static str,
         scroll: &ScrollHandle,

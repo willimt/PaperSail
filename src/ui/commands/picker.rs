@@ -424,8 +424,15 @@ impl Reader {
             .border_color(transparent_black())
             .rounded(px(6.))
             .cursor_pointer()
-            .when(selected, |d| d.bg(c.selection_background(0.14)))
-            .hover(move |d| d.border_color(c.accent.opacity(0.45)));
+            .when(selected, |d| d.bg(c.selected))
+            .hover(move |d| {
+                if selected {
+                    d.border_color(c.accent)
+                } else {
+                    d.bg(c.panel)
+                }
+            })
+            .active(move |d| d.bg(c.selected));
         let detail = |text: String| {
             div()
                 .flex_none()
@@ -454,8 +461,8 @@ impl Reader {
                     .when(!key.is_empty(), |d| {
                         d.child(
                             detail(key.clone())
-                                .px(px(5.))
-                                .rounded_sm()
+                                .px(px(6.))
+                                .rounded(px(4.))
                                 .border_1()
                                 .border_color(c.line)
                                 .bg(c.panel),
@@ -632,7 +639,20 @@ impl Reader {
                         cx,
                     )),
             )
-            .when(count > 0, |d| d.child(div().p(px(5.)).child(list)))
+            .when(count > 0, |d| {
+                d.child(
+                    div()
+                        .relative()
+                        .p(px(5.))
+                        .when(count > layout.visible_rows, |d| d.pr(px(12.)))
+                        .child(list)
+                        .child(crate::ui::ScrollBar::for_list(
+                            "picker-scrollbar",
+                            &self.palette.scroll,
+                            c.muted,
+                        )),
+                )
+            })
             .when(count == 0, |d| {
                 let query = self.palette.input.read(cx).value().trim();
                 let numeric_hint;
@@ -660,7 +680,8 @@ impl Reader {
                 d.child(
                     div()
                         .px_3()
-                        .py_4()
+                        .py(px(24.))
+                        .text_center()
                         .text_color(c.muted)
                         .child(label.to_owned()),
                 )
@@ -672,8 +693,10 @@ impl Reader {
                         .py(px(6.))
                         .flex()
                         .gap_3()
+                        .rounded_b(px(9.))
+                        .bg(c.panel)
                         .border_t_1()
-                        .border_color(c.line)
+                        .border_color(c.hairline())
                         .text_size(rems(11. / 16.))
                         .text_color(c.muted)
                         .child(div().flex_1().child(format!(

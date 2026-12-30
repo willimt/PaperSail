@@ -8,24 +8,29 @@ impl Reader {
             div()
                 .flex()
                 .flex_none()
-                .gap_3()
-                .py(px(6.))
+                .gap(px(12.))
+                .py(px(8.))
                 .border_b_1()
-                .border_color(colors.line)
+                .border_color(colors.hairline())
                 .child(
                     div()
-                        .w(px(if crate::i18n::language().is_english() {
-                            82.
+                        .w(rems(if crate::i18n::language().is_english() {
+                            5.3
                         } else {
-                            60.
+                            3.5
                         }))
+                        .font_weight(FontWeight::MEDIUM)
                         .flex_none()
                         .text_color(colors.muted)
                         .child(label),
                 )
                 .child(div().flex_1().min_w_0().overflow_hidden().child(value))
         };
-        let mut rows = div().flex().flex_col().text_size(gpui::rems(12. / 16.));
+        let mut rows = div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .text_size(crate::typography::LABEL);
         if let Some(path) = &self.path {
             rows = rows
                 .child(row(

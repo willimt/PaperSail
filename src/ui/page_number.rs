@@ -648,9 +648,9 @@ impl Reader {
             .border_color(if self.page_entry.is_some() {
                 c.accent
             } else {
-                c.line.opacity(0.55)
+                transparent_black()
             })
-            .bg(c.paper)
+            .bg(c.selected)
             .text_color(c.ink)
             .id("page-number")
             .justify_center()

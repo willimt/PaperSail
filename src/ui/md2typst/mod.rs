@@ -314,6 +314,8 @@ impl MarkdownWindow {
         let mut subs = vec![
             cx.observe(&reader, |_, _, cx| cx.notify()),
             cx.observe_window_appearance(window, |_, _, cx| cx.notify()),
+            // Picking a template or removing a row can remove the focused button.
+            cx.on_focus_lost(window, |this, window, _| window.focus(&this.focus)),
         ];
 
         for (field, input) in [
@@ -645,6 +647,7 @@ impl MarkdownWindow {
             return;
         }
         self.selected = idx;
+        self.queue_scroll.scroll_to_item(idx);
         self.sync_inputs_from_selected(cx);
         cx.notify();
     }
@@ -686,12 +689,18 @@ impl MarkdownWindow {
         let switched = idx == self.selected;
         self.selected = selection_after_removal(self.selected, idx, self.queue.len());
         if switched {
+            if !self.queue.is_empty() {
+                self.queue_scroll.scroll_to_item(self.selected);
+            }
             self.sync_inputs_from_selected(cx);
         }
         cx.notify();
     }
 
     pub(super) fn select_template(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.choosing_template {
+            self.tab_scroll[ActiveTab::Metadata as usize].set_offset(gpui::Point::default());
+        }
         self.choosing_template = false;
         self.selected_template_id = id.clone();
         self.update_md_prefs(cx, |p| p.default_template_id = id.clone());
@@ -1144,6 +1153,7 @@ impl MarkdownWindow {
                     && !self.queue.is_empty() =>
             {
                 self.choosing_template = false;
+                self.tab_scroll[ActiveTab::Metadata as usize].set_offset(gpui::Point::default());
                 window.focus(&self.focus);
                 cx.notify();
             }
@@ -1209,8 +1219,8 @@ impl Render for MarkdownWindow {
                 div()
                     .id("md-current-file")
                     .flex_none()
-                    .px(px(16.))
-                    .py(px(5.))
+                    .px(px(if c.compact { 14. } else { 20. }))
+                    .py(px(7.))
                     .border_b_1()
                     .border_color(rgb(c.line))
                     .text_size(gpui::rems(12. / 16.))
@@ -1219,7 +1229,13 @@ impl Render for MarkdownWindow {
                     .items_center()
                     .gap(px(8.))
                     .tooltip(self.path_tip(&item.path))
-                    .child(div().flex_none().child(tr("当前文件")))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(rgb(c.muted))
+                            .font_weight(FontWeight::NORMAL)
+                            .child(tr("当前文件")),
+                    )
                     .child(
                         file_labels::title(item.file_name.clone(), 12.)
                             .min_w_0()
@@ -1310,7 +1326,9 @@ impl MarkdownWindow {
             .flex()
             .flex_col()
             .gap(px(4.))
-            .p(px(8.));
+            .pl(px(8.))
+            .pr(px(12.))
+            .py(px(8.));
 
         if self.queue.is_empty() {
             list = list.child(
@@ -1404,13 +1422,17 @@ impl MarkdownWindow {
                         .cursor_pointer()
                         .flex_none()
                         .tooltip(self.path_tip(&item.path))
-                        .rounded(px(5.))
-                        .px(px(9.))
-                        .py(px(7.))
+                        .rounded(px(7.))
+                        .pl(px(9.))
+                        .pr(px(6.))
+                        .py(px(9.))
+                        .line_height(gpui::relative(1.36))
                         .border_1()
-                        .border_color(rgb(if selected { c.accent } else { c.panel }))
+                        .border_color(rgb(if selected { c.line } else { c.panel }))
                         .bg(rgb(if selected { c.selected } else { c.panel }))
-                        .when(!selected, |d| d.hover(move |s| s.bg(rgb(c.line))))
+                        .when(selected, |d| d.text_color(rgb(c.accent)))
+                        .when(!selected, |d| d.hover(move |s| s.bg(rgb(c.paper))))
+                        .active(move |s| s.bg(rgb(c.selected)).border_color(rgb(c.accent)))
                         .focus(move |s| s.border_color(rgb(c.accent)))
                         .on_click(cx.listener(move |w, _, _, cx| w.select_queue_item(i, cx)))
                         .flex()
@@ -1422,8 +1444,8 @@ impl MarkdownWindow {
                                 .min_w_0()
                                 .flex()
                                 .flex_col()
-                                .gap(px(2.))
-                                .child(file_labels::title(item.file_name.clone(), 13.).font_weight(
+                                .gap(px(4.))
+                                .child(file_labels::title(item.file_name.clone(), 12.).font_weight(
                                     if selected {
                                         FontWeight::SEMIBOLD
                                     } else {
@@ -1441,37 +1463,51 @@ impl MarkdownWindow {
                                         .flex()
                                         .items_center()
                                         .gap(px(6.))
-                                        .text_size(gpui::rems(11. / 16.))
+                                        .when(c.compact, |d| d.flex_col().items_start().gap(px(2.)))
+                                        .text_size(crate::typography::CAPTION)
                                         .child(
                                             div()
                                                 .flex_none()
                                                 .text_color(rgb(badge_color))
                                                 .child(badge),
                                         )
-                                        .child(
-                                            file_labels::title(detail, 11.)
-                                                .flex_1()
-                                                .min_w_0()
-                                                .text_color(rgb(c.muted)),
-                                        ),
+                                        .when(!detail.is_empty(), |d| {
+                                            d.child(
+                                                file_labels::title(detail, 11.)
+                                                    .when(c.compact, |line| line.w_full())
+                                                    .when(!c.compact, |line| line.flex_1())
+                                                    .min_w_0()
+                                                    .text_color(rgb(c.muted)),
+                                            )
+                                        }),
                                 ),
                         )
+                        // Reserve the remove button's space while the queue is locked.
+                        .when(self.batch.is_some(), |d| {
+                            d.child(div().size(px(23.)).flex_none())
+                        })
                         .when(self.batch.is_none(), |d| {
                             d.child(
                                 div()
                                     .id(("md-queue-rm", i))
                                     .tooltip(self.text_tip(tr("从队列中移除").into()))
-                                    .px(px(5.))
-                                    .py(px(2.))
-                                    .rounded(px(3.))
-                                    .text_size(gpui::rems(11. / 16.))
+                                    .tab_index(0)
+                                    .size(px(23.))
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(5.))
+                                    .border_1()
+                                    .border_color(gpui::transparent_black())
                                     .text_color(rgb(c.muted))
-                                    .hover(move |s| s.bg(rgb(c.line)).text_color(rgb(c.ink)))
+                                    .hover(move |s| s.bg(rgb(c.paper)).text_color(rgb(c.ink)))
+                                    .focus(move |s| s.border_color(rgb(c.accent)))
                                     .on_click(cx.listener(move |w, _, _, cx| {
                                         cx.stop_propagation();
                                         w.remove_queue_item(i, cx);
                                     }))
-                                    .child("×"),
+                                    .child(crate::icons::icon("\u{e711}", 10.)),
                             )
                         }),
                 );
@@ -1490,9 +1526,9 @@ impl MarkdownWindow {
             .border_color(rgb(c.line))
             .child(
                 div()
-                    .min_h(px(40.))
+                    .min_h(px(46.))
                     .flex_none()
-                    .py(px(5.))
+                    .py(px(7.))
                     .px(px(10.))
                     .flex()
                     .flex_wrap()
@@ -1505,7 +1541,20 @@ impl MarkdownWindow {
                         div()
                             .text_size(gpui::rems(12. / 16.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(format!("{}  {}", tr("文件队列"), self.queue.len())),
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(tr("文件队列"))
+                            .child(
+                                div()
+                                    .rounded(px(5.))
+                                    .px(px(6.))
+                                    .line_height(gpui::relative(1.45))
+                                    .bg(rgb(c.selected))
+                                    .text_color(rgb(c.accent))
+                                    .text_size(crate::typography::CAPTION)
+                                    .child(self.queue.len().to_string()),
+                            ),
                     )
                     .child(
                         div()
@@ -1520,23 +1569,32 @@ impl MarkdownWindow {
                                         ),
                                 )
                             })
-                            .when(!self.queue.is_empty() && self.batch.is_none(), |d| {
-                                d.child(ui_button("md-clear-files", tr("清空"), false, c).on_click(
-                                    cx.listener(|w, _, _, cx| {
-                                        if w.batch.is_some() {
-                                            return;
-                                        }
-                                        w.queue.clear();
-                                        w.choosing_template = false;
-                                        w.logs.clear();
-                                        w.selected = 0;
-                                        if !w.busy() {
-                                            w.status_message = tr("就绪").into();
-                                        }
-                                        w.sync_inputs_from_selected(cx);
-                                        cx.notify();
-                                    }),
-                                ))
+                            .when(!self.queue.is_empty(), |d| {
+                                d.child(
+                                    action_button(
+                                        "md-clear-files",
+                                        tr("清空"),
+                                        false,
+                                        self.batch.is_none(),
+                                        c,
+                                    )
+                                    .on_click(cx.listener(
+                                        |w, _, _, cx| {
+                                            if w.batch.is_some() {
+                                                return;
+                                            }
+                                            w.queue.clear();
+                                            w.choosing_template = false;
+                                            w.logs.clear();
+                                            w.selected = 0;
+                                            if !w.busy() {
+                                                w.status_message = tr("就绪").into();
+                                            }
+                                            w.sync_inputs_from_selected(cx);
+                                            cx.notify();
+                                        },
+                                    )),
+                                )
                             }),
                     ),
             )
@@ -1591,9 +1649,10 @@ impl MarkdownWindow {
             ]
         };
         let mut bar = div()
-            .h(px(40.))
+            .min_h(px(46.))
+            .py(px(6.))
             .flex_none()
-            .px(px(16.))
+            .px(px(if c.compact { 12. } else { 16. }))
             .flex()
             .items_center()
             .gap(px(6.))
@@ -1602,12 +1661,19 @@ impl MarkdownWindow {
             .bg(rgb(c.paper));
         for (tab, label) in tabs {
             let active = self.active_tab == tab;
+            let glyph = match tab {
+                ActiveTab::Metadata => "\u{e70b}",
+                ActiveTab::Templates => "\u{e8a5}",
+                ActiveTab::Logs => "\u{e8fd}",
+            };
             bar = bar.child(
                 div()
                     .id(label)
                     .tab_index(0)
                     .cursor_pointer()
-                    .h(px(28.))
+                    .min_h(px(31.))
+                    .line_height(gpui::relative(1.5))
+                    .gap(px(6.))
                     .px(px(11.))
                     .rounded(px(6.))
                     .border_1()
@@ -1618,7 +1684,7 @@ impl MarkdownWindow {
                     .text_size(gpui::rems(12. / 16.))
                     .when(active, |d| {
                         d.bg(rgb(c.selected))
-                            .text_color(rgb(c.ink))
+                            .text_color(rgb(c.accent))
                             .font_weight(FontWeight::SEMIBOLD)
                     })
                     .when(!active, |d| {
@@ -1629,6 +1695,7 @@ impl MarkdownWindow {
                         w.active_tab = tab;
                         cx.notify();
                     }))
+                    .when(!c.compact, |d| d.child(crate::icons::icon(glyph, 12.)))
                     .child(label),
             );
         }
@@ -1638,8 +1705,19 @@ impl MarkdownWindow {
     fn render_footer(&self, c: ThemeColors, cx: &Context<Self>) -> Div {
         let busy = self.busy();
         let can_convert = !busy && self.inspecting_count == 0 && !self.queue.is_empty();
+        // Keep the full path and timing in the tooltip and log, but use the
+        // output name for a short, unambiguous confirmation in the footer.
+        let output = self
+            .logs
+            .last()
+            .filter(|e| e.stage == StageKind::Done && e.message == self.status_message)
+            .and_then(|e| self.queue.iter().find(|q| q.path == e.file_path))
+            .and_then(|q| q.last_result.as_ref())
+            .and_then(|r| r.pdf_path.as_deref())
+            .and_then(Path::file_name);
         div()
-            .h(px(46.))
+            .min_h(px(50.))
+            .py(px(8.))
             .px(px(14.))
             .flex()
             .flex_none()
@@ -1665,7 +1743,7 @@ impl MarkdownWindow {
                         .child(
                             div()
                                 .w(px(if c.compact { 64. } else { 104. }))
-                                .h(px(4.))
+                                .h(px(5.))
                                 .rounded_full()
                                 .bg(rgb(c.line))
                                 .child(
@@ -1685,13 +1763,34 @@ impl MarkdownWindow {
                     .min_w_0()
                     .text_color(rgb(c.muted))
                     .tooltip(self.text_tip(self.status_message.clone()))
-                    .child(file_labels::title(self.status_message.clone(), 12.)),
+                    .child(if let Some(name) = output {
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(7.))
+                            .text_color(rgb(level_color(EventLevel::Success, c)))
+                            .child(crate::icons::icon("\u{e73e}", 12.))
+                            .child(
+                                file_labels::title(
+                                    format!("{} · {}", tr("已完成"), name.to_string_lossy()),
+                                    12.,
+                                )
+                                .min_w_0()
+                                .flex_1(),
+                            )
+                    } else {
+                        div()
+                            .text_size(crate::typography::LABEL)
+                            .truncate()
+                            .child(self.status_message.clone())
+                    }),
             )
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(8.))
+                    .flex_none()
                     .when(busy, |d| {
                         d.child(
                             ui_button("md-cancel-btn", tr("取消"), false, c)
@@ -1701,25 +1800,37 @@ impl MarkdownWindow {
                     })
                     .when(!busy, |d| {
                         d.child(
-                            ui_button("md-convert-one", tr("转换当前"), self.queue.len() <= 1, c)
-                                .tooltip(self.text_tip(conversion_shortcut("Enter")))
-                                .when(!can_convert, |d| d.opacity(0.5))
-                                .when(can_convert, |d| {
-                                    d.on_click(cx.listener(|w, _, _, cx| {
-                                        w.start_conversion(Scope::One(w.selected), cx)
-                                    }))
-                                }),
+                            action_button(
+                                "md-convert-one",
+                                tr("转换当前"),
+                                self.queue.len() <= 1,
+                                can_convert,
+                                c,
+                            )
+                            .tooltip(self.text_tip(conversion_shortcut("Enter")))
+                            .when(can_convert, |d| {
+                                d.on_click(cx.listener(|w, _, _, cx| {
+                                    w.start_conversion(Scope::One(w.selected), cx)
+                                }))
+                            }),
                         )
                         .when(self.queue.len() > 1, |d| {
                             d.child(
-                                ui_button("md-convert-all", tr("全部转换"), true, c)
-                                    .tooltip(self.text_tip(conversion_shortcut("Shift+Enter")))
-                                    .when(!can_convert, |d| d.opacity(0.5))
-                                    .when(can_convert, |d| {
-                                        d.on_click(cx.listener(|w, _, _, cx| {
+                                action_button(
+                                    "md-convert-all",
+                                    tr("全部转换"),
+                                    true,
+                                    can_convert,
+                                    c,
+                                )
+                                .tooltip(self.text_tip(conversion_shortcut("Shift+Enter")))
+                                .when(can_convert, |d| {
+                                    d.on_click(
+                                        cx.listener(|w, _, _, cx| {
                                             w.start_conversion(Scope::All, cx)
-                                        }))
-                                    }),
+                                        }),
+                                    )
+                                }),
                             )
                         })
                     }),
@@ -1733,38 +1844,75 @@ pub(super) fn ui_button(
     primary: bool,
     c: ThemeColors,
 ) -> Stateful<Div> {
+    action_button(id, label, primary, true, c)
+}
+
+fn action_button(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+    primary: bool,
+    enabled: bool,
+    c: ThemeColors,
+) -> Stateful<Div> {
     div()
         .id(id)
-        .tab_index(0)
-        .cursor_pointer()
-        .min_h(px(28.))
-        .py(px(3.))
+        .min_h(px(30.))
+        .max_w(gpui::relative(1.))
+        .py(px(4.))
         .px(px(10.))
         .rounded(px(6.))
         .border_1()
         .border_color(rgb(if primary { c.accent } else { c.line }))
         .bg(rgb(if primary { c.accent } else { c.paper }))
         .text_color(rgb(if primary { c.on_accent } else { c.ink }))
-        .text_size(gpui::rems(12. / 16.))
+        .when(primary, |d| d.font_weight(FontWeight::SEMIBOLD))
+        .text_size(crate::typography::LABEL)
+        .line_height(gpui::relative(1.35))
         .flex()
         .items_center()
         .justify_center()
-        .hover(move |s| {
-            if primary {
-                s.opacity(0.92)
-            } else {
-                s.border_color(rgb(c.accent))
-            }
+        .when(!enabled, |d| d.opacity(0.5))
+        .when(enabled, |d| {
+            d.tab_index(0)
+                .cursor_pointer()
+                .hover(move |s| {
+                    if primary {
+                        s.border_color(gpui::Hsla::from(rgb(c.on_accent)).opacity(0.7))
+                    } else {
+                        s.bg(rgb(c.selected)).border_color(rgb(c.line))
+                    }
+                })
+                .active(move |s| s.border_color(rgb(if primary { c.on_accent } else { c.accent })))
+                .focus(move |s| {
+                    s.border_color(rgb(if primary { c.on_accent } else { c.accent }))
+                        .underline()
+                })
         })
-        .focus(move |s| s.border_color(rgb(if primary { c.on_accent } else { c.accent })))
         .child(label.into())
+}
+
+fn option_button(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+    selected: bool,
+    c: ThemeColors,
+) -> Stateful<Div> {
+    ui_button(id, label, false, c)
+        .px(px(8.))
+        .when(selected, |d| {
+            d.bg(rgb(c.selected))
+                .border_color(rgb(c.accent))
+                .text_color(rgb(c.accent))
+                .font_weight(FontWeight::SEMIBOLD)
+        })
 }
 
 pub(super) fn section_hdr(title: &'static str, c: ThemeColors) -> Div {
     div()
         .pt(px(14.))
-        .pb(px(6.))
-        .text_size(gpui::rems(13. / 16.))
+        .pb(px(4.))
+        .text_size(crate::typography::HEADING)
+        .line_height(gpui::relative(1.35))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(c.ink))
         .child(tr(title))
@@ -1776,34 +1924,21 @@ pub(super) fn toggle_pill(
     checked: bool,
     c: ThemeColors,
 ) -> Stateful<Div> {
-    let track = div()
-        .w(px(28.))
-        .flex_none()
-        .h(px(15.))
-        .rounded_full()
-        .px(px(2.))
-        .flex()
-        .items_center()
-        .when(checked, |d| d.justify_end())
-        .bg(rgb(if checked { c.accent } else { c.line }))
-        .child(div().size(px(11.)).rounded_full().bg(rgb(if checked {
-            c.on_accent
-        } else {
-            c.muted
-        })));
+    let track = super::switch_track(checked, c.accent, c.on_accent, c.panel, c.muted);
     div()
         .id(id)
         .tab_index(0)
         .cursor_pointer()
-        .min_h(px(28.))
-        .py(px(3.))
+        .min_h(px(31.))
+        .py(px(4.))
         .px(px(9.))
         .rounded(px(6.))
         .border_1()
         .border_color(rgb(c.line))
-        .bg(rgb(c.panel))
-        .hover(move |s| s.border_color(rgb(c.accent)))
-        .focus(move |s| s.border_color(rgb(c.accent)))
+        .bg(rgb(c.paper))
+        .line_height(gpui::relative(1.4))
+        .hover(move |s| s.bg(rgb(c.panel)))
+        .focus(move |s| s.border_color(rgb(c.accent)).bg(rgb(c.selected)))
         .flex()
         .items_center()
         .gap(px(8.))

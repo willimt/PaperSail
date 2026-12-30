@@ -276,7 +276,7 @@ fn format_http_status_error(status: u32, detail: Option<&str>) -> String {
         ),
         429 => crate::tr_format!(
             "请求过于频繁或额度不足（HTTP 429）{suffix}",
-            "Rate limit exceeded or quota exhausted (HTTP 429){suffix}"
+            "Rate limit or quota reached (HTTP 429){suffix}"
         ),
         500..=599 => crate::tr_format!(
             "AI 服务端内部错误（HTTP {status}）{suffix}",

@@ -1,5 +1,6 @@
 use super::{
-    MarkdownWindow, ThemeColors, level_color, preview, section_hdr, toggle_pill, ui_button,
+    MarkdownWindow, ThemeColors, action_button, level_color, option_button, preview, section_hdr,
+    toggle_pill, ui_button,
 };
 use crate::i18n::tr;
 use crate::md2typst::{EventLevel, TypstSource, pipeline::output_pdf_path};
@@ -39,15 +40,15 @@ pub(super) fn render(
             .gap(px(3.))
             .child(
                 div()
-                    .text_size(gpui::rems(11. / 16.))
-                    .text_color(rgb(c.muted))
+                    .text_size(crate::typography::LABEL)
+                    .text_color(rgb(if active { c.accent } else { c.muted }))
                     .child(tr(label)),
             )
             .child(
                 div()
-                    .min_h(px(30.))
-                    .py(px(3.))
-                    .px(px(8.))
+                    .min_h(px(32.))
+                    .py(px(5.))
+                    .px(px(10.))
                     .rounded(px(6.))
                     .border_1()
                     .border_color(rgb(if active { c.accent } else { c.line }))
@@ -88,7 +89,7 @@ pub(super) fn render(
             window.rem_size() * (12. / 16.),
             &item.file_name,
         );
-        let mut depth_row = div().flex().items_center().gap(px(4.)).child(
+        let mut depth_row = div().flex().flex_wrap().items_center().gap(px(4.)).child(
             div()
                 .text_size(gpui::rems(12. / 16.))
                 .text_color(rgb(c.muted))
@@ -97,7 +98,7 @@ pub(super) fn render(
         );
         for d in 1u8..=4 {
             depth_row = depth_row.child(
-                ui_button(
+                option_button(
                     ("toc-depth", d as usize),
                     d.to_string(),
                     meta.toc_depth == d,
@@ -155,7 +156,7 @@ pub(super) fn render(
                 )
                 .when(meta.show_toc, |d| d.child(depth_row))
                 .child(
-                    ui_button(
+                    action_button(
                         "meta-save-fm",
                         tr(if item.write_pending.is_some() {
                             "正在写回…"
@@ -163,6 +164,7 @@ pub(super) fn render(
                             "写回 Frontmatter"
                         }),
                         false,
+                        item.write_pending.is_none(),
                         c,
                     )
                     .gap(px(6.))
@@ -194,9 +196,10 @@ pub(super) fn render(
         let cur_code_lang = meta.layout.code_language.unwrap_or(true);
 
         let opt_group = |label: &'static str, buttons: Vec<gpui::Stateful<Div>>| {
-            let mut row = div().flex().flex_wrap().items_center().gap(px(5.)).child(
+            let mut row = div().flex().flex_wrap().items_center().gap(px(6.)).child(
                 div()
-                    .w(px(76.).max(window.rem_size() * 4.5))
+                    .when(c.compact, |d| d.w_full())
+                    .when(!c.compact, |d| d.w(px(84.).max(window.rem_size() * 5.)))
                     .flex_none()
                     .text_size(gpui::rems(12. / 16.))
                     .text_color(rgb(c.muted))
@@ -208,138 +211,135 @@ pub(super) fn render(
             row
         };
 
-        root = root.child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(6.))
-                .pt(px(6.))
-                .child(opt_group(
-                    "排版密度",
-                    vec![
-                        ui_button("density-compact", tr("紧凑"), is_compact, c).on_click(
-                            cx.listener(|w, _, _, cx| {
-                                if let Some(q) = w.queue.get_mut(w.selected) {
-                                    q.metadata.compact = Some(true);
-                                    q.metadata.layout.spacious = false;
-                                }
+        root =
+            root.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(if c.compact { 12. } else { 8. }))
+                    .pt(px(8.))
+                    .child(opt_group(
+                        "排版密度",
+                        vec![
+                            option_button("density-compact", tr("紧凑"), is_compact, c).on_click(
+                                cx.listener(|w, _, _, cx| {
+                                    if let Some(q) = w.queue.get_mut(w.selected) {
+                                        q.metadata.compact = Some(true);
+                                        q.metadata.layout.spacious = false;
+                                    }
+                                    cx.notify();
+                                }),
+                            ),
+                            option_button("density-standard", tr("标准"), is_standard, c).on_click(
+                                cx.listener(|w, _, _, cx| {
+                                    if let Some(q) = w.queue.get_mut(w.selected) {
+                                        q.metadata.compact = Some(false);
+                                        q.metadata.layout.spacious = false;
+                                    }
+                                    cx.notify();
+                                }),
+                            ),
+                            option_button("density-spacious", tr("宽松"), is_spacious, c).on_click(
+                                cx.listener(|w, _, _, cx| {
+                                    if let Some(q) = w.queue.get_mut(w.selected) {
+                                        q.metadata.compact = Some(false);
+                                        q.metadata.layout.spacious = true;
+                                    }
+                                    cx.notify();
+                                }),
+                            ),
+                        ],
+                    ))
+                    .child(opt_group(
+                        "色彩模式",
+                        vec![
+                            option_button("color-screen", tr("屏幕彩色"), is_screen_color, c)
+                                .on_click(cx.listener(|w, _, _, cx| {
+                                    if let Some(q) = w.queue.get_mut(w.selected) {
+                                        q.metadata.print_friendly = Some(false);
+                                        q.metadata.layout.monochrome = false;
+                                    }
+                                    cx.notify();
+                                })),
+                            option_button("color-print", tr("彩色打印"), is_color_print, c)
+                                .on_click(cx.listener(|w, _, _, cx| {
+                                    if let Some(q) = w.queue.get_mut(w.selected) {
+                                        q.metadata.print_friendly = Some(true);
+                                        q.metadata.layout.monochrome = false;
+                                    }
+                                    cx.notify();
+                                })),
+                            option_button("color-mono", tr("黑白灰度"), is_mono, c).on_click(
+                                cx.listener(|w, _, _, cx| {
+                                    if let Some(q) = w.queue.get_mut(w.selected) {
+                                        q.metadata.print_friendly = Some(true);
+                                        q.metadata.layout.monochrome = true;
+                                    }
+                                    cx.notify();
+                                }),
+                            ),
+                        ],
+                    ))
+                    .child(opt_group(
+                        "纸张规格",
+                        vec![
+                            option_button("paper-auto", tr("自动"), cur_paper.is_empty(), c)
+                                .on_click(cx.listener(|w, _, _, cx| {
+                                    if let Some(q) = w.queue.get_mut(w.selected) {
+                                        q.metadata.paper.clear();
+                                    }
+                                    cx.notify();
+                                })),
+                            option_button("paper-a4", "A4", cur_paper == "a4", c).on_click(
+                                cx.listener(|w, _, _, cx| {
+                                    if let Some(q) = w.queue.get_mut(w.selected) {
+                                        q.metadata.paper = "a4".into();
+                                    }
+                                    cx.notify();
+                                }),
+                            ),
+                            option_button("paper-a5", "A5", cur_paper == "a5", c).on_click(
+                                cx.listener(|w, _, _, cx| {
+                                    if let Some(q) = w.queue.get_mut(w.selected) {
+                                        q.metadata.paper = "a5".into();
+                                    }
+                                    cx.notify();
+                                }),
+                            ),
+                            option_button("paper-letter", "Letter", cur_paper == "us-letter", c)
+                                .on_click(cx.listener(|w, _, _, cx| {
+                                    if let Some(q) = w.queue.get_mut(w.selected) {
+                                        q.metadata.paper = "us-letter".into();
+                                    }
+                                    cx.notify();
+                                })),
+                        ],
+                    ))
+                    .child(
+                        div().flex().pt(px(2.)).child(
+                            ui_button(
+                                "meta-toggle-adv",
+                                if win.show_advanced_options {
+                                    tr("收起更多排版与文档项 ▾")
+                                } else {
+                                    tr("展开更多排版与文档项 ▸")
+                                },
+                                false,
+                                c,
+                            )
+                            .on_click(cx.listener(|w, _, _, cx| {
+                                w.show_advanced_options = !w.show_advanced_options;
                                 cx.notify();
-                            }),
+                            })),
                         ),
-                        ui_button("density-standard", tr("标准"), is_standard, c).on_click(
-                            cx.listener(|w, _, _, cx| {
-                                if let Some(q) = w.queue.get_mut(w.selected) {
-                                    q.metadata.compact = Some(false);
-                                    q.metadata.layout.spacious = false;
-                                }
-                                cx.notify();
-                            }),
-                        ),
-                        ui_button("density-spacious", tr("宽松"), is_spacious, c).on_click(
-                            cx.listener(|w, _, _, cx| {
-                                if let Some(q) = w.queue.get_mut(w.selected) {
-                                    q.metadata.compact = Some(false);
-                                    q.metadata.layout.spacious = true;
-                                }
-                                cx.notify();
-                            }),
-                        ),
-                    ],
-                ))
-                .child(opt_group(
-                    "色彩模式",
-                    vec![
-                        ui_button("color-screen", tr("屏幕彩色"), is_screen_color, c).on_click(
-                            cx.listener(|w, _, _, cx| {
-                                if let Some(q) = w.queue.get_mut(w.selected) {
-                                    q.metadata.print_friendly = Some(false);
-                                    q.metadata.layout.monochrome = false;
-                                }
-                                cx.notify();
-                            }),
-                        ),
-                        ui_button("color-print", tr("彩色打印"), is_color_print, c).on_click(
-                            cx.listener(|w, _, _, cx| {
-                                if let Some(q) = w.queue.get_mut(w.selected) {
-                                    q.metadata.print_friendly = Some(true);
-                                    q.metadata.layout.monochrome = false;
-                                }
-                                cx.notify();
-                            }),
-                        ),
-                        ui_button("color-mono", tr("黑白灰度"), is_mono, c).on_click(cx.listener(
-                            |w, _, _, cx| {
-                                if let Some(q) = w.queue.get_mut(w.selected) {
-                                    q.metadata.print_friendly = Some(true);
-                                    q.metadata.layout.monochrome = true;
-                                }
-                                cx.notify();
-                            },
-                        )),
-                    ],
-                ))
-                .child(opt_group(
-                    "纸张规格",
-                    vec![
-                        ui_button("paper-auto", tr("自动"), cur_paper.is_empty(), c).on_click(
-                            cx.listener(|w, _, _, cx| {
-                                if let Some(q) = w.queue.get_mut(w.selected) {
-                                    q.metadata.paper.clear();
-                                }
-                                cx.notify();
-                            }),
-                        ),
-                        ui_button("paper-a4", "A4", cur_paper == "a4", c).on_click(cx.listener(
-                            |w, _, _, cx| {
-                                if let Some(q) = w.queue.get_mut(w.selected) {
-                                    q.metadata.paper = "a4".into();
-                                }
-                                cx.notify();
-                            },
-                        )),
-                        ui_button("paper-a5", "A5", cur_paper == "a5", c).on_click(cx.listener(
-                            |w, _, _, cx| {
-                                if let Some(q) = w.queue.get_mut(w.selected) {
-                                    q.metadata.paper = "a5".into();
-                                }
-                                cx.notify();
-                            },
-                        )),
-                        ui_button("paper-letter", "Letter", cur_paper == "us-letter", c).on_click(
-                            cx.listener(|w, _, _, cx| {
-                                if let Some(q) = w.queue.get_mut(w.selected) {
-                                    q.metadata.paper = "us-letter".into();
-                                }
-                                cx.notify();
-                            }),
-                        ),
-                    ],
-                ))
-                .child(
-                    div().flex().pt(px(2.)).child(
-                        ui_button(
-                            "meta-toggle-adv",
-                            if win.show_advanced_options {
-                                tr("收起更多排版与文档项 ▾")
-                            } else {
-                                tr("展开更多排版与文档项 ▸")
-                            },
-                            false,
-                            c,
-                        )
-                        .on_click(cx.listener(|w, _, _, cx| {
-                            w.show_advanced_options = !w.show_advanced_options;
-                            cx.notify();
-                        })),
                     ),
-                ),
-        );
+            );
 
         if win.show_advanced_options {
             root = root.child(
                 div()
-                    .p(px(10.))
-                    .rounded(px(5.))
+                    .p(px(12.))
+                    .rounded(px(8.))
                     .border_1()
                     .border_color(rgb(c.line))
                     .bg(rgb(c.panel))
@@ -376,21 +376,21 @@ pub(super) fn render(
                     .child(opt_group(
                         "章节分页",
                         vec![
-                            ui_button("ch-auto", tr("自动"), cur_chapter_break.is_none(), c)
+                            option_button("ch-auto", tr("自动"), cur_chapter_break.is_none(), c)
                                 .on_click(cx.listener(|w, _, _, cx| {
                                     if let Some(q) = w.queue.get_mut(w.selected) {
                                         q.metadata.chapter_break = None;
                                     }
                                     cx.notify();
                                 })),
-                            ui_button("ch-new", tr("每章换页"), cur_chapter_break == Some(true), c)
+                            option_button("ch-new", tr("每章换页"), cur_chapter_break == Some(true), c)
                                 .on_click(cx.listener(|w, _, _, cx| {
                                     if let Some(q) = w.queue.get_mut(w.selected) {
                                         q.metadata.chapter_break = Some(true);
                                     }
                                     cx.notify();
                                 })),
-                            ui_button(
+                            option_button(
                                 "ch-flow",
                                 tr("连续排版"),
                                 cur_chapter_break == Some(false),
@@ -407,7 +407,7 @@ pub(super) fn render(
                     .child(opt_group(
                         "页眉内容",
                         vec![
-                            ui_button(
+                            option_button(
                                 "hdr-auto",
                                 tr("自动"),
                                 cur_header.is_empty() || cur_header == "auto",
@@ -419,7 +419,7 @@ pub(super) fn render(
                                 }
                                 cx.notify();
                             })),
-                            ui_button("hdr-title", tr("标题"), cur_header == "title", c).on_click(
+                            option_button("hdr-title", tr("标题"), cur_header == "title", c).on_click(
                                 cx.listener(|w, _, _, cx| {
                                     if let Some(q) = w.queue.get_mut(w.selected) {
                                         q.metadata.layout.header = "title".into();
@@ -427,14 +427,14 @@ pub(super) fn render(
                                     cx.notify();
                                 }),
                             ),
-                            ui_button("hdr-chapter", tr("章节"), cur_header == "chapter", c)
+                            option_button("hdr-chapter", tr("章节"), cur_header == "chapter", c)
                                 .on_click(cx.listener(|w, _, _, cx| {
                                     if let Some(q) = w.queue.get_mut(w.selected) {
                                         q.metadata.layout.header = "chapter".into();
                                     }
                                     cx.notify();
                                 })),
-                            ui_button("hdr-date", tr("日期"), cur_header == "date", c).on_click(
+                            option_button("hdr-date", tr("日期"), cur_header == "date", c).on_click(
                                 cx.listener(|w, _, _, cx| {
                                     if let Some(q) = w.queue.get_mut(w.selected) {
                                         q.metadata.layout.header = "date".into();
@@ -442,7 +442,7 @@ pub(super) fn render(
                                     cx.notify();
                                 }),
                             ),
-                            ui_button("hdr-none", tr("关闭"), cur_header == "none", c).on_click(
+                            option_button("hdr-none", tr("关闭"), cur_header == "none", c).on_click(
                                 cx.listener(|w, _, _, cx| {
                                     if let Some(q) = w.queue.get_mut(w.selected) {
                                         q.metadata.layout.header = "none".into();
@@ -455,7 +455,7 @@ pub(super) fn render(
                     .child(opt_group(
                         "图表编号",
                         vec![
-                            ui_button("fig-auto", tr("自动"), cur_num_figs.is_none(), c).on_click(
+                            option_button("fig-auto", tr("自动"), cur_num_figs.is_none(), c).on_click(
                                 cx.listener(|w, _, _, cx| {
                                     if let Some(q) = w.queue.get_mut(w.selected) {
                                         q.metadata.layout.number_figures = None;
@@ -463,14 +463,14 @@ pub(super) fn render(
                                     cx.notify();
                                 }),
                             ),
-                            ui_button("fig-on", tr("开启"), cur_num_figs == Some(true), c)
+                            option_button("fig-on", tr("开启"), cur_num_figs == Some(true), c)
                                 .on_click(cx.listener(|w, _, _, cx| {
                                     if let Some(q) = w.queue.get_mut(w.selected) {
                                         q.metadata.layout.number_figures = Some(true);
                                     }
                                     cx.notify();
                                 })),
-                            ui_button("fig-off", tr("关闭"), cur_num_figs == Some(false), c)
+                            option_button("fig-off", tr("关闭"), cur_num_figs == Some(false), c)
                                 .on_click(cx.listener(|w, _, _, cx| {
                                     if let Some(q) = w.queue.get_mut(w.selected) {
                                         q.metadata.layout.number_figures = Some(false);
@@ -554,22 +554,22 @@ pub(super) fn render(
                         .child(tr("输出位置")),
                 )
                 .child(
-                    ui_button("out-same", tr("与源文件同目录"), same_dir, c).on_click(cx.listener(
-                        |w, _, _, cx| {
+                    option_button("out-same", tr("与源文件同目录"), same_dir, c).on_click(
+                        cx.listener(|w, _, _, cx| {
                             w.update_md_prefs(cx, |p| p.output_mode = MarkdownOutputMode::SameDir);
                             cx.notify();
-                        },
-                    )),
+                        }),
+                    ),
                 )
                 .child(
-                    ui_button("out-custom", tr("自定义目录"), !same_dir, c).on_click(cx.listener(
-                        |w, _, _, cx| {
+                    option_button("out-custom", tr("自定义目录"), !same_dir, c).on_click(
+                        cx.listener(|w, _, _, cx| {
                             w.update_md_prefs(cx, |p| {
                                 p.output_mode = MarkdownOutputMode::CustomDir
                             });
                             cx.notify();
-                        },
-                    )),
+                        }),
+                    ),
                 )
                 .when(!same_dir, |d| {
                     d.child(
@@ -672,7 +672,7 @@ pub(super) fn render(
                                 .child(tr("Mermaid 清晰度")),
                         )
                         .child(
-                            ui_button("mmd-2x", "2x", md_prefs.mermaid_scale <= 2, c).on_click(
+                            option_button("mmd-2x", "2x", md_prefs.mermaid_scale <= 2, c).on_click(
                                 cx.listener(|w, _, _, cx| {
                                     w.update_md_prefs(cx, |p| p.mermaid_scale = 2);
                                     cx.notify();
@@ -680,7 +680,7 @@ pub(super) fn render(
                             ),
                         )
                         .child(
-                            ui_button("mmd-3x", "3x", md_prefs.mermaid_scale >= 3, c).on_click(
+                            option_button("mmd-3x", "3x", md_prefs.mermaid_scale >= 3, c).on_click(
                                 cx.listener(|w, _, _, cx| {
                                     w.update_md_prefs(cx, |p| p.mermaid_scale = 3);
                                     cx.notify();

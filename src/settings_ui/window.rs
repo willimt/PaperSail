@@ -113,6 +113,7 @@ pub(crate) struct SettingsWindow {
     shortcut_editor: Entity<super::shortcuts::ShortcutEditor>,
     section_scroll: [ScrollHandle; super::CATEGORIES.len()],
     navigation_scroll: ScrollHandle,
+    category_layout: Option<(Size<Pixels>, Pixels, usize)>,
     owner: AnyWindowHandle,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -122,12 +123,18 @@ pub(crate) struct SettingsWindow {
 
 impl SettingsWindow {
     fn reveal_selected_category(&self, cx: &App) {
-        if self.filter.read(cx).value().trim().is_empty() {
-            let index = self.reader.read(cx).settings_tab;
-            // The unfiltered list also has headings before Preferences and Application.
-            self.navigation_scroll
-                .scroll_to_item(index + 1 + usize::from(index >= 5));
-        }
+        let reader = self.reader.read(cx);
+        let index = reader.settings_tab;
+        let query = self.filter.read(cx).value().trim().to_lowercase();
+        let item = if query.is_empty() {
+            // Headings precede Preferences and Application.
+            index + 1 + usize::from(index >= 5)
+        } else {
+            super::matching_categories(&query, &reader.prefs.shortcuts)
+                .position(|(tab, _)| tab == index)
+                .unwrap_or_default()
+        };
+        self.navigation_scroll.scroll_to_item(item);
     }
 
     pub(crate) fn open(
@@ -215,6 +222,7 @@ impl SettingsWindow {
                     shortcut_editor,
                     section_scroll: std::array::from_fn(|_| ScrollHandle::new()),
                     navigation_scroll: ScrollHandle::new(),
+                    category_layout: None,
                     owner,
                     picking_color: false,
                     draft_summary: None,
@@ -404,11 +412,7 @@ impl SettingsWindow {
                         }
                         window.focus(&self.focus);
                     }
-                    if self.filter.read(cx).value().trim().is_empty() {
-                        self.reveal_selected_category(cx);
-                    } else {
-                        self.navigation_scroll.scroll_to_item(next);
-                    }
+                    self.reveal_selected_category(cx);
                 }
             }
             (false, false, "enter") if super::updates::check_from_input(window, cx) => {}
@@ -441,13 +445,31 @@ impl SettingsWindow {
 
 impl Render for SettingsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.title_language != language() {
+        let language_changed = self.title_language != language();
+        if language_changed {
             self.title_language = language();
             window.set_window_title(tr("PaperSail 设置"));
         }
         let prefs = &self.reader.read(cx).prefs;
         let family = prefs.ui_font.clone();
         crate::typography::apply_size(window, prefs.ui_font_size);
+        let layout = (
+            window.viewport_size(),
+            window.rem_size(),
+            self.reader.read(cx).settings_tab,
+        );
+        if self.category_layout != Some(layout) || language_changed {
+            self.category_layout = Some(layout);
+            // GPUI updates the scroll viewport during prepaint. Reveal the
+            // selection after that update so a smaller window uses its new bounds.
+            let settings = cx.weak_entity();
+            window.on_next_frame(move |window, cx| {
+                if let Some(settings) = settings.upgrade() {
+                    settings.read(cx).reveal_selected_category(cx);
+                    window.refresh();
+                }
+            });
+        }
         let windowed_border = self.corner_subscription.is_some() && !window.is_maximized();
         let (titlebar, body, border) = self.reader.update(cx, |r, cx| {
             (

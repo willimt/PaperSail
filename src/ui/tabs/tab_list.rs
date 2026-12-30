@@ -128,7 +128,7 @@ impl Workspace {
             .px_2()
             .rounded(px(6.))
             .cursor_pointer()
-            .when(selected, |d| d.bg(c.selection_background(0.13)))
+            .when(selected, |d| d.bg(c.selected))
             .child(if i == self.active {
                 header::symbol("\u{e73e}", 14., c.accent)
             } else {
@@ -279,7 +279,18 @@ impl Workspace {
                         .text_color(c.muted)
                         .child(format!("{} ({})", tr("所有标签页"), self.tabs.len())),
                 )
-                .child(div().p(px(4.)).child(rows)),
+                .child(
+                    div()
+                        .relative()
+                        .p(px(4.))
+                        .when(self.tabs.len() > layout.visible, |d| d.pr(px(12.)))
+                        .child(rows)
+                        .child(crate::ui::ScrollBar::for_list(
+                            "tabs-scrollbar",
+                            &list.scroll,
+                            c.muted,
+                        )),
+                ),
         )
     }
 }

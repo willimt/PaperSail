@@ -45,10 +45,14 @@ fn paint_icon(glyph: &'static str, bounds: Bounds<Pixels>, window: &mut Window, 
 /// (notably bookmarks and split view) mean something else in the Windows font.
 pub(crate) fn icon(glyph: &'static str, size_px: f32) -> Div {
     const SVG_SCALE: f32 = 1.25;
+    // Keep space around the artwork inside fixed-size controls even at 16 pt.
     let s = rems(size_px * SVG_SCALE / 16.);
+    let cap = px(size_px * 1.52);
     div()
         .flex_none()
         .size(s)
+        .max_w(cap)
+        .max_h(cap)
         .flex()
         .items_center()
         .justify_center()

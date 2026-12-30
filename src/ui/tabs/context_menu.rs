@@ -231,10 +231,12 @@ impl Workspace {
                     .items_center()
                     .gap(px(9.))
                     .px(px(10.))
-                    .rounded_sm()
+                    .rounded(px(6.))
                     .whitespace_nowrap()
                     .when(!enabled, |d| d.text_color(c.muted.opacity(0.55)))
-                    .when(enabled && menu.selected == Some(action), |d| d.bg(c.canvas))
+                    .when(enabled && menu.selected == Some(action), |d| {
+                        d.bg(c.selected).text_color(c.accent)
+                    })
                     .on_mouse_move(cx.listener(move |ws, _, _, cx| {
                         ws.select_menu_item(enabled.then_some(action), cx)
                     }))

@@ -159,8 +159,15 @@ impl Reader {
         let left = anchor.right().min(available - px(8.)) - width;
         let separator = if zoom { 2 } else { ViewMode::ALL.len() };
         let choices = menu.choices(self);
-        let row_height =
-            (w.rem_size() * 1.9).min((w.viewport_size().height - px(64.)) / choices.len() as f32);
+        // Zoom opens upwards. Leave the title bar and caption buttons available.
+        let chrome = if zoom {
+            self.title_bar_height() + footer::HEIGHT + 30.
+        } else {
+            68.
+        };
+        let row_height = (w.rem_size() * 1.85)
+            .max(px(30.))
+            .min((w.viewport_size().height - px(chrome)) / choices.len() as f32);
         c.popup()
             .id("view-menu")
             .absolute()
@@ -190,12 +197,12 @@ impl Reader {
                     .when(i == separator, |d| {
                         d.mt_1().border_t_1().border_color(c.hairline())
                     })
-                    .when(i == cursor, |d| d.bg(c.selection_background(0.13)))
+                    .when(i == cursor, |d| d.bg(c.selected))
                     .cursor_pointer()
                     .child(div().w(px(14.)).flex_none().when(choice.checked, |d| {
                         d.child(header::symbol("\u{e73e}", 12., c.accent))
                     }))
-                    .child(div().flex_1().min_w_0().child(choice.label))
+                    .child(div().flex_1().min_w_0().truncate().child(choice.label))
                     .when(!choice.shortcut.is_empty(), |d| {
                         d.child(
                             div()

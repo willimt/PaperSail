@@ -65,7 +65,11 @@ struct SampleTip {
 impl Render for SampleTip {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let c = self.colors;
-        let w = (f32::from(window.viewport_size().height) * 0.28).clamp(96., 166.);
+        // Reserve room for the title and wrapped description before sizing the sample.
+        let available = f32::from(window.viewport_size().height) - 62.;
+        let line = f32::from(window.rem_size()) * 0.75 * 1.3;
+        let lines = ((available - 148.) / line).floor().clamp(3., 7.) as usize;
+        let w = ((available - line * lines as f32) / 1.414).clamp(96., 180.);
         let width = (window.rem_size() * 15.).clamp(px(248.), px(396.));
         div()
             .w(width)
@@ -99,7 +103,7 @@ impl Render for SampleTip {
                 d.child(
                     div()
                         .text_color(rgb(c.muted))
-                        .line_clamp(5)
+                        .line_clamp(lines - 2)
                         .child(self.description.clone()),
                 )
             })
@@ -140,21 +144,22 @@ pub(super) fn chooser(win: &MarkdownWindow, c: ThemeColors, cx: &Context<Markdow
                 .cursor_pointer()
                 .flex()
                 .items_center()
-                .gap(px(10.))
-                .px(px(10.))
-                .py(px(7.))
+                .gap(px(12.))
+                .px(px(12.))
+                .py(px(9.))
+                .line_height(gpui::relative(1.4))
                 .border_1()
                 .rounded(px(8.))
-                .border_color(rgb(c.line))
-                .bg(rgb(c.panel))
+                .border_color(rgb(if expanded { c.accent } else { c.line }))
+                .bg(rgb(if expanded { c.selected } else { c.panel }))
                 .hover(move |s| s.border_color(rgb(c.accent)))
                 .focus(move |s| s.border_color(rgb(c.accent)))
-                .when(c.preview_columns == 1, |d| d.tooltip(tip(tpl, c)))
+                .tooltip(tip(tpl, c))
                 .on_click(cx.listener(move |w, _, _, cx| {
                     w.choosing_template = !expanded;
                     cx.notify();
                 }))
-                .child(thumbnail(tpl, 28., c))
+                .child(thumbnail(tpl, 34., c))
                 .child(
                     div()
                         .flex()
@@ -179,7 +184,7 @@ pub(super) fn chooser(win: &MarkdownWindow, c: ThemeColors, cx: &Context<Markdow
                     d.child(
                         div()
                             .text_size(rems(12. / 16.))
-                            .text_color(rgb(c.ink))
+                            .text_color(rgb(c.accent))
                             .child(tr(if expanded {
                                 "收起模板"
                             } else {
@@ -199,7 +204,7 @@ pub(super) fn chooser(win: &MarkdownWindow, c: ThemeColors, cx: &Context<Markdow
     } else {
         root = root.child(section_hdr(title, c));
     }
-    let mut grid = div().grid().grid_cols(c.preview_columns).gap(px(7.));
+    let mut grid = div().grid().grid_cols(c.preview_columns).gap(px(8.));
     for (idx, tpl) in win.templates.iter().enumerate() {
         let active = tpl.id == win.selected_template_id;
         let id = tpl.id.clone();
@@ -215,17 +220,18 @@ pub(super) fn chooser(win: &MarkdownWindow, c: ThemeColors, cx: &Context<Markdow
                 .min_w_0()
                 .flex()
                 .items_center()
-                .gap(px(9.))
-                .p(px(8.))
+                .gap(px(10.))
+                .p(px(10.))
+                .line_height(gpui::relative(1.38))
                 .rounded(px(8.))
                 .border_1()
                 .border_color(rgb(if active { c.accent } else { c.line }))
                 .bg(rgb(if active { c.selected } else { c.panel }))
                 .hover(move |s| s.border_color(rgb(c.accent)))
-                .focus(move |s| s.border_color(rgb(c.ink)))
+                .focus(move |s| s.border_color(rgb(c.ink)).underline())
                 .tooltip(tip(tpl, c))
                 .on_click(cx.listener(move |w, _, _, cx| w.select_template(id.clone(), cx)))
-                .child(thumbnail(tpl, 39., c))
+                .child(thumbnail(tpl, 44., c))
                 .child(
                     div()
                         .flex_1()
@@ -238,6 +244,7 @@ pub(super) fn chooser(win: &MarkdownWindow, c: ThemeColors, cx: &Context<Markdow
                                 .line_clamp(2)
                                 .text_size(rems(12. / 16.))
                                 .font_weight(FontWeight::SEMIBOLD)
+                                .when(active, |d| d.text_color(rgb(c.accent)))
                                 .child(tpl.display_name().to_string()),
                         )
                         .child(
