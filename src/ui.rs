@@ -1429,7 +1429,7 @@ impl Reader {
             };
         }
         if self.snapshot.is_some() {
-            extent = extent.child(self.snapshot_overlay(c, cx));
+            extent = extent.child(self.snapshot_overlay(c, window, cx));
         }
         if self.secondary() {
             // Right pane is a reading surface. Keep the scrollbar and wheel,

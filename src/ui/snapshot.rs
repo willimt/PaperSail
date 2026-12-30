@@ -3,6 +3,47 @@ use super::*;
 mod output;
 
 const BAR_HEIGHT: f32 = 36.;
+const MINI_HEIGHT: f32 = 34.;
+const TOOLS_GAP: f32 = 4.;
+const DIVIDER: f32 = 5. + 2. * TOOLS_GAP;
+
+// The capture strip belongs to a reading pane, which can be much narrower
+// than the window when a reference or a second document is open.
+struct CaptureLayout {
+    stacked: bool,
+    compact: bool,
+    hint_room: f32,
+    button: f32,
+}
+
+impl CaptureLayout {
+    fn new(pane: f32, labels: f32, short_labels: f32) -> Self {
+        // Outer margins, padding and border. Three controls each have
+        // 5 px padding and a border on both sides.
+        let inner = (pane - 30.).max(0.);
+        let controls = 3. * 12. + 2. * TOOLS_GAP;
+        let actions = 5. * 28. + 4. * TOOLS_GAP;
+        let stacked = controls + short_labels + DIVIDER + actions > inner;
+        let room = inner - if stacked { 0. } else { actions + DIVIDER };
+        let compact = labels + controls > room;
+        let settings = if compact { short_labels } else { labels } + controls;
+        Self {
+            stacked,
+            compact,
+            hint_room: (room - settings - DIVIDER).max(0.),
+            button: ((inner - 4. * TOOLS_GAP) / 5.).clamp(18., 28.),
+        }
+    }
+
+    fn mini_top(&self, top: f32, bottom: f32, view: f32) -> Option<f32> {
+        // Keep the secondary actions out of the selection and clear of the
+        // capture strip, including when its controls wrap to the second row.
+        let header = 10. + BAR_HEIGHT + if self.stacked { 28. + TOOLS_GAP } else { 0. };
+        [bottom + 6., top - MINI_HEIGHT - 6.]
+            .into_iter()
+            .find(|y| *y >= header + 6. && *y + MINI_HEIGHT <= view - 6.)
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Region {
@@ -133,7 +174,12 @@ impl Reader {
         })
     }
 
-    pub(super) fn snapshot_overlay(&self, c: Colors, cx: &Context<Self>) -> Stateful<Div> {
+    pub(super) fn snapshot_overlay(
+        &self,
+        c: Colors,
+        w: &Window,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
         let pan = (-f32::from(self.scroll.offset().x))
             .clamp(0., (self.layout.width - self.viewport_width).max(0.));
         let region = self
@@ -249,19 +295,24 @@ impl Reader {
                                 .is_ok()
                             });
                             let scroll_y = -f32::from(self.scroll.offset().y);
-                            let view_h = f32::from(self.scroll.bounds().size.height).max(240.);
-                            let bar_h = 32.;
-                            let below = sheet.top + sel_y + sel_h + 6.;
-                            let bar_y = if below + bar_h <= scroll_y + view_h - 6. {
-                                below
-                            } else {
-                                (sheet.top + sel_y - 6. - bar_h).max(scroll_y + BAR_HEIGHT + 18.)
+                            let view_h = f32::from(self.scroll.bounds().size.height);
+                            let (layout, _, _) = self.capture_layout(w);
+                            let top = sheet.top + sel_y - scroll_y;
+                            let Some(y) = layout.mini_top(top, top + sel_h, view_h) else {
+                                return d;
                             };
-                            let bar_w = if crate::i18n::language().is_english() {
-                                350.
-                            } else {
-                                258.
-                            };
+                            let font = w.text_style().font();
+                            let size = w.rem_size() * 0.75;
+                            let labels = [tr("截图翻译"), tr("识别文字")]
+                                .iter()
+                                .map(|text| tabs::text_width(w, &font, size, text).ceil())
+                                .sum::<f32>();
+                            // Padding and borders, two icons, divider and gaps.
+                            let bar_w = labels + 12. + 34. + 56. + 3. + 4. * TOOLS_GAP;
+                            if self.viewport_width < bar_w + 16. {
+                                // The same actions are always in the top strip.
+                                return d;
+                            }
                             let bar_x = (sheet_left + sel_x)
                                 .clamp(pan + 8., (pan + self.viewport_width - bar_w).max(pan + 8.));
                             d.child(
@@ -269,8 +320,8 @@ impl Reader {
                                     .id("snapshot-mini-bar")
                                     .absolute()
                                     .left(px(bar_x))
-                                    .top(px(bar_y))
-                                    .h(px(bar_h))
+                                    .top(px(scroll_y + y))
+                                    .h(px(MINI_HEIGHT))
                                     .px(px(5.))
                                     .rounded(px(6.))
                                     .bg(c.paper)
@@ -281,15 +332,16 @@ impl Reader {
                                     .cursor_default()
                                     .flex()
                                     .items_center()
-                                    .gap(px(4.))
+                                    .gap(px(TOOLS_GAP))
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                         cx.stop_propagation();
                                     })
                                     .child(
                                         div()
                                             .id("snap-mini-translate")
-                                            .h(px(23.))
-                                            .px_2()
+                                            .h(px(26.))
+                                            .px(px(8.))
+                                            .whitespace_nowrap()
                                             .rounded(px(4.))
                                             .bg(c.accent)
                                             .text_size(gpui::rems(12. / 16.))
@@ -306,8 +358,9 @@ impl Reader {
                                     .child(
                                         div()
                                             .id("snap-mini-ocr")
-                                            .h(px(23.))
-                                            .px_2()
+                                            .h(px(26.))
+                                            .px(px(8.))
+                                            .whitespace_nowrap()
                                             .rounded(px(4.))
                                             .border_1()
                                             .border_color(c.line)
@@ -485,6 +538,24 @@ impl Reader {
         true
     }
 
+    fn capture_layout(&self, w: &Window) -> (CaptureLayout, Pixels, &'static str) {
+        let (engine, short_engine) = match self.prefs.ai.ocr_engine {
+            crate::preferences::AiOcrEngine::WindowsLocal => (tr("本地 OCR"), "OCR"),
+            crate::preferences::AiOcrEngine::AiVision => (tr("AI 视觉"), "AI"),
+        };
+        let font = w.text_style().font();
+        let pane = self.reading_width(w);
+        let size = (w.rem_size() * 0.75).min(px((pane / 12.).max(10.)));
+        let measure = |text: &str| tabs::text_width(w, &font, size, text).ceil();
+        let layout = CaptureLayout::new(
+            pane,
+            measure("150 DPI") + measure("300 DPI") + measure(engine),
+            measure("150") + measure("300") + measure(short_engine),
+        );
+        let label = if layout.compact { short_engine } else { engine };
+        (layout, size, label)
+    }
+
     pub(super) fn snapshot_bar(
         &self,
         s: &Snapshot,
@@ -508,61 +579,54 @@ impl Reader {
             && self.snapshot_output.is_none();
         let ready =
             matches!(&area, Some((_, Ok(_)))) && !s.dragging && self.snapshot_output.is_none();
-        let label_buttons = self.reading_width(w) >= 740.;
-        let hint = if !self.message.is_empty() {
-            self.message.clone()
+        let (layout, size, engine) = self.capture_layout(w);
+        let font = w.text_style().font();
+        let (hint, short) = if !self.message.is_empty() {
+            (self.message.clone(), None)
         } else if let Some((page, result)) = area {
             match result {
-                Ok(area) => crate::tr_format!(
-                    "第 {} 页 · {} × {} px",
-                    "Page {} · {} × {} px",
-                    page + 1,
-                    area.width,
-                    area.height
-                ),
-                Err(e) => e,
+                Ok(area) => {
+                    let dimensions = format!("{} × {} px", area.width, area.height);
+                    (
+                        crate::tr_format!(
+                            "第 {} 页 · {dimensions}",
+                            "Page {} · {dimensions}",
+                            page + 1
+                        ),
+                        Some(dimensions),
+                    )
+                }
+                Err(e) => (e, None),
             }
         } else {
-            tr("拖动框选页面区域").into()
+            (
+                tr("拖动框选页面区域").into(),
+                Some(crate::tr_format!("拖动框选", "Drag to select")),
+            )
         };
-        let mut bar = div()
-            .id("snapshot-bar")
-            .max_w_full()
-            .h(px(BAR_HEIGHT))
-            .flex_none()
-            .px(px(8.))
-            .gap_1()
-            .flex()
-            .items_center()
-            .rounded(px(8.))
-            .bg(c.paper)
-            .border_1()
-            .border_color(c.line)
-            .shadow_md()
-            .occlude()
-            .cursor_default()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .child(
+        let visible = [Some(hint.clone()), short]
+            .into_iter()
+            .flatten()
+            .find(|text| tabs::text_width(w, &font, size, text).ceil() <= layout.hint_room);
+        let row = || div().flex_none().flex().gap(px(TOOLS_GAP)).items_center();
+        let divider = || div().mx(px(2.)).h(px(14.)).w(px(1.)).bg(c.line);
+        let mut settings = row().when_some(visible, |d, text| {
+            d.child(
                 div()
-                    .min_w_0()
-                    .max_w(px(220.))
-                    .truncate()
-                    .pr(px(4.))
-                    .text_xs()
                     .text_color(if self.message.is_empty() {
                         c.muted
                     } else {
                         c.ink
                     })
-                    .child(hint),
+                    .child(text),
             )
-            .child(div().mx(px(2.)).h(px(14.)).w(px(1.)).bg(c.line));
-        for (dpi, id, label) in [
-            (150, "snapshot-150", "150 DPI"),
-            (300, "snapshot-300", "300 DPI"),
+            .child(divider())
+        });
+        for (dpi, id, label, short) in [
+            (150, "snapshot-150", "150 DPI", "150"),
+            (300, "snapshot-300", "300 DPI", "300"),
         ] {
-            bar = bar.child(
+            settings = settings.child(
                 self.header_control(
                     id,
                     label,
@@ -578,51 +642,47 @@ impl Reader {
                     },
                     cx,
                 )
-                .px_1()
-                .child(label),
+                .px(px(5.))
+                .child(if layout.compact { short } else { label }),
             );
         }
-        let engine_label = match self.prefs.ai.ocr_engine {
-            crate::preferences::AiOcrEngine::WindowsLocal => tr("本地 OCR"),
-            crate::preferences::AiOcrEngine::AiVision => tr("AI 视觉"),
-        };
-        bar = bar
-            .child(
-                self.header_control(
-                    "snapshot-ocr-engine",
-                    tr("切换截图识别引擎（本地 OCR / AI 视觉）"),
-                    self.prefs.ai.ocr_engine == crate::preferences::AiOcrEngine::AiVision,
-                    c,
-                    |r, _, cx| {
-                        let next = match r.prefs.ai.ocr_engine {
-                            crate::preferences::AiOcrEngine::WindowsLocal => {
-                                crate::preferences::AiOcrEngine::AiVision
-                            }
-                            crate::preferences::AiOcrEngine::AiVision => {
-                                crate::preferences::AiOcrEngine::WindowsLocal
-                            }
-                        };
-                        r.set_preference(cx, |p| p.ai.ocr_engine = next);
-                    },
-                    cx,
-                )
-                .px_1()
-                .child(engine_label),
+        let settings = settings.child(
+            self.header_control(
+                "snapshot-ocr-engine",
+                tr("切换截图识别引擎（本地 OCR / AI 视觉）"),
+                self.prefs.ai.ocr_engine == crate::preferences::AiOcrEngine::AiVision,
+                c,
+                |r, _, cx| {
+                    let next = match r.prefs.ai.ocr_engine {
+                        crate::preferences::AiOcrEngine::WindowsLocal => {
+                            crate::preferences::AiOcrEngine::AiVision
+                        }
+                        crate::preferences::AiOcrEngine::AiVision => {
+                            crate::preferences::AiOcrEngine::WindowsLocal
+                        }
+                    };
+                    r.set_preference(cx, |p| p.ai.ocr_engine = next);
+                },
+                cx,
             )
-            .child(div().mx(px(2.)).h(px(14.)).w(px(1.)).bg(c.line));
+            .px(px(5.))
+            .child(engine),
+        );
+        let mut actions = row();
         for (translate, id, glyph, text) in [
             (false, "snapshot-ocr", "\u{e8d2}", tr("识别文字")),
             (true, "snapshot-translate", "\u{e8f2}", tr("截图翻译")),
         ] {
-            bar = bar.child(
+            actions = actions.child(
                 self.header_button(
                     (id, glyph, text),
-                    label_buttons.then_some(text),
+                    None,
                     false,
                     c,
                     move |r, w, cx| r.submit_snapshot_ocr(translate, w, cx),
                     cx,
                 )
+                .w(px(layout.button))
                 .when(!ocr_ready, |d| d.opacity(0.4).cursor_default()),
             );
         }
@@ -636,40 +696,70 @@ impl Reader {
             "Save PNG…",
             crate::shortcuts::ShortcutAction::SnapshotSave,
         );
-        for (save, id, glyph, text, tip) in [
-            (false, "snapshot-copy", "\u{e8c8}", tr("复制图片"), copy_tip),
-            (true, "snapshot-save", "\u{e74e}", tr("保存 PNG…"), save_tip),
+        for (save, id, glyph, tip) in [
+            (false, "snapshot-copy", "\u{e8c8}", copy_tip),
+            (true, "snapshot-save", "\u{e74e}", save_tip),
         ] {
-            bar = bar.child(
+            actions = actions.child(
                 self.header_button(
                     (id, glyph, tip),
-                    label_buttons.then_some(text),
+                    None,
                     false,
                     c,
                     move |r, w, cx| r.submit_snapshot(save, w, cx),
                     cx,
                 )
+                .w(px(layout.button))
                 .when(!ready, |d| d.opacity(0.4).cursor_default()),
             );
         }
-        let bar = bar.child(self.header_button(
-            ("snapshot-cancel", "\u{e711}", tr("取消")),
-            None,
-            false,
-            c,
-            |r, w, cx| {
-                r.end_snapshot();
-                w.focus(&r.focus);
-                cx.notify();
-            },
-            cx,
-        ));
+        let actions = actions.child(
+            self.header_button(
+                ("snapshot-cancel", "\u{e711}", tr("取消")),
+                None,
+                false,
+                c,
+                |r, w, cx| {
+                    r.end_snapshot();
+                    w.focus(&r.focus);
+                    cx.notify();
+                },
+                cx,
+            )
+            .w(px(layout.button)),
+        );
+        let bar = div()
+            .id("snapshot-bar")
+            .max_w_full()
+            .flex_none()
+            .px(px(6.))
+            .py(px(3.))
+            .flex()
+            .gap(px(TOOLS_GAP))
+            .items_center()
+            .when(layout.stacked, |d| d.flex_col())
+            .text_size(size)
+            .line_height(px(26.))
+            .whitespace_nowrap()
+            .rounded(px(8.))
+            .bg(c.paper)
+            .border_1()
+            .border_color(c.line)
+            .shadow_md()
+            .occlude()
+            .cursor_default()
+            .tooltip(move |_, cx| cx.new(|_| tabs::HeaderTip(hint.clone(), c)).into())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .child(settings)
+            .when(!layout.stacked, |d| d.child(divider()))
+            .child(actions);
         div()
             .absolute()
             .top(px(10.))
             .left_0()
             .right_0()
-            .px(px(12.))
+            .px(px(8.))
             .flex()
             .justify_center()
             .child(bar)
@@ -678,7 +768,47 @@ impl Reader {
 
 #[cfg(test)]
 mod tests {
-    use super::Region;
+    use super::{CaptureLayout, Region};
+
+    #[test]
+    fn capture_strip_reserves_actions_before_fitting_the_hint() {
+        let wide = CaptureLayout::new(850., 230., 100.);
+        assert!(!wide.stacked && !wide.compact);
+        assert!(wide.hint_room > 250.);
+        let single = CaptureLayout::new(410., 230., 100.);
+        assert!(!single.stacked && single.compact);
+        assert_eq!(single.button, 28.);
+        let narrow = CaptureLayout::new(240., 230., 100.);
+        assert!(narrow.stacked && narrow.compact);
+        let small_type = CaptureLayout::new(240., 130., 70.);
+        assert!(small_type.stacked && !small_type.compact);
+    }
+
+    #[test]
+    fn quick_actions_never_cover_the_selection_or_the_two_row_strip() {
+        let wide = CaptureLayout::new(700., 155., 70.);
+        let split = CaptureLayout::new(275., 155., 70.);
+        assert_eq!(wide.mini_top(45., 200., 300.), Some(206.));
+        assert_eq!(wide.mini_top(104., 295., 300.), Some(64.));
+        assert_eq!(split.mini_top(104., 295., 300.), None);
+        assert_eq!(split.mini_top(153., 295., 300.), Some(113.));
+        assert_eq!(split.mini_top(-90., 410., 300.), None);
+    }
+
+    #[test]
+    fn capture_strip_preserves_all_five_buttons_on_small_panes() {
+        for pane in 140..=560 {
+            let pane = pane as f32;
+            let layout = CaptureLayout::new(pane, 155., 59.);
+            assert!(layout.hint_room >= 0.);
+            let buttons = 5. * layout.button + 4. * super::TOOLS_GAP;
+            assert!(buttons + 30. <= pane + 0.01);
+            if !layout.stacked {
+                let labels = if layout.compact { 59. } else { 155. };
+                assert!(buttons + 30. + 44. + labels + super::DIVIDER <= pane);
+            }
+        }
+    }
 
     #[test]
     fn backwards_snapshot_drag_uses_same_bounds_and_rejects_slivers() {
