@@ -16,6 +16,38 @@ mod popup;
 const HISTORY_LIMIT: usize = 10;
 const SIDEBAR_DEFAULT_WIDTH: f32 = 340.;
 
+// Compact sidebars keep both rows fixed and give the result first use
+// of the remaining height. A popup has its own draggable, auto-sized layout.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum PanelLayout {
+    Popup(Pixels),
+    Sidebar,
+    ShortSidebar { editor_min: Pixels },
+}
+
+impl PanelLayout {
+    const ROW: f32 = 36.;
+    const INSET: f32 = 4.;
+    const EDITOR_MIN: f32 = 120.;
+
+    fn sidebar(height: f32, rem: f32) -> Self {
+        // At large type the title, engine and language controls can each
+        // occupy a separate line. Allow for their gaps, padding and borders.
+        let header = 3. * (rem * 1.35).ceil().max(28.) + 2. * 6. + 17.;
+        let footer = (rem * 1.25 + 8.).ceil().max(28.) + 15.;
+        if height >= header + footer + 2. * 14. + Self::EDITOR_MIN {
+            Self::Sidebar
+        } else {
+            // The editor pans its own lines. Its bottom must be in view
+            // before any secondary details scroll into the panel.
+            let available = height - 2. * (Self::ROW + Self::INSET);
+            Self::ShortSidebar {
+                editor_min: px(available.clamp(1., Self::EDITOR_MIN)),
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Default)]
 pub(super) enum DisplayMode {
     #[default]
@@ -148,7 +180,7 @@ impl Drop for TranslationState {
 
 impl TranslationState {
     pub(super) fn new(cx: &mut Context<Reader>) -> Self {
-        let editor = cx.new(|cx| FindInput::multiline(String::new(), "", cx));
+        let editor = cx.new(|cx| FindInput::multiline(String::new(), "", cx).in_scroll_panel());
         cx.subscribe(&editor, |r, editor, _: &QueryChanged, cx| {
             let edited = editor.read(cx).value().to_owned();
             if let Some(active) = r.translation.active.as_mut()
@@ -1644,12 +1676,13 @@ impl Reader {
 
     fn translation_panel_content(
         &self,
-        is_sidebar: bool,
-        popup_body_max_h: Option<Pixels>,
+        layout: PanelLayout,
         c: Colors,
         window: &Window,
         cx: &Context<Self>,
     ) -> Div {
+        let is_sidebar = !matches!(layout, PanelLayout::Popup(_));
+        let compact = matches!(layout, PanelLayout::ShortSidebar { .. });
         let entry = self.translation.active.as_ref();
         let active_target = entry.map(|e| e.target_language);
         let retry = entry.and_then(|e| {
@@ -1677,25 +1710,37 @@ impl Reader {
 
         let mut header_left = div()
             .flex()
-            .flex_wrap()
+            .when(!compact, |d| d.flex_wrap())
             .items_center()
             .gap(px(6.))
             .min_w_0()
-            .child(header::symbol(panel_icon, 13., c.accent))
             .child(
                 div()
-                    .text_size(gpui::rems(13. / 16.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .truncate()
-                    .child(panel_title),
-            );
+                    .id("ai-entry-kind")
+                    .flex_none()
+                    .child(header::symbol(panel_icon, 13., c.accent))
+                    .when(compact, |d| {
+                        d.tooltip(move |_, cx| {
+                            cx.new(|_| tabs::HeaderTip(panel_title.into(), c)).into()
+                        })
+                    }),
+            )
+            .when(!compact || entry.is_none(), |d| {
+                d.child(
+                    div()
+                        .text_size(gpui::rems(13. / 16.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .truncate()
+                        .child(panel_title),
+                )
+            });
         if let Some(entry) = entry
             && let Some(engine) = entry.ocr_engine
         {
             let switchable = !is_busy && entry.source_region.is_some();
-            let badge_label = match engine {
-                AiOcrEngine::WindowsLocal => tr("本地 OCR"),
-                AiOcrEngine::AiVision => tr("AI 视觉"),
+            let (name, short_name) = match engine {
+                AiOcrEngine::WindowsLocal => (tr("本地 OCR"), "OCR"),
+                AiOcrEngine::AiVision => (tr("AI 视觉"), "AI"),
             };
             let next_engine = match engine {
                 AiOcrEngine::WindowsLocal => AiOcrEngine::AiVision,
@@ -1722,10 +1767,15 @@ impl Reader {
                     .items_center()
                     .cursor(CursorStyle::Arrow)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .when(switchable || compact, |d| {
+                        let tip = if switchable { tip } else { name };
+                        d.tooltip(move |_, cx| cx.new(|_| tabs::HeaderTip(tip.into(), c)).into())
+                    })
                     .when(switchable, |d| {
                         d.cursor_pointer()
+                            .tab_index(0)
+                            .focus(move |s| s.border_color(c.accent).text_color(c.ink))
                             .hover(move |s| s.border_color(c.accent).text_color(c.ink))
-                            .tooltip(move |_, cx| cx.new(|_| tabs::HeaderTip(tip.into(), c)).into())
                             .on_click(cx.listener(move |r, _, _, cx| {
                                 if let Some(prev) = r.translation.active.clone()
                                     && let Some(mut capture) = prev.source_region
@@ -1742,19 +1792,18 @@ impl Reader {
                                 }
                             }))
                     })
-                    .child(badge_label),
+                    .child(if compact { short_name } else { name }),
             );
         }
 
         let mut header = div()
             .flex_none()
             .flex()
-            .flex_wrap()
             .items_center()
             .justify_between()
             .gap(px(6.))
-            .px(px(12.))
-            .py(px(8.))
+            .when(!compact, |d| d.flex_wrap().px(px(12.)).py(px(8.)))
+            .when(compact, |d| d.h(px(PanelLayout::ROW)).px(px(8.)))
             .bg(c.chrome)
             .border_b_1()
             .border_color(c.line)
@@ -1791,7 +1840,7 @@ impl Reader {
                     div()
                         .id(id)
                         .min_h(px(24.))
-                        .px(px(7.))
+                        .px(px(if compact { 5. } else { 7. }))
                         .rounded(px(4.))
                         .border_1()
                         .border_color(if selected { c.accent } else { c.line })
@@ -1862,15 +1911,19 @@ impl Reader {
         // scrollable when expanded source text, errors or history need it.
         let mut body = div()
             .id("translation-body")
-            .when_some(popup_body_max_h, |d, h| d.max_h(h))
-            .p(px(14.))
+            .map(|d| match layout {
+                PanelLayout::Popup(h) => d.p(px(14.)).max_h(h),
+                PanelLayout::Sidebar => d.p(px(14.)),
+                PanelLayout::ShortSidebar { .. } => d.px(px(12.)).py(px(PanelLayout::INSET)),
+            })
             .flex()
             .flex_col()
-            .gap(px(10.));
+            .gap(px(if compact { 4. } else { 10. }));
 
         if let Some(entry) = entry {
+            let mut source = Vec::new();
             if entry.truncated {
-                body = body.child(
+                source.push(
                     div()
                         .flex_none()
                         .px_2()
@@ -1891,7 +1944,7 @@ impl Reader {
 
             if entry.kind != EntryKind::ScreenshotOcr && !entry.cleaned_text.is_empty() {
                 let show_source = entry.show_source;
-                body = body.child(
+                source.push(
                     div()
                         .flex_none()
                         .flex()
@@ -1941,6 +1994,9 @@ impl Reader {
                 );
             }
 
+            if !compact {
+                body = body.children(source.drain(..));
+            }
             match &entry.status {
                 TranslationStatus::Unconfigured => {
                     body = body.child(
@@ -1999,8 +2055,7 @@ impl Reader {
                 TranslationStatus::Done => {
                     body = body.child(self.result_editor_box(
                         &entry.translated_text,
-                        is_sidebar,
-                        popup_body_max_h,
+                        layout,
                         c,
                         window,
                         cx,
@@ -2010,8 +2065,7 @@ impl Reader {
                     if !entry.translated_text.is_empty() {
                         body = body.child(self.result_editor_box(
                             &entry.translated_text,
-                            is_sidebar,
-                            popup_body_max_h,
+                            layout,
                             c,
                             window,
                             cx,
@@ -2031,14 +2085,14 @@ impl Reader {
                     body = body.child(
                         div()
                             .flex_none()
-                            .p_2()
                             .rounded(px(5.))
                             .bg(c.panel)
                             .border_1()
                             .border_color(c.line)
                             .flex()
                             .flex_col()
-                            .gap_2()
+                            .when(!compact, |d| d.p_2().gap_2())
+                            .when(compact, |d| d.px(px(8.)).py(px(4.)).gap(px(4.)))
                             .child(
                                 div()
                                     .text_size(crate::typography::LABEL)
@@ -2051,6 +2105,7 @@ impl Reader {
                                     .flex()
                                     .flex_wrap()
                                     .gap_2()
+                                    .when(compact, |d| d.gap(px(6.)).line_height(relative(1.15)))
                                     .when(retry == Some(RetryLocation::Inline), |row| {
                                         row.child(Self::translation_action_pill(
                                             "ai-retry-err",
@@ -2083,6 +2138,9 @@ impl Reader {
                 }
             }
 
+            // In a short pane, keep source controls below the result so a
+            // collapsed source, warning or long original cannot displace it.
+            body = body.children(source);
             if let Some((ok, msg)) = &entry.note_feedback {
                 body = body.child(
                     div()
@@ -2095,7 +2153,7 @@ impl Reader {
         } else {
             body = body.child(
                 div()
-                    .py_6()
+                    .when(!compact, |d| d.py_6())
                     .text_sm()
                     .text_color(c.muted)
                     .child(tr("在文档中选中段落并点击「AI 翻译」，译文会显示在此处。")),
@@ -2230,12 +2288,15 @@ impl Reader {
                 let footer = div()
                     .flex_none()
                     .flex()
-                    .flex_wrap()
                     .items_center()
                     .justify_between()
                     .gap(px(6.))
-                    .px(px(12.))
-                    .py(px(7.))
+                    .when(!compact, |d| d.flex_wrap().px(px(12.)).py(px(7.)))
+                    .when(compact, |d| {
+                        d.h(px(PanelLayout::ROW))
+                            .px(px(8.))
+                            .line_height(relative(1.15))
+                    })
                     .bg(c.panel)
                     .when(!is_sidebar, |d| d.rounded_b(px(9.)))
                     .border_t_1()
@@ -2274,6 +2335,16 @@ impl Reader {
                                 }
                             })
                             .when(is_ocr && has_text && !is_busy, |row| {
+                                if compact {
+                                    return row.child(self.header_button(
+                                        ("ocr-translate-now", "\u{e8f2}", tr("AI 翻译")),
+                                        None,
+                                        false,
+                                        c,
+                                        |r, _, cx| r.translate_ocr_result(cx),
+                                        cx,
+                                    ));
+                                }
                                 row.child(Self::translation_action_pill(
                                     "ocr-translate-now",
                                     "AI 翻译",
@@ -2370,8 +2441,7 @@ impl Reader {
     fn result_editor_box(
         &self,
         text: &str,
-        is_sidebar: bool,
-        popup_body_max_h: Option<Pixels>,
+        layout: PanelLayout,
         c: Colors,
         window: &Window,
         cx: &Context<Self>,
@@ -2390,12 +2460,13 @@ impl Reader {
             .text_sm()
             .text_color(c.ink)
             .child(self.translation.editor.clone());
-        if is_sidebar {
-            box_div.flex_1().min_h(px(120.))
-        } else {
-            let max_h = popup_body_max_h.map_or(240., |h| (f32::from(h) - 52.).max(92.));
-            let height = estimate_popup_editor_height(text, max_h);
-            box_div.h(px(height))
+        match layout {
+            PanelLayout::Sidebar => box_div.flex_1().min_h(px(PanelLayout::EDITOR_MIN)),
+            PanelLayout::ShortSidebar { editor_min } => box_div.flex_1().min_h(editor_min),
+            PanelLayout::Popup(h) => {
+                let max_h = (f32::from(h) - 52.).max(92.);
+                box_div.h(px(estimate_popup_editor_height(text, max_h)))
+            }
         }
     }
 
@@ -2433,7 +2504,7 @@ impl Reader {
                     r.close_translation(cx);
                 }
             }))
-            .child(self.translation_panel_content(false, Some(body_max_h), c, window, cx));
+            .child(self.translation_panel_content(PanelLayout::Popup(body_max_h), c, window, cx));
 
         Some(self.translation.popup.place(anchor, view, title, popup))
     }
@@ -2498,6 +2569,8 @@ impl Reader {
             (f32::from(window.viewport_size().width) - 24.).clamp(240., 360.)
         };
 
+        let height = f32::from(window.viewport_size().height) - self.chrome_height() - top;
+        let layout = PanelLayout::sidebar(height, f32::from(window.rem_size()));
         let divider = div()
             .id("translation-sidebar-divider")
             .w(px(5.))
@@ -2555,7 +2628,7 @@ impl Reader {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .child(self.translation_panel_content(true, None, c, window, cx)),
+                    .child(self.translation_panel_content(layout, c, window, cx)),
             );
         Some(panel)
     }
@@ -2621,6 +2694,39 @@ mod tests {
         toolbar_edge,
     };
     use gpui::px;
+
+    #[test]
+    fn split_translation_reserves_readable_lines_above_the_footer_with_find_open() {
+        use super::PanelLayout;
+        use crate::ui::{footer, header, reference::ToolbarLayout, search, tabs};
+
+        for points in [8., 10., 16.] {
+            let rem = points * (96. / 72.) * (16. / 13.);
+            // FindInput uses text_sm in the result editor, plus 2 px on each edge.
+            let line = (rem * 0.875_f32 * 1.35).max(21.);
+            for pane in [240., 280., 360.] {
+                let toolbar = ToolbarLayout::for_width(pane - 1., rem, 4).height();
+                for find in [0., search::BAR_HEIGHT] {
+                    let chrome = header::HEIGHT + tabs::BAR_HEIGHT + footer::HEIGHT + find;
+                    let height = 400. - chrome - toolbar;
+                    let PanelLayout::ShortSidebar { editor_min } =
+                        PanelLayout::sidebar(height, rem)
+                    else {
+                        panic!("Expected short layout at {height} px");
+                    };
+                    assert!(editor_min >= px(line * 2. + 4.));
+                    assert!(
+                        f32::from(editor_min) + 2. * (PanelLayout::ROW + PanelLayout::INSET)
+                            <= height
+                    );
+                    assert_eq!(
+                        PanelLayout::sidebar(760. - chrome - toolbar, rem),
+                        PanelLayout::Sidebar
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn failed_requests_offer_one_retry_next_to_the_error() {

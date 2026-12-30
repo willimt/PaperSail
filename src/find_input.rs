@@ -100,6 +100,15 @@ impl FindInput {
         input
     }
 
+    // Let the surrounding panel scroll when its embedded editor reaches
+    // an edge. Floating notes still consume the wheel to keep the page still.
+    pub(crate) fn in_scroll_panel(mut self) -> Self {
+        if let Some(layout) = &mut self.multiline {
+            layout.in_scroll_panel = true;
+        }
+        self
+    }
+
     pub(crate) fn page_text(
         text: String,
         click: Option<Point<Pixels>>,
@@ -599,8 +608,8 @@ impl Render for FindInput {
                         return;
                     }
                     if let Some(layout) = &mut s.multiline {
-                        let scrolled = layout.pan(e.delta.pixel_delta(layout.line_height).y);
-                        if layout.scale_line_height && !scrolled {
+                        let scrolled = layout.pan(e.delta);
+                        if !scrolled && (layout.scale_line_height || layout.in_scroll_panel) {
                             return;
                         }
                         cx.stop_propagation();

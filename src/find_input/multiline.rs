@@ -6,6 +6,8 @@ pub(super) struct Multiline {
     lines: Vec<WrappedLine>,
     pub(super) line_height: Pixels,
     pub(super) scale_line_height: bool,
+    pub(super) in_scroll_panel: bool,
+    height: Pixels,
     pub(super) initial_click: Option<Point<Pixels>>,
     pub(super) origin: Point<Pixels>,
     pub(super) width: Pixels,
@@ -61,8 +63,31 @@ impl Multiline {
         self.follow_caret = false;
     }
 
-    pub(super) fn pan(&mut self, delta: Pixels) -> bool {
-        let next = (self.scroll - delta).clamp(px(0.), self.max_scroll);
+    fn update_scroll_range(&mut self, height: Pixels, content: Pixels) {
+        let limit = (content - height).max(px(0.));
+        // Toggling Find changes the height of an open translation. Keep
+        // its last line visible only when the reader was already at the end.
+        if self.in_scroll_panel
+            && height != self.height
+            && self.scroll > px(0.)
+            && self.scroll == self.max_scroll
+            && !self.follow_caret
+        {
+            self.scroll = limit;
+        }
+        self.height = height;
+        self.max_scroll = limit;
+    }
+
+    pub(super) fn pan(&mut self, delta: ScrollDelta) -> bool {
+        let mut distance = delta.pixel_delta(self.line_height).y;
+        if self.in_scroll_panel && !delta.precise() && self.line_height > px(0.) {
+            // A wheel notch can be three lines even when only two fit.
+            // Keep touchpad pixel deltas and fractional lines intact.
+            let page = self.line_height * (self.height / self.line_height).floor().max(1.);
+            distance = distance.clamp(-page, page);
+        }
+        let next = (self.scroll - distance).clamp(px(0.), self.max_scroll);
         if next == self.scroll {
             return false;
         }
@@ -138,7 +163,7 @@ impl FindInput {
         let content_h: Pixels = layout.lines.iter().fold(px(0.), |height, line| {
             height + line.size(layout.line_height).height
         });
-        layout.max_scroll = (content_h - bounds.size.height).max(px(0.));
+        layout.update_scroll_range(bounds.size.height, content_h);
         layout.origin = bounds.origin;
         if let Some(click) = layout.initial_click.take() {
             self.caret = self
@@ -152,7 +177,7 @@ impl FindInput {
             layout.scroll = layout
                 .scroll
                 .min(y)
-                .max(y + layout.line_height - bounds.size.height);
+                .max(y + layout.line_height - layout.height);
             layout.follow_caret = false;
         }
         layout.scroll = layout.scroll.clamp(px(0.), layout.max_scroll);
@@ -180,5 +205,54 @@ impl FindInput {
                 style.color,
             ));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Multiline;
+    use gpui::{ScrollDelta, point, px};
+
+    #[test]
+    fn resizing_the_panel_keeps_the_last_line_or_the_current_reading_position() {
+        let mut editor = Multiline {
+            in_scroll_panel: true,
+            ..Default::default()
+        };
+        editor.update_scroll_range(px(65.), px(620.));
+        assert_eq!(editor.scroll, px(0.));
+        editor.scroll = editor.max_scroll;
+        editor.update_scroll_range(px(107.), px(620.));
+        assert_eq!(editor.scroll, px(513.));
+        editor.update_scroll_range(px(65.), px(620.));
+        assert_eq!(editor.scroll, px(555.));
+        editor.scroll = px(93.);
+        editor.update_scroll_range(px(107.), px(620.));
+        assert_eq!(editor.scroll, px(93.));
+        editor.reset_scroll();
+        editor.update_scroll_range(px(65.), px(930.));
+        assert_eq!(editor.scroll, px(0.));
+    }
+
+    #[test]
+    fn a_short_embedded_editor_never_skips_a_line_on_a_wheel_notch() {
+        let mut editor = Multiline {
+            line_height: px(31.),
+            height: px(65.),
+            max_scroll: px(200.),
+            in_scroll_panel: true,
+            ..Default::default()
+        };
+        let wheel = |n| ScrollDelta::Lines(point(0., n));
+        assert!(!editor.pan(wheel(3.)));
+        assert!(editor.pan(wheel(-3.)));
+        assert_eq!(editor.scroll, px(62.));
+        assert!(editor.pan(wheel(0.5)));
+        assert_eq!(editor.scroll, px(46.5));
+        assert!(editor.pan(ScrollDelta::Pixels(point(px(0.), px(-85.)))));
+        assert_eq!(editor.scroll, px(131.5));
+        editor.in_scroll_panel = false;
+        assert!(editor.pan(wheel(3.)));
+        assert_eq!(editor.scroll, px(38.5));
     }
 }
