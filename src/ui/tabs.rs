@@ -16,6 +16,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 mod actions;
 mod groups;
+mod labels;
 mod reorder;
 mod split;
 use crate::session::TabGroup;
@@ -137,16 +138,24 @@ fn fit_tab_widths(widths: &mut [f32], strip: &[StripEntry], bar_width: f32, font
     let mut low = (tab_chrome(font_size, true) + 5. * font_size)
         .ceil()
         .max(TAB_MIN_WIDTH);
-    let mut high = TAB_MAX_WIDTH;
     if !fits(low) {
-        return;
-    }
-    while high - low > 1. {
-        let mid = ((low + high) / 2.).floor();
-        if fits(mid) {
-            low = mid;
-        } else {
-            high = mid;
+        // Even with scrolling, an extra couple of pixels should not hide
+        // an entire neighboring tab. Groups have independent fixed widths.
+        let available = overflow_tab_width(bar_width);
+        let slots = (available / low).floor();
+        if slots < 2. || strip.iter().any(|e| matches!(e, StripEntry::Group(..))) {
+            return;
+        }
+        low = (available / slots).floor();
+    } else {
+        let mut high = TAB_MAX_WIDTH;
+        while high - low > 1. {
+            let mid = ((low + high) / 2.).floor();
+            if fits(mid) {
+                low = mid;
+            } else {
+                high = mid;
+            }
         }
     }
     for (width, entry) in widths.iter_mut().zip(strip) {
@@ -371,10 +380,46 @@ struct TabBarCache {
 }
 
 struct CachedTabText {
-    name: String,
+    name: labels::StripName,
     dirty: bool,
     width: f32,
     truncated_for_width: Option<(u32, SharedString)>,
+}
+
+impl TabBarCache {
+    fn update_text(&mut self, tabs: &[DocumentTab], size: f32, measure: impl Fn(&str) -> f32) {
+        // A tab keeps its path for the lifetime of its reader. Only a change
+        // in membership can change which files need a folder hint.
+        if self.entries.len() == tabs.len()
+            && tabs.iter().all(|tab| {
+                self.entries
+                    .get(&tab.reader.entity_id().as_u64())
+                    .is_some_and(|entry| entry.dirty == tab.dirty)
+            })
+        {
+            return;
+        }
+        let mut previous = std::mem::take(&mut self.entries);
+        let names = labels::strip_names(tabs.iter().map(|tab| tab.path.as_path()));
+        for (tab, name) in tabs.iter().zip(names) {
+            let id = tab.reader.entity_id().as_u64();
+            let entry = previous
+                .remove(&id)
+                .filter(|entry| entry.name == name && entry.dirty == tab.dirty)
+                .unwrap_or_else(|| {
+                    let width = (measure(&name.text) + tab_chrome(size, tab.dirty))
+                        .ceil()
+                        .clamp(TAB_MIN_WIDTH, TAB_MAX_WIDTH);
+                    CachedTabText {
+                        name,
+                        dirty: tab.dirty,
+                        width,
+                        truncated_for_width: None,
+                    }
+                });
+            self.entries.insert(id, entry);
+        }
+    }
 }
 
 pub(crate) struct Workspace {
@@ -1294,14 +1339,6 @@ impl Workspace {
             cache.rem_bits = rem_bits;
             cache.font_family.clone_from(&reader.prefs.ui_font);
         }
-        if cache.entries.len() > self.tabs.len().saturating_add(32) {
-            let live: std::collections::HashSet<u64> = self
-                .tabs
-                .iter()
-                .map(|t| t.reader.entity_id().as_u64())
-                .collect();
-            cache.entries.retain(|k, _| live.contains(k));
-        }
         // The active label uses a heavier, sometimes wider face. Reserve the
         // larger width for both states so activation never clips the suffix.
         let mut active_font = tab_font.clone();
@@ -1314,39 +1351,15 @@ impl Workspace {
                 text,
             ))
         };
-        let tab_widths: Vec<f32> = self
-            .tabs
-            .iter()
-            .map(|tab| {
-                let id = tab.reader.entity_id().as_u64();
-                let name = tab.name();
-                if let Some(entry) = cache.entries.get(&id)
-                    && entry.name == name
-                    && entry.dirty == tab.dirty
-                {
-                    return entry.width;
-                }
-                let text_w = measure(&name);
-                let chrome = tab_chrome(f32::from(font_size), tab.dirty);
-                let width = (text_w + chrome).ceil().clamp(TAB_MIN_WIDTH, TAB_MAX_WIDTH);
-                cache.entries.insert(
-                    id,
-                    CachedTabText {
-                        name,
-                        dirty: tab.dirty,
-                        width,
-                        truncated_for_width: None,
-                    },
-                );
-                width
-            })
-            .collect();
+        cache.update_text(&self.tabs, f32::from(font_size), measure);
         let membership: Vec<_> = self.tabs.iter().map(|tab| tab.group.as_ref()).collect();
         let (strip, selected) = groups::strip(&membership, self.active);
         let mut widths: Vec<_> = strip
             .iter()
             .map(|entry| match *entry {
-                StripEntry::Tab(i) => tab_widths[i],
+                StripEntry::Tab(i) => {
+                    cache.entries[&self.tabs[i].reader.entity_id().as_u64()].width
+                }
                 StripEntry::Group(i, count) => {
                     let g = membership[i].unwrap();
                     let dirty = g.collapsed && self.tabs[i..i + count].iter().any(|t| t.dirty);
@@ -1522,14 +1535,14 @@ impl Workspace {
             let label = match &entry.truncated_for_width {
                 Some((bits, cached)) if *bits == name_width_bits => cached.clone(),
                 _ => {
-                    let truncated = tab_label(&entry.name, name_px, measure);
+                    let truncated = entry.name.fit(name_px, measure);
                     entry.truncated_for_width = Some((name_width_bits, truncated.clone()));
                     truncated
                 }
             };
             let select = handle.clone();
             let drag_owner = handle.clone();
-            let drag_name = tab.name();
+            let drag_name = entry.name.text.clone();
             let drag_font = tab_font.clone();
             let close = handle.clone();
             let middle_close = handle.clone();
@@ -1878,6 +1891,23 @@ mod tests {
             fit_tab_widths(&mut widths, &entries, budget + TAB_LIST_WIDTH, font);
             assert_eq!(widths, original);
         }
+    }
+
+    #[test]
+    fn scrollable_strip_keeps_the_next_tab_visible_at_large_font_sizes() {
+        use super::{StripEntry::Tab, fit_tab_widths, visible_tab_range};
+        let tabs = [Tab(0), Tab(1), Tab(2), Tab(3), Tab(4)];
+        let mut widths = [228.; 5];
+        // 454 px between the two arrows and the list button. Leaving
+        // titles at 228 px would put just one tab in that space.
+        fit_tab_widths(&mut widths, &tabs, 546., 20.);
+        assert_eq!(widths, [227.; 5]);
+        assert_eq!(visible_tab_range(&widths, 0, 546.), (0..2, true));
+        assert_eq!(visible_tab_range(&widths, 4, 546.), (3..5, true));
+        let mut mixed = [112., 228., 228., 220., 226.];
+        fit_tab_widths(&mut mixed, &tabs, 726., 20.);
+        assert_eq!(mixed[0], 112.);
+        assert_eq!(visible_tab_range(&mixed, 2, 726.), (1..4, true));
     }
 
     #[test]
