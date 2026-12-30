@@ -1509,7 +1509,9 @@ impl Reader {
             outline_panel::NavigationTab::Outline => self.outline_list(c, cx),
             outline_panel::NavigationTab::Bookmarks => self.bookmark_list(c, cx),
             outline_panel::NavigationTab::Pages => self.preview_list(c, cx),
-            outline_panel::NavigationTab::Annotations => self.annotations_list(c, cx),
+            outline_panel::NavigationTab::Annotations => {
+                self.annotations_list(c, width, window, cx)
+            }
         };
         div()
             .track_focus(&self.sidebar_focus)

@@ -482,23 +482,43 @@ impl Reader {
         body
     }
 
-    pub(in crate::ui) fn annotations_list(&self, c: Colors, cx: &Context<Self>) -> AnyElement {
+    pub(in crate::ui) fn annotations_list(
+        &self,
+        c: Colors,
+        width: f32,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let rows = Arc::new(self.summary_rows());
-        let mut filters = row()
-            .flex_none()
-            .p(px(2.))
-            .gap(px(2.))
-            .bg(c.canvas)
-            .rounded(px(7.));
-        for (i, (id, label)) in [
+        let available = width - 17.; // Sidebar padding and divider.
+        let mut medium = font(self.prefs.ui_font.clone());
+        medium.weight = FontWeight::MEDIUM;
+        let measure = |text: &str, size: f32| {
+            tabs::text_width(window, &medium, window.rem_size() * (size / 16.), text).ceil()
+        };
+        let actions = [
             ("sum-all", tr("全部")),
             ("sum-marks", tr("标记")),
             ("sum-notes", tr("便签")),
             ("sum-graphics", tr("图文")),
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        ];
+        // Keep short and long translations on one row when possible. At large
+        // sizes a two-by-two layout lets both languages retain whole labels.
+        let stacked = actions
+            .iter()
+            .map(|(_, label)| measure(label, 11.) + 8.)
+            .sum::<f32>()
+            + 10.
+            > available;
+        let mut filters = row()
+            .w_full()
+            .flex_none()
+            .flex_wrap()
+            .p(px(2.))
+            .gap(px(2.))
+            .bg(c.canvas)
+            .rounded(px(7.));
+        for (i, (id, label)) in actions.into_iter().enumerate() {
             let active = self.markup.filter == i as u8;
             filters = filters.child(
                 self.button(
@@ -515,10 +535,10 @@ impl Reader {
                     },
                     cx,
                 )
-                .flex_1()
-                .min_w_0()
-                .px(px(2.))
-                .h(px(22.))
+                .flex_grow()
+                .when(stacked, |s| s.w(relative(0.48)))
+                .px(px(3.))
+                .h(px(24.).max(window.rem_size() + px(2.)))
                 .rounded(px(5.))
                 .text_size(gpui::rems(11. / 16.))
                 .when(active, |s| {
@@ -612,6 +632,7 @@ impl Reader {
                             row()
                                 .id(("summary-item", i))
                                 .tab_index(0)
+                                .gap(px(7.))
                                 .w_full()
                                 .h(px(32.))
                                 .min_h(rems(1.55))
@@ -629,9 +650,7 @@ impl Reader {
                                     div()
                                         .min_w_0()
                                         .flex_1()
-                                        .truncate()
-                                        .text_size(gpui::rems(12. / 16.))
-                                        .child(preview),
+                                        .child(file_labels::excerpt(preview, 12.)),
                                 )
                                 .child(
                                     div()
@@ -668,6 +687,8 @@ impl Reader {
         } else {
             crate::tr_format!("{} 条批注", "Annotations: {}", rows.len())
         };
+        let show_export_label =
+            measure(&status, 11.) + measure(tr("导出摘要"), 12.) + 50. <= available;
         let mut footer = row()
             .flex_none()
             .py(px(6.))
@@ -683,7 +704,7 @@ impl Reader {
         if self.markup.scanned == self.count && !rows.is_empty() {
             footer = footer.child(self.header_button(
                 ("summary-save", "\u{e74e}", tr("导出当前列表为文本")),
-                Some(tr("导出摘要")),
+                show_export_label.then(|| tr("导出摘要")),
                 false,
                 c,
                 |r, _, cx| r.export_summary(cx),

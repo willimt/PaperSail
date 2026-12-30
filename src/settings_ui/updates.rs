@@ -15,6 +15,7 @@ use std::{
 };
 
 struct OfferNotes {
+    scroll: gpui::ScrollHandle,
     version: String,
     published_at: Option<String>,
     notes: Option<String>,
@@ -25,6 +26,7 @@ struct OfferNotes {
 impl OfferNotes {
     fn from_offer(offer: &update::AvailableUpdate) -> Self {
         Self {
+            scroll: gpui::ScrollHandle::new(),
             version: offer.version().to_owned(),
             published_at: offer.published_at().map(str::to_owned),
             notes: offer.notes().map(str::to_owned),
@@ -571,6 +573,23 @@ fn format_asset_size(bytes: u64) -> String {
     }
 }
 
+// Our tagged notes have two language sections. Keep arbitrary feeds intact
+// and put the matching section first without hiding the other language.
+fn release_note_sections(notes: &str, language: Language) -> [&str; 2] {
+    if language.is_english()
+        && notes.lines().next() == Some("## 中文")
+        && let Some(offset) = notes.find("\n## English")
+    {
+        let (zh, en) = notes.split_at(offset + 1);
+        if en.lines().next() == Some("## English")
+            && notes.lines().filter(|line| line.starts_with("## ")).count() == 2
+        {
+            return [en, zh.trim_end()];
+        }
+    }
+    [notes, ""]
+}
+
 fn release_notes_card(meta: &OfferNotes, c: Colors) -> Div {
     let mut header = div()
         .w_full()
@@ -591,14 +610,14 @@ fn release_notes_card(meta: &OfferNotes, c: Colors) -> Div {
         .min_w_0()
         .child(
             div()
-                .text_size(gpui::rems(13. / 16.))
+                .text_size(BODY)
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(format!("v{}", meta.version)),
         );
     if let Some(date) = &meta.published_at {
         title_row = title_row.child(
             div()
-                .text_size(gpui::rems(12. / 16.))
+                .text_size(LABEL)
                 .text_color(rgb(c.muted))
                 .child(date.clone()),
         );
@@ -606,7 +625,7 @@ fn release_notes_card(meta: &OfferNotes, c: Colors) -> Div {
     if let Some(size) = meta.asset_size {
         title_row = title_row.child(
             div()
-                .text_size(gpui::rems(12. / 16.))
+                .text_size(LABEL)
                 .text_color(rgb(c.muted))
                 .child(format_asset_size(size)),
         );
@@ -617,7 +636,7 @@ fn release_notes_card(meta: &OfferNotes, c: Colors) -> Div {
         header = header.child(
             div()
                 .id("open-release-page")
-                .text_size(gpui::rems(12. / 16.))
+                .text_size(LABEL)
                 .text_color(rgb(c.accent))
                 .cursor_pointer()
                 .hover(|d| d.underline())
@@ -630,19 +649,20 @@ fn release_notes_card(meta: &OfferNotes, c: Colors) -> Div {
         .id("update-release-notes")
         .w_full()
         .max_h(px(220.))
-        .overflow_y_scroll()
+        .pr(px(12.))
         .pt(px(8.))
         .flex()
         .flex_col()
         .gap(px(4.))
-        .text_size(gpui::rems(12. / 16.));
+        .text_size(LABEL);
 
     match meta.notes.as_deref().map(str::trim) {
         Some(notes) if !notes.is_empty() => {
-            for raw_line in notes.lines() {
+            let sections = release_note_sections(notes, crate::i18n::language());
+            for raw_line in sections.into_iter().flat_map(str::lines) {
                 let line = raw_line.trim();
                 if line.is_empty() {
-                    body = body.child(div().h(px(4.)));
+                    body = body.child(div().flex_none().h(px(4.)));
                     continue;
                 }
                 if let Some(heading) = line
@@ -652,6 +672,7 @@ fn release_notes_card(meta: &OfferNotes, c: Colors) -> Div {
                 {
                     body = body.child(
                         div()
+                            .flex_none()
                             .pt(px(3.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(c.text))
@@ -662,6 +683,7 @@ fn release_notes_card(meta: &OfferNotes, c: Colors) -> Div {
                 {
                     body = body.child(
                         div()
+                            .flex_none()
                             .flex()
                             .items_start()
                             .gap(px(6.))
@@ -670,7 +692,12 @@ fn release_notes_card(meta: &OfferNotes, c: Colors) -> Div {
                             .child(div().flex_1().min_w_0().child(item.trim().to_owned())),
                     );
                 } else {
-                    body = body.child(div().text_color(rgb(c.text)).child(line.to_owned()));
+                    body = body.child(
+                        div()
+                            .flex_none()
+                            .text_color(rgb(c.text))
+                            .child(line.to_owned()),
+                    );
                 }
             }
         }
@@ -695,7 +722,12 @@ fn release_notes_card(meta: &OfferNotes, c: Colors) -> Div {
         .flex()
         .flex_col()
         .child(header)
-        .child(body)
+        .child(ScrollBar::auto_height(
+            "update-notes-scrollbar",
+            &meta.scroll,
+            rgb(c.muted),
+            body,
+        ))
 }
 
 pub(super) fn section(c: Colors, auto_check: bool, window: &Window, cx: &Context<Reader>) -> Div {
@@ -728,7 +760,7 @@ pub(super) fn section(c: Colors, auto_check: bool, window: &Window, cx: &Context
             div()
                 .pt_3()
                 .pb_1()
-                .text_size(gpui::rems(13. / 16.))
+                .text_size(BODY)
                 .font_weight(FontWeight::MEDIUM)
                 .child(tr("更新清单地址")),
         )
@@ -740,7 +772,7 @@ pub(super) fn section(c: Colors, auto_check: bool, window: &Window, cx: &Context
                 .border_1()
                 .rounded(px(4.))
                 .border_color(rgb(if input_focused { c.accent } else { c.line }))
-                .text_size(gpui::rems(13. / 16.))
+                .text_size(BODY)
                 .child(s.url.clone()),
         );
     let check = center.clone();
@@ -871,7 +903,7 @@ pub(super) fn section(c: Colors, auto_check: bool, window: &Window, cx: &Context
                 .w_full()
                 .flex_none()
                 .min_w_0()
-                .text_size(gpui::rems(12. / 16.))
+                .text_size(LABEL)
                 .text_color(rgb(c.muted))
                 .child(message),
         );
@@ -913,6 +945,36 @@ pub(super) fn licenses(c: Colors, cx: &Context<Reader>) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bilingual_notes_start_in_the_interface_language() {
+        for eol in ["\n", "\r\n"] {
+            let zh = format!("## 中文{eol}- 上手练习");
+            let en = format!("## English{eol}- Sample PDF");
+            let notes = format!("{zh}{eol}{eol}{en}");
+            assert_eq!(
+                release_note_sections(&notes, Language::En),
+                [en.as_str(), zh.as_str()]
+            );
+            assert_eq!(
+                release_note_sections(&notes, Language::ZhCn),
+                [notes.as_str(), ""]
+            );
+        }
+    }
+
+    #[test]
+    fn other_release_note_formats_keep_their_order() {
+        for notes in [
+            "Release notes",
+            "## 中文\n- 练习",
+            "## 中文\n## English summary",
+            "## 中文\n## English\n## Changes",
+            "# Welcome\n## 中文\n## English",
+        ] {
+            assert_eq!(release_note_sections(notes, Language::En), [notes, ""]);
+        }
+    }
 
     #[test]
     fn periodic_check_waits_only_for_the_remaining_interval() {

@@ -1,6 +1,7 @@
 use super::tabs;
 use gpui::{prelude::*, *};
 use std::path::{Path, is_separator};
+use unicode_segmentation::UnicodeSegmentation;
 
 // Fit the label after layout, when the width left by page counts and actions
 // is known. GPUI 0.2.2's line_clamp + text_ellipsis can reuse an already
@@ -34,6 +35,37 @@ fn fitted_line(
             .w_full()
             .h(rems(1.3 * size / 16.)),
         )
+}
+
+// Prose previews need a visible end marker. A hard clip in the middle of
+// a number can change the meaning of a note next to the page column.
+fn excerpt_label(text: &str, width: f32, mut measure: impl FnMut(&str) -> f32) -> SharedString {
+    if measure(text) <= width {
+        return text.to_owned().into();
+    }
+    if measure("…") > width {
+        return SharedString::default();
+    }
+    let starts: Vec<_> = text.grapheme_indices(true).map(|(i, _)| i).collect();
+    let mut result = String::from("…");
+    let (mut low, mut high) = (0, starts.len());
+    while low + 1 < high {
+        let mid = (low + high) / 2;
+        let candidate = format!("{}…", text[..starts[mid]].trim_end());
+        if measure(&candidate) <= width {
+            low = mid;
+            result = candidate;
+        } else {
+            high = mid;
+        }
+    }
+    result.into()
+}
+
+pub(super) fn excerpt(text: String, size: f32) -> Div {
+    fitted_line(size, move |width, measure| {
+        excerpt_label(&text, width, measure)
+    })
 }
 
 fn directory_label(
@@ -97,8 +129,21 @@ pub(crate) fn file_details(path: &Path, muted: Hsla) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::directory_label;
+    use super::{directory_label, excerpt_label};
     use unicode_segmentation::UnicodeSegmentation;
+
+    #[test]
+    fn excerpts_mark_clipped_text_and_keep_graphemes_whole() {
+        let fit = |s: &str, width| excerpt_label(s, width, |t| t.graphemes(true).count() as f32);
+        assert_eq!(
+            fit("14 pages in 20 minutes", 14.).as_ref(),
+            "14 pages in 2…"
+        );
+        assert_eq!(fit("14 pages", 8.).as_ref(), "14 pages");
+        assert_eq!(fit("14 pages", 4.).as_ref(), "14…");
+        assert_eq!(fit("名e\u{301}👩‍💻备注", 4.).as_ref(), "名e\u{301}👩‍💻…");
+        assert_eq!(fit("文", 0.).as_ref(), "");
+    }
 
     #[test]
     fn directory_labels_preserve_roots_and_prefer_complete_folders() {

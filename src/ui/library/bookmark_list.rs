@@ -370,7 +370,12 @@ impl Reader {
         .hover(move |s| s.bg(c.canvas))
         .focus(move |s| s.bg(c.selected).border_color(c.accent))
         .child(header::symbol("\u{e8a4}", 12., c.accent))
-        .child(div().min_w_0().flex_1().truncate().child(label.clone()))
+        .child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .child(file_labels::excerpt(label.clone(), 13.)),
+        )
         .when(mark.title.is_some(), |d| {
             d.child(
                 div()
