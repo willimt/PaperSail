@@ -1,5 +1,5 @@
 use super::*;
-use crate::ui::{commands, header};
+use crate::ui::{commands, file_labels, header};
 
 pub(super) struct TabList {
     selected: usize,
@@ -87,7 +87,7 @@ impl Workspace {
         &self,
         i: usize,
         selected: bool,
-        size: Size<Pixels>,
+        row_height: Pixels,
         c: Colors,
         w: &Window,
         cx: &Context<Self>,
@@ -103,25 +103,10 @@ impl Workspace {
             || tab.tooltip(),
             |g| format!("{} · {} · {}", tr("标签组"), g.name, tab.tooltip()),
         );
-        // The heading gets the entire first line. Place the group next to
-        // the directory so its name never displaces a revision suffix.
-        let rem = w.rem_size();
-        let font = font(self.current().read(cx).prefs.ui_font.clone());
-        let available = size.width
-            - rem * 2.7
-            - px(12.)
-            - if tab.dirty {
-                rem * 0.5 + px(6.)
-            } else {
-                px(0.)
-            };
-        let title = tab_label(&tab.name(), f32::from(available), |s| {
-            text_width(w, &font, rem * (13. / 16.), s)
-        });
         div()
             .id(("open-tab", target.as_u64()))
             .w_full()
-            .h(size.height)
+            .h(row_height)
             .flex()
             .items_center()
             .gap_2()
@@ -141,25 +126,29 @@ impl Workspace {
                     .flex()
                     .flex_col()
                     .line_height(relative(1.35))
-                    .child(
-                        div()
-                            .w_full()
-                            .truncate()
-                            .text_size(rems(13. / 16.))
-                            .child(title),
-                    )
+                    // Fit once, after the scrollbar, icon and dirty dot take their space.
+                    .child(file_labels::title(tab.name(), 13.))
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap_2()
                             .child(
-                                div().flex_1().min_w_0().children(
-                                    crate::ui::file_labels::directory_line(&tab.path, muted),
-                                ),
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .children(file_labels::directory_line(&tab.path, muted)),
                             )
                             .when_some(tab.group.as_ref(), |d, g| {
                                 let color = groups::color(g);
+                                // Short names hug the text. Fit long ones inside
+                                // the badge only after its width is constrained.
+                                let natural = text_width(
+                                    w,
+                                    &w.text_style().font(),
+                                    w.rem_size() * (11. / 16.),
+                                    &g.name,
+                                );
                                 d.child(
                                     div()
                                         .max_w(relative(0.34))
@@ -174,11 +163,9 @@ impl Workspace {
                                             div().size(px(6.)).flex_none().rounded_full().bg(color),
                                         )
                                         .child(
-                                            div()
-                                                .min_w_0()
-                                                .truncate()
-                                                .text_size(rems(11. / 16.))
-                                                .child(g.name.clone()),
+                                            file_labels::excerpt(g.name.clone(), 11.)
+                                                .w(px(natural.ceil()))
+                                                .min_w_0(),
                                         ),
                                 )
                             }),
@@ -227,7 +214,7 @@ impl Workspace {
             self.tabs.len(),
             cx.processor(move |ws, range: std::ops::Range<usize>, w, cx| {
                 range
-                    .map(|i| ws.tab_list_row(i, i == selected, size(width, row_height), c, w, cx))
+                    .map(|i| ws.tab_list_row(i, i == selected, row_height, c, w, cx))
                     .collect()
             }),
         )
@@ -279,18 +266,16 @@ impl Workspace {
                         .text_color(c.muted)
                         .child(format!("{} ({})", tr("所有标签页"), self.tabs.len())),
                 )
-                .child(
-                    div()
-                        .relative()
-                        .p(px(4.))
-                        .when(self.tabs.len() > layout.visible, |d| d.pr(px(12.)))
-                        .child(rows)
-                        .child(crate::ui::ScrollBar::for_list(
+                .child(div().relative().p(px(4.)).child(rows).when(
+                    self.tabs.len() > layout.visible,
+                    |d| {
+                        d.pr(px(12.)).child(crate::ui::ScrollBar::for_list(
                             "tabs-scrollbar",
                             &list.scroll,
                             c.muted,
-                        )),
-                ),
+                        ))
+                    },
+                )),
         )
     }
 }
