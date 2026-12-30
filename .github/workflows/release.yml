@@ -31,7 +31,35 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+
+      - name: Validate tag, version and release notes
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = if ($env:INPUT_TAG) { $env:INPUT_TAG } else { $env:GITHUB_REF_NAME }
+          if ($tag -cnotmatch '^v(\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?)$') {
+            throw "Expected a semantic version tag (e.g. v1.6.0). Found '$tag'."
+          }
+          $version = $Matches[1]
+          $isPrerelease = $version -match '-'
+          $cargo = Get-Content -LiteralPath Cargo.toml -Raw
+          $cargoVersion = [regex]::Match($cargo, '(?ms)^\[package\]\s+.*?^version\s*=\s*"([^"]+)"').Groups[1].Value
+          if ($cargoVersion -cne $version) {
+            throw "Tag version '$version' does not match Cargo.toml version '$cargoVersion'."
+          }
+          $notesFile = "docs/releases/$tag.md"
+          if ((Test-Path -LiteralPath $notesFile -PathType Leaf) -and
+              ![string]::IsNullOrWhiteSpace((Get-Content -LiteralPath $notesFile -Encoding utf8 -Raw))) {
+            "NOTES_FILE=$notesFile" >> $env:GITHUB_OUTPUT
+          } elseif (!$isPrerelease) {
+            throw "Stable releases need non-empty notes in $notesFile."
+          }
+          "RELEASE_TAG=$tag" >> $env:GITHUB_OUTPUT
+          "RELEASE_VERSION=$version" >> $env:GITHUB_OUTPUT
+          "IS_PRERELEASE=$($isPrerelease.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -57,27 +85,6 @@ jobs:
           if ($needsUpgrade) {
             choco upgrade innosetup --yes --no-progress
           }
-
-      - name: Validate tag and version
-        id: meta
-        env:
-          INPUT_TAG: ${{ inputs.tag }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $tag = if ($env:INPUT_TAG) { $env:INPUT_TAG } else { $env:GITHUB_REF_NAME }
-          if ($tag -notmatch '^v(\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?)$') {
-            throw "Expected a semantic version tag (e.g. v1.6.0). Found '$tag'."
-          }
-          $version = $Matches[1]
-          $isPrerelease = $version -match '-'
-          $cargo = Get-Content -LiteralPath Cargo.toml -Raw
-          $cargoVersion = [regex]::Match($cargo, '(?ms)^\[package\]\s+.*?^version\s*=\s*"([^"]+)"').Groups[1].Value
-          if ($cargoVersion -cne $version) {
-            throw "Tag version '$version' does not match Cargo.toml version '$cargoVersion'."
-          }
-          "RELEASE_TAG=$tag" >> $env:GITHUB_OUTPUT
-          "RELEASE_VERSION=$version" >> $env:GITHUB_OUTPUT
-          "IS_PRERELEASE=$($isPrerelease.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
 
       - name: Verify update signing keys
         if: ${{ steps.meta.outputs.IS_PRERELEASE != 'true' }}
@@ -131,6 +138,7 @@ jobs:
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          NOTES_FILE: ${{ steps.meta.outputs.NOTES_FILE }}
         run: |
           $ErrorActionPreference = 'Stop'
           $tag = '${{ steps.meta.outputs.RELEASE_TAG }}'
@@ -145,7 +153,14 @@ jobs:
           if ($exists) {
             gh release upload $tag $zip $setup --repo $env:GITHUB_REPOSITORY --clobber
           } else {
-            $releaseArgs = @('release', 'create', $tag, $zip, $setup, '--repo', $env:GITHUB_REPOSITORY, '--title', "PaperSail $tag", '--generate-notes')
+            $releaseArgs = @('release', 'create', $tag, $zip, $setup, '--repo', $env:GITHUB_REPOSITORY, '--title', "PaperSail $tag", '--verify-tag')
+            if ($env:NOTES_FILE) {
+              $releaseArgs += @('--notes-file', $env:NOTES_FILE)
+            } elseif ($isPrerelease) {
+              $releaseArgs += '--generate-notes'
+            } else {
+              throw 'Missing validated release notes.'
+            }
             if ($isPrerelease) { $releaseArgs += '--prerelease' }
             & gh @releaseArgs
           }
@@ -161,7 +176,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.release.outputs.release_tag }}
+          ref: refs/tags/${{ needs.release.outputs.release_tag }}
 
       - name: Publish portable update feed
         shell: pwsh
@@ -216,21 +231,8 @@ jobs:
             $feedArgs.SigningKeyBase64 = $env:UPDATE_SIGNING_KEY
             $feedArgs.RequireSignature = $true
           }
-          try {
-            $metaJson = gh release view $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --json body,publishedAt
-            if ($LASTEXITCODE -eq 0 -and ![string]::IsNullOrWhiteSpace($metaJson)) {
-              $meta = $metaJson | ConvertFrom-Json
-              if (![string]::IsNullOrWhiteSpace($meta.body)) {
-                $feedArgs.ReleaseNotes = $meta.body
-              }
-              if (![string]::IsNullOrWhiteSpace($meta.publishedAt) -and $meta.publishedAt.Length -ge 10) {
-                $feedArgs.PublishedAt = $meta.publishedAt.Substring(0, 10)
-              }
-            }
-          } catch {
-            Write-Output "::warning::Could not fetch release notes for $($env:RELEASE_TAG): $_"
-          }
-          ./scripts/build-update-feed.ps1 @feedArgs
+          $metadata = ./scripts/get-release-metadata.ps1 -Tag $env:RELEASE_TAG -Repository $env:GITHUB_REPOSITORY
+          ./scripts/build-update-feed.ps1 @feedArgs @metadata
           git -C $site config user.name 'github-actions[bot]'
           git -C $site config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git -C $site add -A -- .gitattributes papersail.json* folioferry.json* manifest.json* blocks
@@ -251,7 +253,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.release.outputs.release_tag }}
+          ref: refs/tags/${{ needs.release.outputs.release_tag }}
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -297,7 +299,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.release.outputs.release_tag }}
+          ref: refs/tags/${{ needs.release.outputs.release_tag }}
 
       - name: Install Linux build dependencies
         run: |

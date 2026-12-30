@@ -20,7 +20,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: refs/tags/${{ inputs.tag || github.event.release.tag_name }}
       - name: Build and publish the feed from the released portable package
         shell: pwsh
         env:
@@ -73,21 +73,8 @@ jobs:
             $feedArgs.SigningKeyBase64 = $env:UPDATE_SIGNING_KEY
             $feedArgs.RequireSignature = $true
           }
-          try {
-            $metaJson = gh release view $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --json body,publishedAt
-            if ($LASTEXITCODE -eq 0 -and ![string]::IsNullOrWhiteSpace($metaJson)) {
-              $meta = $metaJson | ConvertFrom-Json
-              if (![string]::IsNullOrWhiteSpace($meta.body)) {
-                $feedArgs.ReleaseNotes = $meta.body
-              }
-              if (![string]::IsNullOrWhiteSpace($meta.publishedAt) -and $meta.publishedAt.Length -ge 10) {
-                $feedArgs.PublishedAt = $meta.publishedAt.Substring(0, 10)
-              }
-            }
-          } catch {
-            Write-Output "::warning::Could not fetch release notes for $($env:RELEASE_TAG): $_"
-          }
-          ./scripts/build-update-feed.ps1 @feedArgs
+          $metadata = ./scripts/get-release-metadata.ps1 -Tag $env:RELEASE_TAG -Repository $env:GITHUB_REPOSITORY
+          ./scripts/build-update-feed.ps1 @feedArgs @metadata
           git -C $site config user.name 'github-actions[bot]'
           git -C $site config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git -C $site add -A -- .gitattributes papersail.json* folioferry.json* manifest.json* blocks

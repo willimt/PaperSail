@@ -21,6 +21,14 @@ if (!$Version) {
     $Version = [regex]::Match($cargo,'(?ms)^\[package\]\s+.*?^version\s*=\s*"([^"]+)"').Groups[1].Value
 }
 if ($Version -notmatch '^\d+\.\d+\.\d+(-[0-9a-zA-Z.-]+)?$') {throw 'Provide a valid release version.'}
+# Use the notes from the matching tag when building offline or when the
+# release service has returned an empty body.
+if ([string]::IsNullOrWhiteSpace($ReleaseNotes)) {
+    $notesPath = Join-Path $PSScriptRoot "../docs/releases/v$Version.md"
+    if (Test-Path -LiteralPath $notesPath -PathType Leaf) {
+        $ReleaseNotes = Get-Content -LiteralPath $notesPath -Encoding UTF8 -Raw
+    }
+}
 if (!$PortableDirectory) {
     $PortableDirectory = Join-Path $PSScriptRoot "../dist/$Version/PaperSail"
     if (!(Test-Path -LiteralPath $PortableDirectory)) {
