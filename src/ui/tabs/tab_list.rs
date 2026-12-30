@@ -27,6 +27,23 @@ impl TabListLayout {
             visible,
         }
     }
+
+    // Compare the last painted rows with the new viewport. A wheel scroll
+    // may already have taken the selection off screen; leave it there.
+    fn clips_selection(
+        &self,
+        selected: usize,
+        old_height: Pixels,
+        old_row: Pixels,
+        offset_y: Pixels,
+    ) -> bool {
+        if old_row <= px(0.) || (old_height / old_row).round() as usize <= self.visible {
+            return false;
+        }
+        let old_top = old_row * selected + offset_y;
+        let new_bottom = self.row * (selected + 1) + offset_y;
+        old_top < old_height && old_top + old_row > px(0.) && new_bottom > self.row * self.visible
+    }
 }
 
 impl Workspace {
@@ -209,6 +226,21 @@ impl Workspace {
         let row_height = layout.row;
         let height = row_height * self.tabs.len().min(layout.visible);
         let selected = list.selected;
+        let keep_selected = {
+            let state = list.scroll.0.borrow();
+            state.deferred_scroll_to_item.is_none()
+                && state.last_item_size.is_some_and(|size| {
+                    layout.clips_selection(
+                        selected,
+                        size.item.height,
+                        size.contents.height / self.tabs.len().max(1) as f32,
+                        state.base_handle.offset().y,
+                    )
+                })
+        };
+        if keep_selected {
+            list.scroll.scroll_to_item(selected, ScrollStrategy::Bottom);
+        }
         let rows = uniform_list(
             "open-tab-rows",
             self.tabs.len(),
@@ -283,6 +315,27 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::{TabListLayout, px};
+
+    #[test]
+    fn shrinking_rows_follows_a_visible_selection_without_undoing_wheel_scrolls() {
+        let short = TabListLayout::new(px(400.), px(26.26), px(72.));
+        let row = short.row;
+        let clips = |selected, rows: usize, offset: f32| {
+            short.clips_selection(selected, row * rows, row, -row * offset)
+        };
+        assert_eq!(short.visible, 3);
+        assert!(clips(7, 8, 0.));
+        assert!(clips(5, 5, 1.));
+        assert!(clips(5, 5, 2.5));
+        assert!(!clips(5, 5, 3.));
+        assert!(!clips(2, 8, 0.));
+        // End, then wheel toward the start. The selection was already
+        // outside the viewport before it shrank or repainted.
+        assert!(!clips(7, 5, 1.));
+        assert!(!clips(7, 3, 0.));
+        assert!(!clips(7, 2, 0.));
+        assert!(!clips(1, 5, 2.));
+    }
 
     #[test]
     fn page_keys_cover_exactly_the_rows_shown_in_the_tab_list() {
