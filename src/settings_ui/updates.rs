@@ -710,6 +710,18 @@ fn release_notes_card(meta: &OfferNotes, c: Colors) -> Div {
         }
     }
 
+    // GPUI scrolls every ancestor under the pointer. Hand the wheel back to
+    // Settings only at the ends of the notes, or when they fit without scrolling.
+    let scroll = meta.scroll.clone();
+    let previous = scroll.offset().y;
+    let notes = ScrollBar::auto_height("update-notes-scrollbar", &scroll, rgb(c.muted), body)
+        .on_scroll_wheel(move |_, _, cx| {
+            let bottom = -scroll.max_offset().height;
+            if previous.clamp(bottom, px(0.)) != scroll.offset().y.clamp(bottom, px(0.)) {
+                cx.stop_propagation();
+            }
+        });
+
     div()
         .mt(px(10.))
         .w_full()
@@ -722,12 +734,7 @@ fn release_notes_card(meta: &OfferNotes, c: Colors) -> Div {
         .flex()
         .flex_col()
         .child(header)
-        .child(ScrollBar::auto_height(
-            "update-notes-scrollbar",
-            &meta.scroll,
-            rgb(c.muted),
-            body,
-        ))
+        .child(notes)
 }
 
 pub(super) fn section(c: Colors, auto_check: bool, window: &Window, cx: &Context<Reader>) -> Div {
