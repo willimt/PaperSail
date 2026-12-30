@@ -3,7 +3,7 @@ title: PaperSail 上手练习
 subtitle: 用一张共读记录表，练习查找、对照和批注
 organization: PDF 阅读与批注
 author: PaperSail
-version: 1.10.0
+version: 1.10.1
 date: 2026-12
 lang: zh
 cover: true

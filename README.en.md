@@ -1,4 +1,4 @@
-# <img src="assets/icons/PaperSail.png" width="36" alt="Paper boat icon" /> PaperSail [![v1.10.0](https://img.shields.io/badge/v1.10.0-276458?style=flat-square)](docs/releases/v1.10.0.md)
+# <img src="assets/icons/PaperSail.png" width="36" alt="Paper boat icon" /> PaperSail [![v1.10.1](https://img.shields.io/badge/v1.10.1-276458?style=flat-square)](docs/releases/v1.10.1.md)
 
 [简体中文](README.md) · **English**　 [User guide](docs/guide.en.md) · [Build and test](docs/README.en.md) · [All releases](https://github.com/willimt/PaperSail/releases)
 
@@ -41,7 +41,7 @@ Choose **Open sample Markdown** in the command palette, then select **Modern Tec
 | Platform | Installation |
 | --- | --- |
 | Windows 10 / 11 x64 | Run the installer or extract the entire ZIP and open `PaperSail.exe`. Keep the libraries, dictionaries and tools alongside it. |
-| macOS 12 or later | Open the DMG for your chip and drag `PaperSail.app` to Applications. Archives are also available for [Apple Silicon](https://github.com/willimt/PaperSail/releases/latest/download/PaperSail-macos-arm64.tar.gz) and [Intel](https://github.com/willimt/PaperSail/releases/latest/download/PaperSail-macos-x64.tar.gz). |
+| macOS 13.0 or later | Open the DMG for your chip and drag `PaperSail.app` to Applications. Archives are also available for [Apple Silicon](https://github.com/willimt/PaperSail/releases/latest/download/PaperSail-macos-arm64.tar.gz) and [Intel](https://github.com/willimt/PaperSail/releases/latest/download/PaperSail-macos-x64.tar.gz). |
 | Linux x64 / ARM64 | Extract the archive, enter the `PaperSail` folder and run `./papersail`. X11 and Wayland are supported. For local OCR, install Tesseract and the language packs you need. |
 
 Reading PDFs and previewing the built-in templates work without Typst. You can install Typst from the converter to export PDFs. Rendering Mermaid diagrams also requires a local Chrome, Edge, Brave or Chromium browser.

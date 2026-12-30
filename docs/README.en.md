@@ -106,6 +106,8 @@ The [portable script](../scripts/build-portable.ps1) packages the executable, PD
 
 On macOS run [package-macos.sh](../scripts/package-macos.sh). On Linux run [package-linux.sh](../scripts/package-linux.sh). They default to the host architecture. For a different target use `--target` with a Rust target triple and matching toolchain and PDFium. Keep build caches, downloaded libraries and packages out of Git as specified in [.gitignore](../.gitignore).
 
+On macOS, the [packaging check](../scripts/check-macos-version.py) uses the Python 3 standard library to read the deployment targets of the executable and PDFium in the app bundle. Packaging stops before signing if either target exceeds `LSMinimumSystemVersion` in [Info.plist](../packaging/macos/Info.plist). When upgrading PDFium, check both architectures and update the system requirements on both home pages.
+
 ## Releases and update feeds
 
 1. Update the package in [Cargo.toml](../Cargo.toml) and [Cargo.lock](../Cargo.lock), the four-part [Windows manifest](../packaging/windows/AppxManifest.xml) version, both home pages and both practice files. Regenerate the PDFs before rebuilding. Check fresh and existing practice copies.

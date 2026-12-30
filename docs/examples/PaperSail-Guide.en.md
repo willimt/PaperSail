@@ -3,7 +3,7 @@ title: PaperSail Field Guide
 subtitle: Find a clue, compare the numbers and mark your answer
 organization: Reading and annotation
 author: PaperSail
-version: 1.10.0
+version: 1.10.1
 date: 2026-12
 lang: en
 cover: true

@@ -149,4 +149,4 @@ On all three platforms, switch tabs with `Ctrl+Tab` and `Ctrl+Shift+Tab`. Move t
 - Connection tests, translation, AI vision, update checks and downloads, Typst downloads and remote images contact the relevant services. Check the chosen endpoint, engine and remote resources before processing sensitive files.
 - Under **Updates & About**, turn off periodic checks, read release notes or skip a version. Windows installer and portable builds support block updates and can restart once ready. The official source on macOS and Linux offers release details and download links. See the [maintenance guide](README.en.md#releases-and-update-feeds) for build-time signature options.
 
-[Back to downloads](../README.en.md) · [What changed in this version](releases/v1.10.0.md)
+[Back to downloads](../README.en.md) · [What changed in this version](releases/v1.10.1.md)

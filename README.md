@@ -1,4 +1,4 @@
-# <img src="assets/icons/PaperSail.png" width="36" alt="纸船图标" /> PaperSail [![v1.10.0](https://img.shields.io/badge/v1.10.0-276458?style=flat-square)](docs/releases/v1.10.0.md)
+# <img src="assets/icons/PaperSail.png" width="36" alt="纸船图标" /> PaperSail [![v1.10.1](https://img.shields.io/badge/v1.10.1-276458?style=flat-square)](docs/releases/v1.10.1.md)
 
 **简体中文** · [English](README.en.md)　 [使用手册](docs/guide.md) · [构建与测试](docs/README.md) · [全部版本](https://github.com/willimt/PaperSail/releases)
 
@@ -41,7 +41,7 @@ PaperSail 是一款原生桌面 PDF 阅读器。把表格固定在右侧，一�
 | 平台 | 安装方式 |
 | --- | --- |
 | Windows 10 / 11 x64 | 运行安装程序，或完整解压 ZIP 后启动 `PaperSail.exe`。保留随包的运行库、词典与工具目录。 |
-| macOS 12 及以上 | 按芯片选择 DMG，将 `PaperSail.app` 拖入「应用程序」。另提供 [Apple Silicon 归档](https://github.com/willimt/PaperSail/releases/latest/download/PaperSail-macos-arm64.tar.gz) 和 [Intel 归档](https://github.com/willimt/PaperSail/releases/latest/download/PaperSail-macos-x64.tar.gz)。 |
+| macOS 13.0 及以上 | 按芯片选择 DMG，将 `PaperSail.app` 拖入「应用程序」。另提供 [Apple Silicon 归档](https://github.com/willimt/PaperSail/releases/latest/download/PaperSail-macos-arm64.tar.gz) 和 [Intel 归档](https://github.com/willimt/PaperSail/releases/latest/download/PaperSail-macos-x64.tar.gz)。 |
 | Linux x64 / ARM64 | 解压后进入 `PaperSail` 目录，运行 `./papersail`。支持 X11 和 Wayland。本机 OCR 需安装 Tesseract 和对应语言包。 |
 
 阅读 PDF 和预览内置模板无需 Typst。导出 PDF 时可以在转换窗口安装 Typst。渲染 Mermaid 图还需要本机的 Chrome、Edge、Brave 或 Chromium。

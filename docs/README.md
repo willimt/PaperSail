@@ -130,6 +130,8 @@ $out = Join-Path (Get-Location) "dist/check-$([guid]::NewGuid())"
 
 macOS 与 Linux 分别运行 [package-macos.sh](../scripts/package-macos.sh) 和 [package-linux.sh](../scripts/package-linux.sh)。默认按本机架构构建，指定其他目标时使用 `--target` 加 Rust 目标三元组，保持目标工具链和 PDFium 一致。构建缓存、下载的运行库与分发产物在 [Git 忽略范围](../.gitignore)内。
 
+macOS 打包时，[检查脚本](../scripts/check-macos-version.py)使用 Python 3 标准库，从应用包内的主程序和 PDFium 读取最低系统版本。如果任一文件要求的版本高于 [Info.plist](../packaging/macos/Info.plist) 中的 `LSMinimumSystemVersion`，打包会在签名前停止。升级 PDFium 时请核对两种架构，并同步中英文首页的系统要求。
+
 ## 发布与更新清单
 
 1. 同步 [Cargo.toml](../Cargo.toml)、[Cargo.lock](../Cargo.lock) 中的自身版本、[Windows 清单](../packaging/windows/AppxManifest.xml) 的四段版本、双语首页和练习。用「现代技术文档」与 A5 纸张重出两份 PDF，再重新编译，用新数据目录验证内置副本。核对已存在的副本继续保留编辑。

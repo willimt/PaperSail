@@ -70,6 +70,8 @@ chmod 0755 "${APP_DIR}/Contents/MacOS/papersail"
 cp -f "${ROOT_DIR}/vendor/pdfium/lib/libpdfium.dylib" "${APP_DIR}/Contents/Frameworks/libpdfium.dylib"
 chmod 0755 "${APP_DIR}/Contents/Frameworks/libpdfium.dylib"
 
+python3 "${ROOT_DIR}/scripts/check-macos-version.py" "$ARCH_LABEL" "$APP_DIR"
+
 cp -f "${ROOT_DIR}/assets/dictionary/sumatra-text-v1.pack.gz" "${APP_DIR}/Contents/Resources/dictionaries/sumatra-text-v1.pack.gz"
 cp -f "${ROOT_DIR}/assets/mermaid/mermaid.min.js.gz" "${APP_DIR}/Contents/Resources/tools/mermaid.min.js.gz"
 cp -f "${ROOT_DIR}/assets/dictionary/SumatraDict-NOTICE.txt" "${APP_DIR}/Contents/Resources/licenses/"
