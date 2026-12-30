@@ -3,7 +3,7 @@ title: PaperSail 上手练习
 subtitle: 用一张共读记录表，练习查找、对照和批注
 organization: PDF 阅读与批注
 author: PaperSail
-version: 1.9.3
+version: 1.10.0
 date: 2026-12
 lang: zh
 cover: true
@@ -39,7 +39,7 @@ density: spacious
 
 按 `Ctrl+D` 给当前页加书签。下次打开这份 PDF，在左侧「书签」栏点选它，就能接着练习。
 
-这里用的是默认快捷键。macOS 上用 `Cmd` 代替 `Ctrl`。自定义按键可在「设置」的「快捷键」里查看。
+悬停在顶部图标上可查看名称和快捷键。练习使用默认按键，macOS 上用 `Cmd` 代替 `Ctrl`，用 `Option` 代替 `Alt`。
 
 # 对照阅读
 
@@ -89,6 +89,10 @@ density: spacious
 ## 并排读原文和副本
 
 打开原文和副本。按 `Ctrl+K`，输入文件名，选中另一个已打开的标签。按 `Shift+Enter` 将它放在右侧。
+
+## 移动翻译浮窗
+
+如果已配置 AI 翻译，可选中这里的一句话，按 `Alt+T` 发送给你选择的服务。若浮窗挡住正文，按住标题栏把它拖开。拖动中按 `Esc` 可回到原位。
 
 ## 试着再排一次版
 

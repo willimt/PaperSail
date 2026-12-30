@@ -3891,7 +3891,7 @@ dependencies = [
 
 [[package]]
 name = "papersail"
-version = "1.9.3"
+version = "1.10.0"
 dependencies = [
  "arboard",
  "ashpd 0.12.3",

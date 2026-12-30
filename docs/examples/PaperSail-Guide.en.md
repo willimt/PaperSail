@@ -3,7 +3,7 @@ title: PaperSail Field Guide
 subtitle: Find a clue, compare the numbers and mark your answer
 organization: Reading and annotation
 author: PaperSail
-version: 1.9.3
+version: 1.10.0
 date: 2026-12
 lang: en
 cover: true
@@ -39,7 +39,7 @@ Select **Reading log** and press `Shift+Enter` to pin the table on the right. On
 
 Press `Ctrl+D` to bookmark this page. Next time, open Bookmarks in the sidebar to pick up where you left off.
 
-On macOS, use `Cmd` in place of `Ctrl`. See Settings for your shortcuts.
+Hover over a toolbar icon to see its name and shortcut. On macOS, use `Cmd` for `Ctrl` and `Option` for `Alt`.
 
 # Compare the readers
 
@@ -89,6 +89,10 @@ Choose **Mark your answer** in the outline or click [Check your answers](#check-
 ## Read the copies side by side
 
 Use `Ctrl+K` to select the other open tab. Press `Shift+Enter` to put it on the right.
+
+## Move a translation
+
+If you use AI translation, select a sentence here and press `Alt+T` to send it to your chosen service. Drag the title bar to move the popup. Press `Esc` while dragging to put it back.
 
 ## Change the layout
 
