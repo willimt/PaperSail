@@ -40,7 +40,7 @@ Drag the divider to resize the pane. Zoom independently, drag the magnified page
 - The welcome screen and `Ctrl+K` show recent files. Enable reading position to see progress and page numbers. Quick open accepts names, paths and quoted paths copied from Windows. Use the folder icon next to a recent item to locate its file.
 - Tabs use folder names to distinguish files with identical names. The list at the end of the tab strip includes hidden tabs and files in collapsed groups. Navigate with the arrow keys, `PageUp`, `PageDown` and `Enter`.
 - Drag a tab to the insertion line. Hover over the arrows to reach hidden positions and press `Esc` to cancel. Use the tab context menu to create, name and color a group. Drop a tab on the group name to join, or beside a member to choose its position. Drop it before the group or beside an ungrouped tab to move it out.
-- Click a group name to collapse or expand it. A dot on a collapsed group indicates unsaved annotations. After closing an entire group, `Ctrl+Shift+T` restores it in one action. Startup restoration remembers tab order, groups and collapsed state.
+- Click a group name to collapse or expand it. A dot on a collapsed group indicates unsaved annotations. To restore a closed group, press `Ctrl+Shift+T` (`Cmd+Shift+T` on macOS). Startup restoration remembers tab order, groups and collapsed state.
 
 ## Search and dictionary
 
@@ -65,7 +65,7 @@ Select text to use the floating toolbar or context menu. Press `Ctrl+Shift+H` fo
 
 ![A highlighted conclusion and note in the practice PDF](design/reader-workspace-en.png)
 
-Use **Document tools** for properties, permissions and page organization. The expression `3,1-2,6-4` selects pages 3, 1, 2, 6, 5 and 4 in order. Rotate, append other PDFs, split into individual pages or save a reorganized copy. Use `Ctrl+P` for printing, with choices for fit, actual size and annotations.
+Open **PDF tools** to view properties and permissions or organize pages. The toolbar tooltip reads **Document tools and properties**. The expression `3,1-2,6-4` selects pages 3, 1, 2, 6, 5 and 4 in order. Rotate, append other PDFs, split into individual pages or save a reorganized copy. Use `Ctrl+P` for printing, with choices for fit, actual size and annotations.
 
 ## Capture and translation
 
@@ -80,11 +80,13 @@ In **Settings → AI & Translation**, select a preset or supply an OpenAI-compat
 
 Drag the popup by its title bar to reveal the source. Press `Esc` during a drag to restore the previous position. Retries and language changes keep your chosen position. You can stop an active request. Pin results on the right to resize the pane, expand the source or revisit the last ten entries. The translation cache holds up to 32 results per session. Review or edit a result and save it as a PDF note, then save an annotated copy.
 
+In a narrow split view, click the translation icon on the right of the tab bar to show or hide the result. Translation continues while the panel is hidden, and you can reopen it to see the result.
+
 [Text, image and OCR flow](design/ai-ocr-workflow-en.svg)
 
 ## Markdown to PDF
 
-Drop `.md` or `.markdown` files into the window, or open the converter from the welcome screen, Document tools or command palette. Search for “sample Markdown” to try it. The [English sample](examples/PaperSail-Guide.en.md) uses **Modern Tech Doc** and A5 paper for four pages including the cover.
+Drop `.md` or `.markdown` files into the window, or open the converter from the welcome screen, **PDF tools** or the command palette. Search for “sample Markdown” to try it. The [English sample](examples/PaperSail-Guide.en.md) uses **Modern Tech Doc** and A5 paper for four pages including the cover.
 
 ![The conversion queue, template and document options](design/markdown-converter-en.png)
 
@@ -130,7 +132,14 @@ Press `Ctrl+,` to open Settings. Search for a category, feature or shortcut. In 
 | Keyboard shortcuts | Select an editable shortcut to record a new combination, resolve conflicts or restore defaults. Some system and navigation keys are fixed. |
 | Updates & About | Automatic checks, manifest URL, release notes, skipping a version, project and third-party notices. |
 
-On macOS, use `Cmd` for most `Ctrl` combinations and `Option` for `Alt`. Tab switching still uses `Ctrl+Tab` and `Ctrl+Shift+Tab`. Move tabs left or right with `Ctrl+Shift+PageUp` or `Ctrl+Shift+PageDown`. Group members move within their group. An ungrouped tab moves past an adjacent group in one step. Use `Ctrl+W` to close and `Ctrl+Shift+T` to reopen. After changing bindings, check the toolbar tips or Keyboard shortcuts.
+On macOS, use `Cmd` for most `Ctrl` combinations and `Option` for `Alt`. The default shortcuts for closing and reopening tabs depend on your platform.
+
+| Action | Windows and Linux | macOS |
+| --- | --- | --- |
+| Close the current tab | `Ctrl+W` | `Cmd+W` |
+| Reopen the last closed tab or group | `Ctrl+Shift+T` | `Cmd+Shift+T` |
+
+On all three platforms, switch tabs with `Ctrl+Tab` and `Ctrl+Shift+Tab`. Move tabs left or right with `Ctrl+Shift+PageUp` or `Ctrl+Shift+PageDown`. Group members move within their group. An ungrouped tab moves past an adjacent group in one step. After changing bindings, check the toolbar tips or **Keyboard shortcuts**.
 
 ## Local data and network access
 
