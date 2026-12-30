@@ -5,6 +5,7 @@ pub(super) struct Definition {
     query: String,
     anchor: Point<Pixels>,
     entry: Option<Entry>,
+    scroll: ScrollHandle,
 }
 
 impl Reader {
@@ -21,6 +22,7 @@ impl Reader {
             query: word.to_owned(),
             anchor,
             entry: None,
+            scroll: ScrollHandle::new(),
         });
         self.refresh_definition(cx);
     }
@@ -54,13 +56,28 @@ impl Reader {
             |e| e.definition.as_str(),
         );
         let view = window.viewport_size();
+        let above = card.anchor.y > view.height / 2.;
+        let available = if above {
+            card.anchor.y
+        } else {
+            view.height - card.anchor.y
+        };
+        let width = (window.rem_size() * 18.).clamp(px(288.), px(448.));
+        let height = (window.rem_size() * 18.5).clamp(px(300.), px(416.));
+        let compact = available < window.rem_size() * 11.;
         let popup = c
             .popup()
-            .w(px(288.).min(view.width - px(12.)))
-            .max_h(px(300.).min(view.height - px(12.)))
+            .w(width.min(view.width - px(12.)))
+            .max_h(
+                height
+                    .min((available - px(20.)).max(px(164.)))
+                    .min(view.height - px(12.)),
+            )
             .flex()
             .flex_col()
-            .p_3()
+            .px(px(13.))
+            .py(px(if compact { 8. } else { 12. }))
+            .line_height(relative(1.32))
             .shadow_md()
             .occlude()
             .on_mouse_down_out(cx.listener(|r, _, _, cx| {
@@ -78,6 +95,7 @@ impl Reader {
                             .min_w_0()
                             .text_size(gpui::rems(17. / 16.))
                             .font_weight(FontWeight::SEMIBOLD)
+                            .line_clamp(2)
                             .child(word.to_owned()),
                     )
                     .child(self.header_button(
@@ -98,22 +116,33 @@ impl Reader {
                         .flex()
                         .flex_wrap()
                         .gap_2()
-                        .text_sm()
+                        .text_size(rems(12. / 16.))
                         .text_color(c.muted)
-                        .when_some(phonetic, |row, s| row.child(s.to_owned()))
+                        .when_some(phonetic, |row, s| {
+                            row.child(div().line_clamp(2).child(s.to_owned()))
+                        })
                         .when(custom, |row| row.child(tr("自定义词表"))),
                 )
             })
             .child(
                 div()
-                    .id("word-gloss")
-                    .mt_1()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .mt(px(6.))
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .text_sm()
-                    .child(gloss.to_owned()),
+                    .child(
+                        div()
+                            .id("word-gloss")
+                            .min_h_0()
+                            .pr(px(12.))
+                            .overflow_y_scroll()
+                            .track_scroll(&card.scroll)
+                            .text_sm()
+                            .child(gloss.to_owned()),
+                    )
+                    .child(ScrollBar::vertical("word-scroll", &card.scroll, c.muted)),
             );
-        let above = card.anchor.y > view.height / 2.;
         let gap = if above { px(-12.) } else { px(12.) };
         Some(
             anchored()

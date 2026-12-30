@@ -616,12 +616,19 @@ impl Reader {
     pub(super) fn note_card(&self, c: Colors, window: &Window, cx: &Context<Self>) -> Option<Div> {
         let card = self.notes.card.as_ref()?;
         let top = self.content_top() + 12.;
+        let rem = f32::from(window.rem_size());
+        let width = (16. * rem)
+            .max(330.)
+            .min(f32::from(window.viewport_size().width) - 28.);
+        // Reserve the title, actions and borders even with Find open at minimum height.
+        let bottom = if self.focus_mode { 0. } else { footer::HEIGHT };
+        let body = f32::from(window.viewport_size().height) - top - bottom - 12. - 39. - 47. - 2.;
         let mut container = c
             .popup()
             .absolute()
             .right(px(14.))
             .top(px(top))
-            .w(px(330.).min((window.viewport_size().width - px(28.)).max(px(1.))))
+            .w(px(width.max(1.)))
             .rounded(px(6.))
             .overflow_hidden()
             .flex()
@@ -649,8 +656,8 @@ impl Reader {
                 .flex()
                 .items_center()
                 .h(px(39.))
-                .px_3()
-                .gap_2()
+                .px(px(12.))
+                .gap(px(8.))
                 .bg(c.chrome)
                 .border_b_1()
                 .border_color(c.line)
@@ -681,15 +688,14 @@ impl Reader {
                     page + 1
                 ))),
         );
-        let field_h = (f32::from(window.viewport_size().height) - top - 154.).clamp(54., 120.);
         match card {
             NoteCard::Embedded { text, .. } => {
                 container = container
                     .child(
                         div()
                             .id("read-note-body")
-                            .p_3()
-                            .max_h(px(field_h + 32.))
+                            .p(px(12.))
+                            .max_h(px(body.clamp(48., 152.)))
                             .overflow_y_scroll()
                             .text_sm()
                             .child(text.clone()),
@@ -698,8 +704,8 @@ impl Reader {
                         div()
                             .flex()
                             .justify_end()
-                            .px_3()
-                            .py_2()
+                            .px(px(12.))
+                            .py(px(8.))
                             .bg(c.panel)
                             .border_t_1()
                             .border_color(c.line)
@@ -714,75 +720,72 @@ impl Reader {
                     );
             }
             NoteCard::Draft(d) => {
+                // Let validation messages borrow space from the input without
+                // moving Apply or Cancel underneath the pointer.
+                let field = div()
+                    .flex_1()
+                    .min_h_0()
+                    .m(px(12.))
+                    .pl(px(8.))
+                    .bg(c.paper)
+                    .border_l_2()
+                    .border_color(if d.input.focus_handle(cx).is_focused(window) {
+                        c.accent.opacity(0.60)
+                    } else {
+                        c.line
+                    })
+                    .child(d.input.clone());
                 container = container.child(
                     div()
-                        .h(px(field_h))
-                        .m_3()
-                        .pl_2()
-                        .bg(c.paper)
-                        .border_l_2()
-                        .border_color(if d.input.focus_handle(cx).is_focused(window) {
-                            c.accent.opacity(0.60)
-                        } else {
-                            c.line
-                        })
-                        .child(d.input.clone()),
+                        .flex()
+                        .flex_col()
+                        .h(px(body.clamp(72., 144.)))
+                        .child(field)
+                        .when_some(d.error.as_ref(), |body, error| {
+                            body.child(
+                                div()
+                                    .id("note-error")
+                                    .flex_none()
+                                    .max_h(px(2.25 * rem + 6.))
+                                    .overflow_y_scroll()
+                                    .px(px(12.))
+                                    .pb(px(6.))
+                                    .text_xs()
+                                    .text_color(c.ink)
+                                    .child(error.clone()),
+                            )
+                        }),
                 );
-                if let Some(e) = &d.error {
-                    container = container.child(
-                        div()
-                            .px_3()
-                            .pb_2()
-                            .text_xs()
-                            .text_color(c.ink)
-                            .child(e.clone()),
-                    );
-                }
+                let secondary =
+                    |id, label, action: fn(&mut Self, &mut Window, &mut Context<Self>)| {
+                        self.button(id, label, c, false, action, cx)
+                            .flex_none()
+                            .px(px(8.))
+                            .text_size(rems(12. / 16.))
+                    };
                 container = container.child(
                     div()
                         .flex()
                         .items_center()
-                        .gap_2()
-                        .px_3()
-                        .py_2()
+                        .gap(px(6.))
+                        .px(px(12.))
+                        .py(px(8.))
                         .bg(c.panel)
                         .border_t_1()
                         .border_color(c.line)
                         .when(
                             matches!(d.origin, DraftOrigin::Local { id: Some(_), .. }),
-                            |s| {
-                                s.child(self.button(
-                                    "delete-note",
-                                    tr("删除"),
-                                    c,
-                                    false,
-                                    Self::delete_note,
-                                    cx,
-                                ))
-                            },
+                            |s| s.child(secondary("delete-note", tr("删除"), Self::delete_note)),
                         )
                         .child(div().flex_1())
-                        .child(self.button(
-                            "cancel-note",
-                            tr("取消"),
+                        .child(secondary("cancel-note", tr("取消"), Self::cancel_note))
+                        .child(self.primary_button(
+                            ("apply-note", "\u{e73e}", tr("应用便签（Ctrl+Enter）")),
+                            tr("应用便签"),
                             c,
-                            false,
-                            Self::cancel_note,
+                            Self::accept_note,
                             cx,
-                        ))
-                        .child(
-                            self.header_button(
-                                ("apply-note", "\u{e73e}", tr("应用便签（Ctrl+Enter）")),
-                                Some(tr("应用便签")),
-                                true,
-                                c,
-                                Self::accept_note,
-                                cx,
-                            )
-                            .bg(c.accent)
-                            .text_color(c.on_accent)
-                            .hover(move |d| d.bg(c.accent.opacity(0.9)).text_color(c.on_accent)),
-                        ),
+                        )),
                 );
             }
         }

@@ -358,31 +358,38 @@ impl Reader {
         colors: Colors,
         window: &Window,
         cx: &Context<Self>,
-    ) -> Div {
+    ) -> (Div, usize) {
         // Use icons when space is shared with navigation in a narrow window.
         let compact = window.viewport_size().width < px(420.) + window.rem_size() * 25.;
-        let action = |id,
-                      label: &'static str,
-                      glyph: &'static str,
-                      tip: String,
-                      f: fn(&mut Self, &mut Window, &mut Context<Self>)| {
-            self.button(
-                id,
-                if compact { "" } else { label },
-                colors,
-                false,
-                move |r, window, cx| {
-                    window.focus(&r.focus);
-                    f(r, window, cx);
-                },
-                cx,
-            )
-            .flex_none()
-            .h(px(26.))
-            .px(px(if compact { 6. } else { 8. }))
-            .when(compact, |d| d.child(crate::icons::icon(glyph, 13.)))
-            .tooltip(move |_, cx| cx.new(|_| tabs::HeaderTip(tip.clone(), colors)).into())
-        };
+        let mut count = 0;
+        let mut action =
+            |id,
+             label: &'static str,
+             glyph: &'static str,
+             tip: String,
+             f: fn(&mut Self, &mut Window, &mut Context<Self>)| {
+                count += 1;
+                self.button(
+                    id,
+                    if compact { "" } else { label },
+                    colors,
+                    false,
+                    move |r, window, cx| {
+                        window.focus(&r.focus);
+                        f(r, window, cx);
+                    },
+                    cx,
+                )
+                .flex_none()
+                .h(px(26.))
+                .px(px(8.))
+                .when(compact, |d| {
+                    d.w(px(footer::ACTION_WIDTH))
+                        .px_0()
+                        .child(crate::icons::icon(glyph, 13.))
+                })
+                .tooltip(move |_, cx| cx.new(|_| tabs::HeaderTip(tip.clone(), colors)).into())
+            };
         if let Some(selection) = self
             .selection
             .result
@@ -417,7 +424,7 @@ impl Reader {
             }
         }
         if self.saving_annotations() {
-            return footer;
+            return (footer, count);
         }
         if self.can_step_annotation_history(false) {
             footer = footer.child(action(
@@ -461,7 +468,7 @@ impl Reader {
                 },
             ));
         }
-        footer
+        (footer, count)
     }
 
     pub(super) fn saved_copy_link(&self, colors: Colors, cx: &Context<Self>) -> Option<AnyElement> {

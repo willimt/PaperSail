@@ -16,7 +16,8 @@ use std::{
     thread,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Zoom {
     Percent(u16),
     FitWidth { previous_percent: u16 },

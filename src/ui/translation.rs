@@ -11,6 +11,8 @@ use crate::preferences::{AiOcrEngine, AiTargetLanguage};
 use std::collections::VecDeque;
 use std::sync::Arc;
 
+mod popup;
+
 const HISTORY_LIMIT: usize = 10;
 const SIDEBAR_MIN_WIDTH: f32 = 260.;
 const SIDEBAR_DEFAULT_WIDTH: f32 = 340.;
@@ -64,7 +66,6 @@ struct VisionRequest {
     target_language: AiTargetLanguage,
     anchor: NoteAnchor,
     source_region: Option<ScreenshotCapture>,
-    popup_anchor: Point<Pixels>,
 }
 
 #[derive(Clone)]
@@ -113,6 +114,7 @@ pub(super) struct TranslationState {
     task: Option<Task<()>>,
     cancel: Option<Arc<CancelToken>>,
     pub(super) sidebar_drag: Option<SidebarResize>,
+    popup: popup::PopupState,
     editor: Entity<FindInput>,
     scroll: ScrollHandle,
     next_id: u64,
@@ -157,10 +159,17 @@ impl TranslationState {
             task: None,
             cancel: None,
             sidebar_drag: None,
+            popup: Default::default(),
             editor,
             scroll: ScrollHandle::new(),
             next_id: 0,
         }
+    }
+
+    pub(super) fn hide(&mut self) {
+        self.mode = DisplayMode::Hidden;
+        self.sidebar_drag = None;
+        self.popup.reset();
     }
 
     fn record_history(&mut self, entry: &TranslationEntry) {
@@ -231,7 +240,10 @@ impl Reader {
         }
     }
 
+    // Only a new selection or screenshot chooses a new location. Retrying,
+    // changing language and translating OCR text reuse the current surface.
     fn open_translation_surface(&mut self, popup_anchor: Point<Pixels>) {
+        self.translation.popup.reset();
         if matches!(self.translation.mode, DisplayMode::Sidebar) || self.prefs.ai.open_in_sidebar {
             self.translation.mode = DisplayMode::Sidebar;
         } else {
@@ -364,7 +376,8 @@ impl Reader {
             note_feedback: None,
             show_source: false,
         };
-        self.start_translation_entry(entry, false, popup_anchor, cx);
+        self.open_translation_surface(popup_anchor);
+        self.start_translation_entry(entry, false, cx);
     }
 
     pub(super) fn start_screenshot_task(
@@ -372,7 +385,7 @@ impl Reader {
         capture: ScreenshotCapture,
         translate: bool,
         target_override: Option<AiTargetLanguage>,
-        popup_anchor: Point<Pixels>,
+        popup_anchor: Option<Point<Pixels>>,
         anchor: NoteAnchor,
         cx: &mut Context<Self>,
     ) {
@@ -390,7 +403,9 @@ impl Reader {
         self.hide_selection_toolbar();
         self.selection.menu_at = None;
         self.definition = None;
-        self.open_translation_surface(popup_anchor);
+        if let Some(anchor) = popup_anchor {
+            self.open_translation_surface(anchor);
+        }
 
         let engine = engine_override.unwrap_or(self.prefs.ai.ocr_engine);
         let kind = if translate {
@@ -775,11 +790,9 @@ impl Reader {
             target_language,
             anchor,
             source_region,
-            popup_anchor,
         } = request;
         self.cancel_translation_request();
         self.translation.scroll.set_offset(Point::default());
-        self.open_translation_surface(popup_anchor);
         let translate = kind == EntryKind::ScreenshotTranslate;
         self.translation.next_id += 1;
         let mut entry = TranslationEntry {
@@ -938,12 +951,10 @@ impl Reader {
         &mut self,
         mut entry: TranslationEntry,
         force_refresh: bool,
-        popup_anchor: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
         self.cancel_translation_request();
         self.translation.scroll.set_offset(Point::default());
-        self.open_translation_surface(popup_anchor);
 
         if self.prefs.ai.base_url.trim().is_empty() || self.prefs.ai.model.trim().is_empty() {
             entry.status = TranslationStatus::Unconfigured;
@@ -1105,6 +1116,7 @@ impl Reader {
         self.translation.active = None;
         self.translation.history.clear();
         self.translation.sidebar_drag = None;
+        self.translation.popup.reset();
         self.translation.scroll.set_offset(Point::default());
         self.sync_translation_editor("", cx);
         if matches!(self.translation.mode, DisplayMode::Popup(_)) {
@@ -1142,16 +1154,13 @@ impl Reader {
     pub(super) fn close_translation(&mut self, cx: &mut Context<Self>) {
         self.cancel_translation_request();
         self.sync_cancelled_translation_editor(cx);
-        self.translation.mode = DisplayMode::Hidden;
-        self.translation.sidebar_drag = None;
+        self.translation.hide();
         cx.notify();
     }
 
     pub(super) fn close_translation_popup_if_open(&mut self, cx: &mut Context<Self>) -> bool {
         if matches!(self.translation.mode, DisplayMode::Popup(_)) {
-            self.cancel_translation_request();
-            self.sync_cancelled_translation_editor(cx);
-            self.translation.mode = DisplayMode::Hidden;
+            self.close_translation(cx);
             true
         } else {
             false
@@ -1160,6 +1169,7 @@ impl Reader {
 
     fn pin_translation_sidebar(&mut self, cx: &mut Context<Self>) {
         self.translation.toolbar_at = None;
+        self.end_translation_drag(cx);
         self.translation.mode = DisplayMode::Sidebar;
         cx.notify();
     }
@@ -1187,10 +1197,8 @@ impl Reader {
         if matches!(self.translation.mode, DisplayMode::Sidebar) {
             self.close_translation(cx);
         } else {
-            self.translation.toolbar_at = None;
             self.sync_cancelled_translation_editor(cx);
-            self.translation.mode = DisplayMode::Sidebar;
-            cx.notify();
+            self.pin_translation_sidebar(cx);
         }
     }
 
@@ -1202,10 +1210,6 @@ impl Reader {
     ) {
         let Some(prev) = self.translation.active.clone() else {
             return;
-        };
-        let popup_anchor = match self.translation.mode {
-            DisplayMode::Popup(p) => p,
-            _ => self.selection_anchor_point(),
         };
         let effective_ocr_engine = prev
             .source_region
@@ -1231,7 +1235,7 @@ impl Reader {
                 note_feedback: None,
                 show_source: prev.show_source,
             };
-            self.start_translation_entry(next, force_refresh, popup_anchor, cx);
+            self.start_translation_entry(next, force_refresh, cx);
         } else if effective_ocr_engine == AiOcrEngine::AiVision
             && let Some(png) = prev.source_png
         {
@@ -1242,7 +1246,6 @@ impl Reader {
                     target_language: target,
                     anchor: prev.anchor,
                     source_region: prev.source_region,
-                    popup_anchor,
                 },
                 cx,
             );
@@ -1251,7 +1254,7 @@ impl Reader {
                 capture,
                 prev.kind == EntryKind::ScreenshotTranslate,
                 Some(target),
-                popup_anchor,
+                None,
                 prev.anchor,
                 cx,
             );
@@ -1272,10 +1275,6 @@ impl Reader {
         let (limited, truncated) = truncate_for_limit(&cleaned_full, MAX_TRANSLATE_CHARS);
         let cleaned_text = limited.to_owned();
         let target_language = resolve_target_language(self.prefs.ai.target_language, &cleaned_text);
-        let popup_anchor = match self.translation.mode {
-            DisplayMode::Popup(p) => p,
-            _ => self.selection_anchor_point(),
-        };
         self.translation.next_id += 1;
         let next = TranslationEntry {
             id: self.translation.next_id,
@@ -1295,7 +1294,7 @@ impl Reader {
             note_feedback: None,
             show_source: false,
         };
-        self.start_translation_entry(next, false, popup_anchor, cx);
+        self.start_translation_entry(next, false, cx);
     }
 
     fn copy_translation(&mut self, cx: &mut Context<Self>) {
@@ -1597,6 +1596,7 @@ impl Reader {
 
         let mut header_left = div()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap(px(6.))
             .min_w_0()
@@ -1638,6 +1638,8 @@ impl Reader {
                     .text_color(c.muted)
                     .flex()
                     .items_center()
+                    .cursor(CursorStyle::Arrow)
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .when(switchable, |d| {
                         d.cursor_pointer()
                             .hover(move |s| s.border_color(c.accent).text_color(c.ink))
@@ -1647,15 +1649,11 @@ impl Reader {
                                     && let Some(mut capture) = prev.source_region
                                 {
                                     capture.engine_override = Some(next_engine);
-                                    let popup_anchor = match r.translation.mode {
-                                        DisplayMode::Popup(p) => p,
-                                        _ => r.selection_anchor_point(),
-                                    };
                                     r.start_screenshot_task(
                                         capture,
                                         prev.kind == EntryKind::ScreenshotTranslate,
                                         Some(prev.target_language),
-                                        popup_anchor,
+                                        None,
                                         prev.anchor,
                                         cx,
                                     );
@@ -1669,17 +1667,26 @@ impl Reader {
         let mut header = div()
             .flex_none()
             .flex()
+            .flex_wrap()
             .items_center()
             .justify_between()
-            .gap_2()
-            .px_3()
-            .py_2()
+            .gap(px(6.))
+            .px(px(12.))
+            .py(px(8.))
             .bg(c.chrome)
             .border_b_1()
             .border_color(c.line)
+            .when(!is_sidebar, |d| self.movable_translation_header(d, cx))
             .child(header_left);
 
-        let mut header_right = div().flex().items_center().gap_1().flex_none();
+        let mut header_right = div()
+            .flex()
+            .items_center()
+            .ml_auto()
+            .gap_1()
+            .flex_none()
+            .cursor(CursorStyle::Arrow)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         if let Some(entry) = entry.filter(|e| {
             e.kind != EntryKind::ScreenshotOcr
                 && (!e.cleaned_text.is_empty()
@@ -2200,6 +2207,7 @@ impl Reader {
                     .px_3()
                     .py_2()
                     .bg(c.panel)
+                    .when(!is_sidebar, |d| d.rounded_b(px(9.)))
                     .border_t_1()
                     .border_color(c.line)
                     .child(
@@ -2334,12 +2342,10 @@ impl Reader {
             TranslationStatus::Loading | TranslationStatus::Streaming
         );
         let view = window.viewport_size();
+        let title = px(self.title_bar_height());
         let width = px(420.).min((view.width - px(16.)).max(px(220.)));
-        let max_h = px(390.).min((view.height - px(24.)).max(px(160.)));
+        let max_h = (view.height - title - popup::MARGIN * 2.).clamp(px(160.), px(390.));
         let body_max_h = (max_h - px(96.)).max(px(64.));
-        let above = anchor.y > view.height * 0.55;
-        let gap = if above { px(-12.) } else { px(12.) };
-
         let popup = c
             .popup()
             .w(width)
@@ -2356,17 +2362,7 @@ impl Reader {
             }))
             .child(self.translation_panel_content(false, Some(body_max_h), c, window, cx));
 
-        Some(
-            anchored()
-                .anchor(if above {
-                    Corner::BottomLeft
-                } else {
-                    Corner::TopLeft
-                })
-                .position(point(anchor.x, anchor.y + gap))
-                .snap_to_window_with_margin(px(6.))
-                .child(popup),
-        )
+        Some(self.translation.popup.place(anchor, view, title, popup))
     }
 
     pub(super) fn translation_sidebar(

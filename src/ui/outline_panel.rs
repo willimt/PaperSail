@@ -15,6 +15,30 @@ pub(super) enum NavigationTab {
     Annotations,
 }
 
+impl NavigationTab {
+    const TABS: [(Self, &'static str, &'static str); 4] = [
+        (Self::Outline, "nav-outline", "\u{e8fd}"),
+        (Self::Bookmarks, "nav-bookmarks", "\u{e8a4}"),
+        (Self::Pages, "nav-pages", "\u{e8a5}"),
+        (Self::Annotations, "nav-annotations", "\u{e70f}"),
+    ];
+
+    pub(super) fn label(self) -> &'static str {
+        tr(match self {
+            Self::Outline => "目录",
+            Self::Bookmarks => "书签",
+            Self::Pages => "页面",
+            Self::Annotations => "批注",
+        })
+    }
+}
+
+fn navigation_labels_fit(sidebar: f32, longest: f32) -> bool {
+    // Sidebar insets and border, track padding and three gaps, then four
+    // equally sized segments with 4 px padding and 1 px border on each side.
+    sidebar >= 17. + 10. + 4. * (longest.ceil() + 10.)
+}
+
 #[derive(Default)]
 pub(super) struct OutlinePanel {
     pub(super) tab: NavigationTab,
@@ -67,6 +91,7 @@ struct Chapters {
     branches: Vec<usize>,
     collapsed: HashSet<usize>,
     visible: Vec<usize>,
+    followed: Option<usize>,
     page_order: Vec<(usize, usize)>,
     // Normalized vertical anchor and entry index, only for visited pages with several bookmarks.
     anchors: HashMap<usize, Vec<(f32, usize)>>,
@@ -94,6 +119,7 @@ impl Chapters {
             .collect();
         let mut chapters = Self {
             visible: Vec::with_capacity(outline.entries.len()),
+            followed: None,
             collapsed,
             outline,
             branches,
@@ -152,6 +178,18 @@ impl Chapters {
             .saturating_sub(1)
     }
 
+    // Follow the highlighted chapter only when it changes. Scrolling the
+    // outline itself or reading within a folded branch must not snap it back.
+    fn follow(&mut self, active: Option<usize>) -> Option<usize> {
+        let row = active.map(|index| self.visible_row(index));
+        let highlighted = row.and_then(|i| self.visible.get(i).copied());
+        if self.followed == highlighted {
+            return None;
+        }
+        self.followed = highlighted;
+        row
+    }
+
     // A title search can jump directly into a folded subtree. Expand only
     // its ancestors, keeping the destination's own fold state and siblings.
     fn reveal(&mut self, index: usize) -> Option<usize> {
@@ -201,14 +239,22 @@ impl Reader {
         }
         // Keep initial loading lazy. Once available, the footer uses the
         // same per-page anchors even when the outline sidebar is closed.
-        if self.outline.content.is_none() {
-            if self.sidebar_visible(window)
-                && self.outline.tab == NavigationTab::Outline
-                && !self.search.results_open
-            {
+        if self.outline.tab == NavigationTab::Outline
+            && !self.search.results_open
+            && self.sidebar_visible(window)
+        {
+            if self.outline.content.is_none() {
                 self.request_outline(cx);
+                return;
             }
-            return;
+            let active = self.active_chapter();
+            if let Some(Ok(chapters)) = &mut self.outline.content
+                && let Some(row) = chapters.follow(active)
+            {
+                self.outline
+                    .scroll
+                    .scroll_to_item(row, ScrollStrategy::Center);
+            }
         }
         if self
             .outline
@@ -282,12 +328,27 @@ impl Reader {
         }));
     }
 
-    pub(super) fn navigation_tabs(&self, c: Colors, width: f32, cx: &Context<Self>) -> Div {
-        let compact = if crate::i18n::language().is_english() {
-            width < 320.
-        } else {
-            width < 248.
-        };
+    pub(super) fn navigation_has_labels(&self, width: f32, window: &Window) -> bool {
+        let mut font = font(self.prefs.ui_font.clone());
+        font.weight = FontWeight::MEDIUM;
+        let size = window.rem_size() * (12. / 16.);
+        NavigationTab::TABS.iter().all(|(tab, _, _)| {
+            navigation_labels_fit(
+                width,
+                super::tabs::text_width(window, &font, size, tab.label()),
+            )
+        })
+    }
+
+    pub(super) fn navigation_tabs(
+        &self,
+        c: Colors,
+        width: f32,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
+        let size = window.rem_size() * (12. / 16.);
+        let labels = self.navigation_has_labels(width, window);
         let mut track = div()
             .w_full()
             .flex()
@@ -296,12 +357,8 @@ impl Reader {
             .gap(px(2.))
             .rounded(px(8.))
             .bg(c.muted.opacity(0.09));
-        for (tab, name, label) in [
-            (NavigationTab::Outline, "nav-outline", tr("目录")),
-            (NavigationTab::Bookmarks, "nav-bookmarks", tr("书签")),
-            (NavigationTab::Pages, "nav-pages", tr("页面")),
-            (NavigationTab::Annotations, "nav-annotations", tr("批注")),
-        ] {
+        for (tab, name, glyph) in NavigationTab::TABS {
+            let label = tab.label();
             let selected = self.outline.tab == tab;
             track = track.child(
                 div()
@@ -310,7 +367,7 @@ impl Reader {
                     .cursor_pointer()
                     .flex_1()
                     .min_w_0()
-                    .h(px(25.))
+                    .h(px(27.).max(size + px(10.)))
                     .px(px(4.))
                     .flex()
                     .items_center()
@@ -322,15 +379,16 @@ impl Reader {
                     } else {
                         transparent_black()
                     })
-                    .text_size(gpui::rems(if compact { 11. / 16. } else { 12. / 16. }))
+                    .text_size(size)
                     .when(selected, |d| {
                         d.bg(c.paper)
                             .shadow_sm()
-                            .text_color(c.ink)
+                            .text_color(c.accent_on_selection())
                             .font_weight(FontWeight::MEDIUM)
                     })
                     .when(!selected, |d| {
-                        d.text_color(c.muted).hover(move |d| d.text_color(c.ink))
+                        d.text_color(c.muted_on_selection())
+                            .hover(move |d| d.bg(c.paper.opacity(0.5)).text_color(c.ink))
                     })
                     .focus(move |d| d.border_color(c.accent))
                     .on_click(cx.listener(move |reader, _, _, cx| {
@@ -346,7 +404,11 @@ impl Reader {
                             }
                         }
                     }))
-                    .child(div().truncate().child(label)),
+                    .when(labels, |d| d.child(div().whitespace_nowrap().child(label)))
+                    .when(!labels, |d| {
+                        d.tooltip(move |_, cx| cx.new(|_| ChapterTip(label.into(), c)).into())
+                            .child(crate::icons::icon(glyph, 13.))
+                    }),
             );
         }
         let mut container = div()
@@ -480,7 +542,7 @@ impl Reader {
         let list = uniform_list(
             "pdf-outline",
             chapters.visible.len(),
-            cx.processor(move |reader, range: std::ops::Range<usize>, _, cx| {
+            cx.processor(move |reader, range: std::ops::Range<usize>, w, cx| {
                 let Some(Ok(chapters)) = &reader.outline.content else {
                     return Vec::new();
                 };
@@ -502,7 +564,7 @@ impl Reader {
                         let mut row = div()
                             .id(("chapter", i))
                             .w_full()
-                            .h(px(30.))
+                            .h(px(30.).max(w.rem_size() * 1.5))
                             .flex()
                             .items_center()
                             .pl(px(2. + 10. * entry.depth.min(6) as f32))
@@ -591,7 +653,7 @@ impl Reader {
                                 .min_w_0()
                                 .gap_1()
                                 .tooltip(move |_, cx| cx.new(|_| ChapterTip(tip.clone(), c)).into())
-                                .child(div().flex_1().min_w_0().truncate().child(title))
+                                .child(super::file_labels::title(title, 13.).flex_1().min_w_0())
                                 .when(external, |d| {
                                     d.child(super::header::symbol("\u{e8a7}", 10., c.muted))
                                 })
@@ -632,6 +694,14 @@ mod tests {
     use super::Chapters;
     use crate::pdf::outline::{Outline, OutlineEntry};
 
+    #[test]
+    fn navigation_segments_fit_complete_labels_or_use_icons() {
+        assert!(super::navigation_labels_fit(224., 25.));
+        assert!(!super::navigation_labels_fit(224., 60.));
+        assert!(super::navigation_labels_fit(359., 73.));
+        assert!(!super::navigation_labels_fit(359., 73.1));
+    }
+
     fn chapters(depths: &[usize]) -> Chapters {
         Chapters::new(Outline {
             entries: depths
@@ -646,6 +716,23 @@ mod tests {
                 .collect(),
             truncated: false,
         })
+    }
+
+    #[test]
+    fn long_jumps_follow_the_visible_chapter_once_without_opening_folded_branches() {
+        let mut tree = chapters(&[0, 1, 2, 0, 1, 1, 0]);
+        tree.set_all_expanded(false);
+        assert_eq!(tree.follow(Some(0)), Some(0));
+        assert_eq!(tree.follow(Some(2)), None);
+        assert_eq!(tree.follow(Some(6)), Some(2));
+        assert_eq!(tree.follow(Some(6)), None);
+        assert_eq!(tree.follow(Some(4)), Some(1));
+        assert_eq!(tree.follow(Some(5)), None);
+        assert_eq!(tree.visible, [0, 3, 6]);
+        tree.toggle(3);
+        assert_eq!(tree.follow(Some(5)), Some(3));
+        assert_eq!(tree.follow(None), None);
+        assert_eq!(tree.follow(Some(0)), Some(0));
     }
 
     #[test]

@@ -111,7 +111,8 @@ pub(crate) struct SettingsWindow {
     draft_summary: Option<(usize, u64)>,
     filter: Entity<FindInput>,
     shortcut_editor: Entity<super::shortcuts::ShortcutEditor>,
-    shortcut_scroll: ScrollHandle,
+    section_scroll: [ScrollHandle; super::CATEGORIES.len()],
+    navigation_scroll: ScrollHandle,
     owner: AnyWindowHandle,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -120,6 +121,15 @@ pub(crate) struct SettingsWindow {
 }
 
 impl SettingsWindow {
+    fn reveal_selected_category(&self, cx: &App) {
+        if self.filter.read(cx).value().trim().is_empty() {
+            let index = self.reader.read(cx).settings_tab;
+            // The unfiltered list also has headings before Preferences and Application.
+            self.navigation_scroll
+                .scroll_to_item(index + 1 + usize::from(index >= 5));
+        }
+    }
+
     pub(crate) fn open(
         reader: Entity<Reader>,
         section: Option<usize>,
@@ -173,7 +183,9 @@ impl SettingsWindow {
                     // Conditional actions such as removing a saved signature can remove their own tab stop.
                     cx.on_focus_lost(window, |this, window, _| window.focus(&this.focus)),
                     cx.subscribe(&filter, |this, _, _: &QueryChanged, cx| {
-                        this.shortcut_scroll.set_offset(Point::default());
+                        this.section_scroll[super::SHORTCUTS_SECTION].set_offset(Point::default());
+                        this.navigation_scroll.set_offset(Point::default());
+                        this.reveal_selected_category(cx);
                         this.shortcut_editor.update(cx, |e, cx| {
                             e.cancel(cx);
                         });
@@ -201,7 +213,8 @@ impl SettingsWindow {
                     reader,
                     filter,
                     shortcut_editor,
-                    shortcut_scroll: ScrollHandle::new(),
+                    section_scroll: std::array::from_fn(|_| ScrollHandle::new()),
+                    navigation_scroll: ScrollHandle::new(),
                     owner,
                     picking_color: false,
                     draft_summary: None,
@@ -270,6 +283,7 @@ impl SettingsWindow {
         if section.is_some() && !self.filter.read(cx).value().is_empty() {
             self.filter.update(cx, |f, cx| f.clear(cx));
         }
+        self.reveal_selected_category(cx);
         window.activate_window();
         window.focus(&self.filter.focus_handle(cx));
         cx.notify();
@@ -390,6 +404,11 @@ impl SettingsWindow {
                         }
                         window.focus(&self.focus);
                     }
+                    if self.filter.read(cx).value().trim().is_empty() {
+                        self.reveal_selected_category(cx);
+                    } else {
+                        self.navigation_scroll.scroll_to_item(next);
+                    }
                 }
             }
             (false, false, "enter") if super::updates::check_from_input(window, cx) => {}
@@ -439,7 +458,8 @@ impl Render for SettingsWindow {
                     super::SettingsViewArgs {
                         filter: &self.filter,
                         shortcut_editor: &self.shortcut_editor,
-                        shortcut_scroll: &self.shortcut_scroll,
+                        section_scroll: &self.section_scroll,
+                        navigation_scroll: &self.navigation_scroll,
                         settings_focus: &self.focus,
                         draft_summary: self.draft_summary,
                     },

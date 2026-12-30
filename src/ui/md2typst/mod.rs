@@ -1,4 +1,4 @@
-use super::Reader;
+use super::{Reader, ScrollBar, file_labels};
 use crate::find_input::{FindInput, QueryChanged};
 use crate::i18n::{Language, language, tr};
 use crate::md2typst::frontmatter::{HeaderRevision, header_revision, write_frontmatter};
@@ -32,6 +32,7 @@ use std::sync::{
 mod batch;
 mod logs;
 mod metadata;
+mod preview;
 mod templates;
 use batch::{Batch, OutputPlan, Scope};
 
@@ -57,6 +58,8 @@ pub(super) struct QueuedFile {
     pub(super) file_name: String,
     pub(super) metadata: DocumentMetadata,
     layout_overrides: LayoutOverrides,
+    // Keep unparseable edits on their own row until corrected or cleared.
+    invalid_margin: Option<String>,
     source_header: HeaderRevision,
     write_pending: Option<Arc<()>>,
     pub(super) mermaid_count: usize,
@@ -66,6 +69,24 @@ pub(super) struct QueuedFile {
 }
 
 impl QueuedFile {
+    fn edit_margin(&mut self, text: String) {
+        let parsed = crate::md2typst::PageMargin::parse_shorthand(&text);
+        self.invalid_margin = (parsed.is_none() && !text.trim().is_empty()).then_some(text);
+        self.metadata.margin = parsed;
+    }
+
+    fn margin_text(&self) -> String {
+        self.invalid_margin
+            .clone()
+            .or_else(|| {
+                self.metadata
+                    .margin
+                    .as_ref()
+                    .map(crate::md2typst::PageMargin::to_shorthand_string)
+            })
+            .unwrap_or_default()
+    }
+
     // Changing folders or retrying a failed conversion does not relinquish
     // this row's earlier results. Removing the row releases all of them.
     fn record_result(&mut self, result: ConversionResult) {
@@ -99,6 +120,7 @@ fn selection_after_removal(selected: usize, removed: usize, remaining: usize) ->
 #[derive(Clone, Copy)]
 pub(super) struct ThemeColors {
     pub(super) compact: bool,
+    preview_columns: u16,
     dark: bool,
     custom: bool,
     pub(super) paper: u32,
@@ -118,8 +140,19 @@ impl ThemeColors {
             WindowAppearance::Dark | WindowAppearance::VibrantDark
         ));
         let p = prefs.palette.resolve(&prefs.custom_theme, dark);
+        let width = window.viewport_size().width;
+        let compact = width < px(236.) + window.rem_size() * 26.;
+        let content_width = width - px(if compact { 224. } else { 276. });
+        let tile_width = px(66.) + window.rem_size() * 7.;
         Self {
-            compact: window.viewport_size().width < px(236.) + window.rem_size() * 26.,
+            compact,
+            preview_columns: if content_width >= tile_width * 3. {
+                3
+            } else if content_width >= tile_width * 2. - px(24.) {
+                2
+            } else {
+                1
+            },
             dark,
             custom: prefs.palette == crate::preferences::Palette::Custom,
             paper: p.paper,
@@ -145,6 +178,7 @@ pub(crate) struct MarkdownWindow {
     pub(super) selected: usize,
     pub(super) templates: Vec<TemplateConfig>,
     pub(super) selected_template_id: String,
+    choosing_template: bool,
     pub(super) typst_status: TypstStatus,
     pub(super) checking_typst: bool,
     typst_check_gen: u64,
@@ -165,7 +199,10 @@ pub(crate) struct MarkdownWindow {
     pub(super) document_id_input: Entity<FindInput>,
     pub(super) margin_input: Entity<FindInput>,
     pub(super) show_advanced_options: bool,
-    syncing_inputs: bool,
+    tab_scroll: [gpui::ScrollHandle; 3],
+    queue_scroll: gpui::ScrollHandle,
+    margin_anchor: gpui::ScrollAnchor,
+    reveal_margin: bool,
     title_language: Language,
 }
 
@@ -292,9 +329,6 @@ impl MarkdownWindow {
         ] {
             subs.push(
                 cx.subscribe(input, move |this, entity, _: &QueryChanged, cx| {
-                    if this.syncing_inputs {
-                        return;
-                    }
                     let val = entity.read(cx).value().to_string();
                     if let Some(item) = this.queue.get_mut(this.selected) {
                         match field {
@@ -307,13 +341,8 @@ impl MarkdownWindow {
                             6 => item.metadata.status = val,
                             7 => item.metadata.layout.document_id = val,
                             _ => {
-                                if val.trim().is_empty() {
-                                    item.metadata.margin = None;
-                                } else if let Some(parsed) =
-                                    crate::md2typst::PageMargin::parse_shorthand(&val)
-                                {
-                                    item.metadata.margin = Some(parsed);
-                                }
+                                item.edit_margin(val);
+                                cx.notify();
                             }
                         }
                     }
@@ -321,6 +350,7 @@ impl MarkdownWindow {
             );
         }
 
+        let tab_scroll = std::array::from_fn(|_| gpui::ScrollHandle::new());
         let mut this = Self {
             reader,
             owner,
@@ -332,6 +362,7 @@ impl MarkdownWindow {
             selected: 0,
             templates,
             selected_template_id: default_tpl,
+            choosing_template: false,
             typst_status,
             checking_typst: true,
             typst_check_gen: 0,
@@ -352,7 +383,12 @@ impl MarkdownWindow {
             document_id_input,
             margin_input,
             show_advanced_options: false,
-            syncing_inputs: false,
+            margin_anchor: gpui::ScrollAnchor::for_handle(
+                tab_scroll[ActiveTab::Metadata as usize].clone(),
+            ),
+            tab_scroll,
+            queue_scroll: gpui::ScrollHandle::new(),
+            reveal_margin: false,
             title_language: language(),
         };
         this.refresh_typst_status(cx);
@@ -569,6 +605,7 @@ impl MarkdownWindow {
                                 file_name: info.file_name,
                                 metadata: meta,
                                 layout_overrides: info.layout_overrides,
+                                invalid_margin: None,
                                 source_header,
                                 write_pending: None,
                                 mermaid_count: info.mermaid_count,
@@ -613,47 +650,25 @@ impl MarkdownWindow {
     }
 
     pub(super) fn sync_inputs_from_selected(&mut self, cx: &mut Context<Self>) {
-        self.syncing_inputs = true;
-        if let Some(item) = self.queue.get(self.selected).cloned() {
-            let margin_str = item
-                .metadata
-                .margin
-                .as_ref()
-                .map(crate::md2typst::PageMargin::to_shorthand_string)
-                .unwrap_or_default();
-            self.title_input
-                .update(cx, |f, cx| f.set_value(&item.metadata.title, cx));
-            self.subtitle_input
-                .update(cx, |f, cx| f.set_value(&item.metadata.subtitle, cx));
-            self.author_input
-                .update(cx, |f, cx| f.set_value(&item.metadata.author, cx));
-            self.date_input
-                .update(cx, |f, cx| f.set_value(&item.metadata.date, cx));
-            self.organization_input
-                .update(cx, |f, cx| f.set_value(&item.metadata.organization, cx));
-            self.version_input
-                .update(cx, |f, cx| f.set_value(&item.metadata.version, cx));
-            self.status_input
-                .update(cx, |f, cx| f.set_value(&item.metadata.status, cx));
-            self.document_id_input.update(cx, |f, cx| {
-                f.set_value(&item.metadata.layout.document_id, cx)
+        // Loading a row must not emit QueryChanged events for the new selection.
+        let item = self.queue.get(self.selected);
+        let meta = item.map(|row| &row.metadata);
+        let margin = item.map(QueuedFile::margin_text).unwrap_or_default();
+        for (input, text) in [
+            (&self.title_input, meta.map(|m| &m.title)),
+            (&self.subtitle_input, meta.map(|m| &m.subtitle)),
+            (&self.author_input, meta.map(|m| &m.author)),
+            (&self.date_input, meta.map(|m| &m.date)),
+            (&self.organization_input, meta.map(|m| &m.organization)),
+            (&self.version_input, meta.map(|m| &m.version)),
+            (&self.status_input, meta.map(|m| &m.status)),
+            (&self.document_id_input, meta.map(|m| &m.layout.document_id)),
+            (&self.margin_input, Some(&margin)),
+        ] {
+            input.update(cx, |field, cx| {
+                field.set_value_at_top(text.map_or("", String::as_str), cx)
             });
-            self.margin_input
-                .update(cx, |f, cx| f.set_value(&margin_str, cx));
-        } else {
-            self.title_input.update(cx, |f, cx| f.set_value("", cx));
-            self.subtitle_input.update(cx, |f, cx| f.set_value("", cx));
-            self.author_input.update(cx, |f, cx| f.set_value("", cx));
-            self.date_input.update(cx, |f, cx| f.set_value("", cx));
-            self.organization_input
-                .update(cx, |f, cx| f.set_value("", cx));
-            self.version_input.update(cx, |f, cx| f.set_value("", cx));
-            self.status_input.update(cx, |f, cx| f.set_value("", cx));
-            self.document_id_input
-                .update(cx, |f, cx| f.set_value("", cx));
-            self.margin_input.update(cx, |f, cx| f.set_value("", cx));
         }
-        self.syncing_inputs = false;
     }
 
     pub(super) fn remove_queue_item(&mut self, idx: usize, cx: &mut Context<Self>) {
@@ -662,8 +677,11 @@ impl MarkdownWindow {
         }
         let removed = self.queue.remove(idx);
         self.logs.retain(|evt| evt.file_path != removed.path);
-        if self.queue.is_empty() && !self.busy() {
-            self.status_message = tr("就绪").into();
+        if self.queue.is_empty() {
+            self.choosing_template = false;
+            if !self.busy() {
+                self.status_message = tr("就绪").into();
+            }
         }
         let switched = idx == self.selected;
         self.selected = selection_after_removal(self.selected, idx, self.queue.len());
@@ -674,6 +692,7 @@ impl MarkdownWindow {
     }
 
     pub(super) fn select_template(&mut self, id: String, cx: &mut Context<Self>) {
+        self.choosing_template = false;
         self.selected_template_id = id.clone();
         self.update_md_prefs(cx, |p| p.default_template_id = id.clone());
         if let Some(tpl) = self.templates.iter().find(|t| t.id == id) {
@@ -700,7 +719,27 @@ impl MarkdownWindow {
         .detach();
     }
 
+    fn check_margins(&mut self, scope: Scope, cx: &mut Context<Self>) -> bool {
+        let Some(idx) = scope.invalid_margin(&self.queue) else {
+            return true;
+        };
+        self.active_tab = ActiveTab::Metadata;
+        self.choosing_template = false;
+        self.show_advanced_options = true;
+        self.reveal_margin = true;
+        if idx != self.selected {
+            self.select_queue_item(idx, cx);
+        }
+        self.margin_input
+            .update(cx, |field, cx| field.select_all(cx));
+        cx.notify();
+        false
+    }
+
     pub(super) fn write_back_frontmatter(&mut self, cx: &mut Context<Self>) {
+        if !self.check_margins(Scope::One(self.selected), cx) {
+            return;
+        }
         let Some(item) = self.queue.get_mut(self.selected) else {
             return;
         };
@@ -765,6 +804,9 @@ impl MarkdownWindow {
         if self.queue.is_empty() {
             self.status_message = tr("请先添加至少一个 Markdown 文件。").into();
             cx.notify();
+            return;
+        }
+        if !self.check_margins(scope, cx) {
             return;
         }
         let md_prefs = self.md_prefs(cx);
@@ -1096,10 +1138,23 @@ impl MarkdownWindow {
                     self.cancel_active(cx);
                 }
             }
+            (false, false, "escape")
+                if self.choosing_template
+                    && self.active_tab == ActiveTab::Metadata
+                    && !self.queue.is_empty() =>
+            {
+                self.choosing_template = false;
+                window.focus(&self.focus);
+                cx.notify();
+            }
             (false, false, "escape") | (true, false, "w") => {
                 if !event.is_held {
                     self.close_window(window, cx);
                 }
+            }
+            (false, false, "pageup" | "pagedown" | "home" | "end") => {
+                ScrollBar::scroll_key(&self.tab_scroll[self.active_tab as usize], k.key.as_str());
+                window.refresh();
             }
             (false, false, "tab") => window.focus_next(),
             (false, true, "tab") => window.focus_prev(),
@@ -1134,6 +1189,16 @@ impl Render for MarkdownWindow {
         });
         let windowed_border = self.corner_subscription.is_some() && !window.is_maximized();
 
+        if std::mem::take(&mut self.reveal_margin) {
+            // The advanced section may have just been expanded. Use the anchor
+            // from this frame's layout, not the previous file's scroll offset.
+            self.margin_anchor.scroll_to(window, cx);
+            let focus = self.margin_input.focus_handle(cx);
+            window.on_next_frame(move |window, _| {
+                window.focus(&focus);
+                window.refresh();
+            });
+        }
         let queue_panel = self.render_queue_panel(c, cx);
         let tab_bar = self.render_tabs_bar(c, cx);
         let current_file = self
@@ -1150,12 +1215,19 @@ impl Render for MarkdownWindow {
                     .border_color(rgb(c.line))
                     .text_size(gpui::rems(12. / 16.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .truncate()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
                     .tooltip(self.path_tip(&item.path))
-                    .child(format!("{}  {}", tr("当前文件"), item.file_name))
+                    .child(div().flex_none().child(tr("当前文件")))
+                    .child(
+                        file_labels::title(item.file_name.clone(), 12.)
+                            .min_w_0()
+                            .flex_1(),
+                    )
             });
         let right_body = match self.active_tab {
-            ActiveTab::Metadata => metadata::render(self, &prefs.markdown, c, cx),
+            ActiveTab::Metadata => metadata::render(self, &prefs.markdown, c, window, cx),
             ActiveTab::Templates => templates::render(self, c, cx),
             ActiveTab::Logs => logs::render(self, c, cx),
         };
@@ -1199,19 +1271,19 @@ impl Render for MarkdownWindow {
                             .flex_col()
                             .child(tab_bar)
                             .children(current_file)
-                            .child(
+                            .child(ScrollBar::panel(
+                                "md-body-bar",
+                                &self.tab_scroll[self.active_tab as usize],
+                                rgb(c.muted),
                                 div()
                                     .id(("md-right-scroll", self.active_tab as usize))
-                                    .flex_1()
-                                    .min_h_0()
-                                    .overflow_y_scroll()
                                     .px(px(if c.compact { 12. } else { 20. }))
                                     .when(self.active_tab == ActiveTab::Templates, |d| {
                                         d.pt(px(14.))
                                     })
                                     .pb(px(14.))
                                     .child(right_body),
-                            ),
+                            )),
                     ),
             )
             .child(footer)
@@ -1235,9 +1307,6 @@ impl MarkdownWindow {
     fn render_queue_panel(&self, c: ThemeColors, cx: &Context<Self>) -> Div {
         let mut list = div()
             .id("md-queue-list")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap(px(4.))
@@ -1246,12 +1315,57 @@ impl MarkdownWindow {
         if self.queue.is_empty() {
             list = list.child(
                 div()
-                    .p(px(12.))
+                    .id("md-queue-drop")
+                    .tab_index(0)
+                    .cursor_pointer()
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(7.))
+                    .py(px(22.))
+                    .px(px(8.))
+                    .rounded(px(9.))
+                    .bg(rgb(c.paper))
+                    .border_1()
+                    .border_color(rgb(c.line))
+                    .hover(move |s| s.bg(rgb(c.selected)).border_color(rgb(c.accent)))
+                    .focus(move |s| s.border_color(rgb(c.accent)))
+                    .drag_over::<ExternalPaths>(move |s, _, _, _| {
+                        s.bg(rgb(c.selected)).border_color(rgb(c.accent))
+                    })
+                    .on_click(cx.listener(|w, _, _, cx| w.pick_markdown_files(cx)))
+                    .text_center()
                     .text_size(gpui::rems(12. / 16.))
                     .text_color(rgb(c.muted))
-                    .child(tr("拖入 .md 文件或点击「添加…」")),
+                    .child(crate::icons::icon_colored(
+                        "\u{e710}",
+                        23.,
+                        rgb(c.accent).into(),
+                    ))
+                    .child(
+                        div()
+                            .text_color(rgb(c.ink))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(tr("添加 Markdown 文件")),
+                    )
+                    .child(tr("也可拖入 .md 文件"))
+                    .child(
+                        div()
+                            .text_size(gpui::rems(11. / 16.))
+                            .child(conversion_shortcut("O")),
+                    ),
             );
         } else {
+            // Only spend a row on folder names where the filename alone
+            // cannot distinguish two inputs.
+            let mut seen = std::collections::HashSet::new();
+            let duplicates: std::collections::HashSet<_> = self
+                .queue
+                .iter()
+                .map(|q| q.file_name.as_str())
+                .filter(|name| !seen.insert(*name))
+                .collect();
             for (i, item) in self.queue.iter().enumerate() {
                 let selected = i == self.selected;
                 let (badge, badge_color) =
@@ -1259,6 +1373,8 @@ impl MarkdownWindow {
                         (tr("转换中"), c.accent)
                     } else if self.batch.as_ref().is_some_and(|b| b.pending(i)) {
                         (tr("等待转换"), c.muted)
+                    } else if item.invalid_margin.is_some() {
+                        (tr("页边距有误"), level_color(EventLevel::Error, c))
                     } else if let Some(res) = &item.last_result {
                         match res.outcome {
                             ConversionOutcome::Done if !res.diagnostics.is_empty() => {
@@ -1307,17 +1423,19 @@ impl MarkdownWindow {
                                 .flex()
                                 .flex_col()
                                 .gap(px(2.))
-                                .child(
-                                    div()
-                                        .truncate()
-                                        .text_size(gpui::rems(13. / 16.))
-                                        .font_weight(if selected {
-                                            FontWeight::SEMIBOLD
-                                        } else {
-                                            FontWeight::NORMAL
-                                        })
-                                        .child(item.file_name.clone()),
-                                )
+                                .child(file_labels::title(item.file_name.clone(), 13.).font_weight(
+                                    if selected {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::NORMAL
+                                    },
+                                ))
+                                .when(duplicates.contains(item.file_name.as_str()), |d| {
+                                    d.children(file_labels::directory_line(
+                                        &item.path,
+                                        rgb(c.muted).into(),
+                                    ))
+                                })
                                 .child(
                                     div()
                                         .flex()
@@ -1331,11 +1449,10 @@ impl MarkdownWindow {
                                                 .child(badge),
                                         )
                                         .child(
-                                            div()
+                                            file_labels::title(detail, 11.)
+                                                .flex_1()
                                                 .min_w_0()
-                                                .truncate()
-                                                .text_color(rgb(c.muted))
-                                                .child(detail),
+                                                .text_color(rgb(c.muted)),
                                         ),
                                 ),
                         )
@@ -1394,11 +1511,15 @@ impl MarkdownWindow {
                         div()
                             .flex()
                             .gap(px(5.))
-                            .child(
-                                ui_button("md-add-files", tr("添加…"), false, c)
-                                    .tooltip(self.text_tip(conversion_shortcut("O")))
-                                    .on_click(cx.listener(|w, _, _, cx| w.pick_markdown_files(cx))),
-                            )
+                            .when(!self.queue.is_empty(), |d| {
+                                d.child(
+                                    ui_button("md-add-files", tr("添加…"), false, c)
+                                        .tooltip(self.text_tip(conversion_shortcut("O")))
+                                        .on_click(
+                                            cx.listener(|w, _, _, cx| w.pick_markdown_files(cx)),
+                                        ),
+                                )
+                            })
                             .when(!self.queue.is_empty() && self.batch.is_none(), |d| {
                                 d.child(ui_button("md-clear-files", tr("清空"), false, c).on_click(
                                     cx.listener(|w, _, _, cx| {
@@ -1406,6 +1527,7 @@ impl MarkdownWindow {
                                             return;
                                         }
                                         w.queue.clear();
+                                        w.choosing_template = false;
                                         w.logs.clear();
                                         w.selected = 0;
                                         if !w.busy() {
@@ -1418,7 +1540,12 @@ impl MarkdownWindow {
                             }),
                     ),
             )
-            .child(list)
+            .child(ScrollBar::panel(
+                "md-queue-bar",
+                &self.queue_scroll,
+                rgb(c.muted),
+                list,
+            ))
             .when(
                 failed > 0 && !self.busy() && self.inspecting_count == 0,
                 |d| {
@@ -1482,7 +1609,10 @@ impl MarkdownWindow {
                     .cursor_pointer()
                     .h(px(28.))
                     .px(px(11.))
-                    .rounded(px(4.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(gpui::transparent_black())
+                    .focus(move |s| s.border_color(rgb(c.accent)))
                     .flex()
                     .items_center()
                     .text_size(gpui::rems(12. / 16.))
@@ -1553,11 +1683,9 @@ impl MarkdownWindow {
                     .id("md-status")
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .text_size(gpui::rems(12. / 16.))
                     .text_color(rgb(c.muted))
                     .tooltip(self.text_tip(self.status_message.clone()))
-                    .child(self.status_message.clone()),
+                    .child(file_labels::title(self.status_message.clone(), 12.)),
             )
             .child(
                 div()
@@ -1573,7 +1701,7 @@ impl MarkdownWindow {
                     })
                     .when(!busy, |d| {
                         d.child(
-                            ui_button("md-convert-one", tr("转换当前"), false, c)
+                            ui_button("md-convert-one", tr("转换当前"), self.queue.len() <= 1, c)
                                 .tooltip(self.text_tip(conversion_shortcut("Enter")))
                                 .when(!can_convert, |d| d.opacity(0.5))
                                 .when(can_convert, |d| {
@@ -1582,18 +1710,18 @@ impl MarkdownWindow {
                                     }))
                                 }),
                         )
-                        .child(
-                            ui_button("md-convert-all", tr("全部转换"), true, c)
-                                .tooltip(self.text_tip(conversion_shortcut("Shift+Enter")))
-                                .when(!can_convert, |d| d.opacity(0.5))
-                                .when(can_convert, |d| {
-                                    d.on_click(
-                                        cx.listener(|w, _, _, cx| {
+                        .when(self.queue.len() > 1, |d| {
+                            d.child(
+                                ui_button("md-convert-all", tr("全部转换"), true, c)
+                                    .tooltip(self.text_tip(conversion_shortcut("Shift+Enter")))
+                                    .when(!can_convert, |d| d.opacity(0.5))
+                                    .when(can_convert, |d| {
+                                        d.on_click(cx.listener(|w, _, _, cx| {
                                             w.start_conversion(Scope::All, cx)
-                                        }),
-                                    )
-                                }),
-                        )
+                                        }))
+                                    }),
+                            )
+                        })
                     }),
             )
     }
@@ -1609,9 +1737,10 @@ pub(super) fn ui_button(
         .id(id)
         .tab_index(0)
         .cursor_pointer()
-        .h(px(27.))
+        .min_h(px(28.))
+        .py(px(3.))
         .px(px(10.))
-        .rounded(px(4.))
+        .rounded(px(6.))
         .border_1()
         .border_color(rgb(if primary { c.accent } else { c.line }))
         .bg(rgb(if primary { c.accent } else { c.paper }))
@@ -1627,7 +1756,7 @@ pub(super) fn ui_button(
                 s.border_color(rgb(c.accent))
             }
         })
-        .focus(move |s| s.border_color(rgb(c.accent)))
+        .focus(move |s| s.border_color(rgb(if primary { c.on_accent } else { c.accent })))
         .child(label.into())
 }
 
@@ -1649,6 +1778,7 @@ pub(super) fn toggle_pill(
 ) -> Stateful<Div> {
     let track = div()
         .w(px(28.))
+        .flex_none()
         .h(px(15.))
         .rounded_full()
         .px(px(2.))
@@ -1665,13 +1795,15 @@ pub(super) fn toggle_pill(
         .id(id)
         .tab_index(0)
         .cursor_pointer()
-        .h(px(28.))
+        .min_h(px(28.))
+        .py(px(3.))
         .px(px(9.))
-        .rounded(px(4.))
+        .rounded(px(6.))
         .border_1()
         .border_color(rgb(c.line))
         .bg(rgb(c.panel))
         .hover(move |s| s.border_color(rgb(c.accent)))
+        .focus(move |s| s.border_color(rgb(c.accent)))
         .flex()
         .items_center()
         .gap(px(8.))
@@ -1725,6 +1857,7 @@ mod tests {
             file_name: path.into(),
             metadata: Default::default(),
             layout_overrides: Default::default(),
+            invalid_margin: None,
             source_header: None,
             write_pending: None,
             mermaid_count: 0,
@@ -1732,6 +1865,26 @@ mod tests {
             last_result: None,
             outputs: Vec::new(),
         }
+    }
+
+    #[test]
+    fn invalid_margin_stays_with_its_row_and_only_blocks_affected_exports() {
+        let mut queue = [queued("a.md"), queued("b.md")];
+        queue[1].edit_margin("1cm 2cm".into());
+        assert_eq!(queue[1].margin_text(), "1cm 2cm");
+        queue[1].edit_margin("2cm 3".into());
+        assert_eq!(queue[1].margin_text(), "2cm 3");
+        assert!(queue[1].metadata.margin.is_none());
+        assert_eq!(Scope::All.invalid_margin(&queue), Some(1));
+        assert_eq!(Scope::One(0).invalid_margin(&queue), None);
+        assert_eq!(Scope::One(1).invalid_margin(&queue), Some(1));
+        assert_eq!(Scope::Failed.invalid_margin(&queue), None);
+        queue[1].edit_margin("2cm 3mm".into());
+        assert_eq!(Scope::All.invalid_margin(&queue), None);
+        queue[1].edit_margin("bad".into());
+        queue[1].edit_margin("  ".into());
+        assert_eq!(Scope::All.invalid_margin(&queue), None);
+        assert!(queue[1].margin_text().is_empty());
     }
 
     #[test]

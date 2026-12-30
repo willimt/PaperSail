@@ -261,10 +261,7 @@ impl Reader {
         self.clear_temporary_fit();
         self.zoom = p.zoom_mode(self.prefs.default_zoom);
         self.pending_position = Some(p);
-        if w.viewport_size().width < px(820.) {
-            self.dismiss_overlay_sidebar(w);
-            w.focus(&self.focus);
-        }
+        self.finish_sidebar_jump(w);
         cx.notify();
     }
 

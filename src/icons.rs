@@ -1,8 +1,7 @@
 use gpui::{AssetSource, Div, Hsla, SharedString, div, prelude::*, px, rems};
-#[cfg(not(windows))]
 use gpui::{Bounds, Pixels, TransformationMatrix, Window, canvas};
 #[cfg(windows)]
-use gpui::{FontWeight, canvas, font, point};
+use gpui::{font, point};
 use std::borrow::Cow;
 
 pub(crate) struct IconAssets;
@@ -35,7 +34,6 @@ fn svg_for_asset_path(path: &str) -> Option<&'static str> {
     svg_for_codepoint(code)
 }
 
-#[cfg(not(windows))]
 fn paint_icon(glyph: &'static str, bounds: Bounds<Pixels>, window: &mut Window, cx: &gpui::App) {
     if let Some(path) = asset_path(glyph) {
         let color = window.text_style().color;
@@ -43,19 +41,8 @@ fn paint_icon(glyph: &'static str, bounds: Bounds<Pixels>, window: &mut Window, 
     }
 }
 
-/// Render an icon scaled with `ui_font_size` (`rems(size_px / 16.)`), inheriting current text color.
-#[cfg(windows)]
-pub(crate) fn icon(glyph: &'static str, size_px: f32) -> Div {
-    div()
-        .flex_none()
-        .font_family("Segoe MDL2 Assets")
-        .font_weight(FontWeight::NORMAL)
-        .text_size(rems(size_px / 16.))
-        .child(glyph)
-}
-
-/// Render an icon scaled with `ui_font_size` (`rems(size_px / 16.)`), inheriting current text color.
-#[cfg(not(windows))]
+/// Use the same artwork for tools on every platform. Several identifiers
+/// (notably bookmarks and split view) mean something else in the Windows font.
 pub(crate) fn icon(glyph: &'static str, size_px: f32) -> Div {
     const SVG_SCALE: f32 = 1.25;
     let s = rems(size_px * SVG_SCALE / 16.);
@@ -74,9 +61,9 @@ pub(crate) fn icon(glyph: &'static str, size_px: f32) -> Div {
         )
 }
 
-/// Render an icon at a fixed logical pixel size, inheriting current text color.
+/// Match the system caption controls on Windows.
 #[cfg(windows)]
-pub(crate) fn icon_px(glyph: &'static str, size_px: f32) -> Div {
+fn caption(glyph: &'static str, size_px: f32) -> Div {
     div().size_full().child(
         canvas(
             |_, _, _| (),
@@ -98,8 +85,11 @@ pub(crate) fn icon_px(glyph: &'static str, size_px: f32) -> Div {
 }
 
 /// Render an icon at a fixed logical pixel size, inheriting current text color.
-#[cfg(not(windows))]
 pub(crate) fn icon_px(glyph: &'static str, size_px: f32) -> Div {
+    #[cfg(windows)]
+    if matches!(glyph, "\u{e921}" | "\u{e922}" | "\u{e923}" | "\u{e8bb}") {
+        return caption(glyph, size_px);
+    }
     const SVG_PX_SCALE: f32 = 1.3;
     let s = px(size_px * SVG_PX_SCALE);
     div()
@@ -224,6 +214,10 @@ fn svg_for_codepoint(code: u32) -> Option<&'static str> {
         0xe74e => icon_svg!(
             r#"<path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/>"#
         ),
+        // Command palette
+        0xe756 => icon_svg!(
+            r#"<rect x="2" y="4" width="20" height="16" rx="3"/><path d="m6 9 3 3-3 3m6 0h5"/>"#
+        ),
         // Keyboard
         0xe765 => icon_svg!(
             r#"<rect x="2" y="6" width="20" height="12" rx="2"/><line x1="6" y1="10" x2="6.01" y2="10"/><line x1="10" y1="10" x2="10.01" y2="10"/><line x1="14" y1="10" x2="14.01" y2="10"/><line x1="18" y1="10" x2="18.01" y2="10"/><line x1="7" y1="14" x2="17" y2="14"/>"#
@@ -256,6 +250,10 @@ fn svg_for_codepoint(code: u32) -> Option<&'static str> {
         0xe7a7 => {
             icon_svg!(r#"<polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/>"#)
         }
+        // Warning
+        0xe7ba => icon_svg!(
+            r#"<path d="M10.4 4.2a1.8 1.8 0 0 1 3.2 0l8 14A1.8 1.8 0 0 1 20 21H4a1.8 1.8 0 0 1-1.6-2.8zM12 9v5m0 3v.1"/>"#
+        ),
         // Highlight (marker)
         0xe7e6 => icon_svg!(
             r#"<path d="M9 11l-6 6v3h9l3-3"/><path d="M22 12l-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/>"#
@@ -376,7 +374,7 @@ const ALL_GLYPHS: &[&str] = &[
     "\u{e7a7}", "\u{e7e6}", "\u{e81c}", "\u{e82d}", "\u{e838}", "\u{e8a0}", "\u{e8a4}", "\u{e8a5}",
     "\u{e8a7}", "\u{e8b7}", "\u{e8bb}", "\u{e8c1}", "\u{e8c4}", "\u{e8c8}", "\u{e8d2}", "\u{e8dc}",
     "\u{e8e5}", "\u{e8f1}", "\u{e8f2}", "\u{e8fd}", "\u{e90f}", "\u{e921}", "\u{e922}", "\u{e923}",
-    "\u{e946}", "\u{e9a6}", "\u{ea3a}", "\u{eb9f}", "\u{ede0}", "\u{edfb}",
+    "\u{e946}", "\u{e9a6}", "\u{ea3a}", "\u{eb9f}", "\u{ede0}", "\u{edfb}", "\u{e756}", "\u{e7ba}",
 ];
 
 #[cfg(test)]

@@ -18,6 +18,7 @@ struct BuiltinAsset {
     id: &'static str,
     manifest: &'static str,
     template: &'static str,
+    preview: &'static [u8],
 }
 
 macro_rules! builtin_asset {
@@ -26,6 +27,7 @@ macro_rules! builtin_asset {
             id: $id,
             manifest: include_str!(concat!("../../assets/templates/", $id, "/template.json")),
             template: include_str!(concat!("../../assets/templates/", $id, "/template.typ")),
+            preview: include_bytes!(concat!("../../assets/templates/", $id, "/preview.png")),
         }
     };
 }
@@ -38,6 +40,10 @@ const BUILTINS: [BuiltinAsset; 6] = [
     builtin_asset!("research-paper"),
     builtin_asset!("field-notes"),
 ];
+
+pub(crate) fn builtin_previews() -> impl Iterator<Item = (&'static str, &'static [u8])> {
+    BUILTINS.iter().map(|asset| (asset.id, asset.preview))
+}
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -2084,6 +2090,52 @@ mod tests {
             w.finish().unwrap();
         }
         assert!(mgr.import_zip_bundle(&bad_zip).is_err());
+    }
+
+    #[test]
+    fn builtin_samples_are_small_decodable_portrait_pages() {
+        for (id, png) in builtin_previews() {
+            let page = image::load_from_memory_with_format(png, image::ImageFormat::Png)
+                .unwrap_or_else(|err| panic!("{id}: {err}"));
+            assert!(page.width() >= 160 && page.height() > page.width(), "{id}");
+            assert!(png.len() < 128 * 1024, "{id}");
+        }
+    }
+
+    #[test]
+    #[ignore = "regenerate template sample pages using the local Typst CLI"]
+    fn render_template_samples() {
+        let (typst, _) = crate::md2typst::typst::resolve_typst_binary("");
+        let typst = typst.expect("Set PAPERSAIL_TYPST_BIN to regenerate the template samples");
+        let tmp = tempfile::tempdir().unwrap();
+        let manager = TemplateManager::with_user_dir(tmp.path().join("user")).unwrap();
+        let output = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/template-samples");
+        fs::create_dir_all(&output).unwrap();
+        for tpl in manager.list_templates() {
+            let src = manager.read_template_source(&tpl.id).unwrap();
+            let meta = DocumentMetadata {
+                title: "PaperSail".into(),
+                subtitle: "A field guide to reading".into(),
+                author: "PaperSail".into(),
+                date: "2026".into(),
+                show_cover: tpl.defaults.show_cover,
+                show_toc: tpl.defaults.show_toc,
+                toc_depth: tpl.defaults.toc_depth,
+                lang: "en".into(),
+                ..Default::default()
+            };
+            let sample = "= Introduction\n\n#lorem(56)\n\n== Observations\n\n#lorem(60)\n\n= Results\n\n#lorem(37)\n\n#table(columns: (1fr,1fr,1fr), table.header([Edition], [Chapters], [Pages]), [First], [8], [256], [Second], [10], [328])\n\n#lorem(47)";
+            let source = apply_template_for_config(&tpl, &src, &meta, sample, "", true);
+            let path = tmp.path().join("sample.typ");
+            fs::write(&path, source).unwrap();
+            let status = std::process::Command::new(&typst)
+                .args(["compile", "--pages", "1", "--ppi", "24"])
+                .arg(&path)
+                .arg(output.join(format!("{}.png", tpl.id)))
+                .status()
+                .unwrap();
+            assert!(status.success(), "{}", tpl.id);
+        }
     }
 
     #[test]

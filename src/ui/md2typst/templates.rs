@@ -1,4 +1,4 @@
-use super::{MarkdownWindow, ThemeColors, open_with_system_path, ui_button};
+use super::{MarkdownWindow, ThemeColors, open_with_system_path, preview, ui_button};
 use crate::i18n::tr;
 use crate::md2typst::templates::TemplateManager;
 use gpui::{
@@ -294,15 +294,26 @@ pub(super) fn render(win: &MarkdownWindow, c: ThemeColors, cx: &Context<Markdown
                     div()
                         .flex()
                         .items_center()
-                        .justify_between()
+                        .gap(px(10.))
                         .child(
                             div()
+                                .id(("tpl-sample", idx))
+                                .tooltip(preview::tip(tpl, c))
+                                .child(preview::thumbnail(tpl, 32., c)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .line_clamp(2)
                                 .text_size(gpui::rems(13. / 16.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(tpl.display_name().to_string()),
                         )
                         .child(
                             div()
+                                .max_w(gpui::relative(0.42))
+                                .truncate()
                                 .text_size(gpui::rems(11. / 16.))
                                 .text_color(rgb(c.muted))
                                 .child(format!("v{} · {}", tpl.version, tpl.display_author())),

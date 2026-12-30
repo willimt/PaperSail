@@ -337,16 +337,20 @@ impl Layout {
         }
     }
 
-    /// A saved pan is relative to the scroll extent after switching to the destination.
-    pub fn destination_x(&self, sheet: Sheet, viewport_width: f32, pan: f32) -> f32 {
-        let row_extent = sheet.max_pan(viewport_width);
-        let scroll_extent = if self.mode == ViewMode::Single {
-            row_extent
+    /// The selected sheet can change the scroll range in single-page mode.
+    pub(super) fn destination_extent(&self, sheet: Sheet, viewport_width: f32) -> f32 {
+        if self.mode == ViewMode::Single {
+            sheet.max_pan(viewport_width)
         } else {
             (self.width - viewport_width).max(0.)
-        };
+        }
+    }
+
+    /// A saved pan is relative to the scroll extent after switching to the destination.
+    pub fn destination_x(&self, sheet: Sheet, viewport_width: f32, pan: f32) -> f32 {
+        let scroll_extent = self.destination_extent(sheet, viewport_width);
         if scroll_extent > 0. {
-            pan.clamp(0., row_extent) / scroll_extent
+            pan.clamp(0., sheet.max_pan(viewport_width)) / scroll_extent
         } else {
             0.
         }

@@ -805,7 +805,6 @@ fn dynamic_mermaid_fence(code: &str) -> String {
 mod tests {
     use super::*;
     use crate::md2typst::parser::inspect_markdown;
-    use crate::md2typst::typst::resolve_typst_binary;
 
     #[test]
     fn cancellation_keeps_the_pdf_and_reports_only_outputs_already_written() {
@@ -1189,17 +1188,49 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires local typst.exe, Edge/Chrome, and reference markdown file"]
-    fn converts_real_spec_across_all_three_templates_with_zero_warnings() {
-        let md_path = Path::new(r"D:\work\project\客户反馈流程\客户质量反馈处理系统需求说明书.md");
-        if !md_path.is_file() || resolve_typst_binary("").0.is_none() {
-            return;
+    #[ignore = "requires a local Typst CLI and Chromium-based browser"]
+    fn converts_multi_page_spec_with_mermaid_without_warnings() {
+        // Exercise a real browser and compiler without depending on a developer's
+        // private documents or silently passing when the input is missing.
+        let tmp = tempfile::tempdir().unwrap();
+        let md_path = &tmp.path().join("阅读流程 v1.md");
+        let mut md_text = String::from(
+            r#"---
+title: PaperSail 阅读流程
+author: PaperSail
+---
+
+# 阅读文档
+
+```mermaid
+flowchart LR
+  A[打开文档] --> B[查找章节]
+  B --> C[添加批注]
+  C --> D[保存副本]
+```
+
+# 阅读进度
+
+```mermaid
+sequenceDiagram
+  Reader->>Session: Save page and zoom
+  Session-->>Reader: Restore position
+```
+
+"#,
+        );
+        for chapter in 1..=12 {
+            md_text.push_str(&format!("## Chapter {chapter} · 回归检查\n\n"));
+            for page in 1..=10 {
+                md_text.push_str(&format!(
+                    "Page {page}. Open the document, select the destination in the outline, and check that the correct page is shown. Return to the previous location.\n\n"
+                ));
+            }
         }
-        let md_text = fs::read_to_string(md_path).unwrap();
+        fs::write(md_path, &md_text).unwrap();
         let inspection = inspect_markdown(&md_text, md_path);
         assert_eq!(inspection.mermaid_count, 2);
 
-        let tmp = tempfile::tempdir().unwrap();
         let tpl_mgr = TemplateManager::with_user_dir(tmp.path().join("user-tpls")).unwrap();
         let engine = crate::pdf::PdfEngine::load().unwrap();
         let mut mermaid_session = MermaidSession::new(String::new());

@@ -2,6 +2,10 @@ use super::{Colors, Reader, search::RESULTS_WIDTH};
 use gpui::{prelude::*, *};
 use std::cell::Cell;
 
+pub(super) fn overlays_document(window_width: f32) -> bool {
+    window_width < 820.
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct SidebarState {
     open: bool,
@@ -60,6 +64,25 @@ impl WorkspaceSidebar {
         state.width = width;
         self.state.set(state);
     }
+
+    fn dismiss_overlay(&self, width: f32) -> bool {
+        if overlays_document(width) && self.is_manual() && self.is_open() {
+            self.set_open(false);
+            return true;
+        }
+        false
+    }
+
+    fn reveal_result(&self, width: f32, results_open: &mut bool) -> bool {
+        // Closing results alone could expose a second overlay (manual navigation).
+        // An automatic sidebar can remain open for the next wide layout.
+        let closed_navigation = self.dismiss_overlay(width);
+        if overlays_document(width) && *results_open {
+            *results_open = false;
+            return true;
+        }
+        closed_navigation
+    }
 }
 
 pub(super) struct Resize {
@@ -70,7 +93,7 @@ pub(super) struct Resize {
 
 fn bounded_width(desired: f32, window_width: f32, split: bool) -> f32 {
     // Keep part of the document accessible even when the sidebar floats over it.
-    let document_space = if window_width < 820. {
+    let document_space = if overlays_document(window_width) {
         72.
     } else if split {
         560.
@@ -81,8 +104,14 @@ fn bounded_width(desired: f32, window_width: f32, split: bool) -> f32 {
     desired.clamp(216_f32.min(maximum), maximum)
 }
 
+fn default_navigation_width(rem: f32) -> f32 {
+    // Keep roughly the same amount of a chapter title visible at larger
+    // text sizes. Explicit widths and split-view limits still take priority.
+    (rem * 13.5).round().clamp(224., 360.)
+}
+
 fn auto_sidebar_fits(width: f32, sidebar: f32, split: bool) -> bool {
-    width >= 820. && (!split || width - sidebar >= 720.)
+    !overlays_document(width) && (!split || width - sidebar >= 720.)
 }
 
 fn manual_navigation_after_resize(manual: bool, results_open: bool) -> bool {
@@ -120,9 +149,22 @@ impl Reader {
     }
 
     pub(super) fn dismiss_overlay_sidebar(&self, window: &Window) {
-        if window.viewport_size().width < px(820.) && self.workspace_sidebar.is_manual() {
-            self.workspace_sidebar.set_open(false);
+        self.workspace_sidebar
+            .dismiss_overlay(f32::from(window.viewport_size().width));
+    }
+
+    pub(super) fn finish_sidebar_jump(&self, window: &mut Window) {
+        if overlays_document(f32::from(window.viewport_size().width)) {
+            self.dismiss_overlay_sidebar(window);
+            window.focus(&self.focus);
         }
+    }
+
+    pub(super) fn dismiss_search_overlay(&mut self, window: &Window) -> bool {
+        self.workspace_sidebar.reveal_result(
+            f32::from(window.viewport_size().width),
+            &mut self.search.results_open,
+        )
     }
 
     pub(super) fn sidebar_visible(&self, window: &Window) -> bool {
@@ -140,7 +182,9 @@ impl Reader {
     }
 
     pub(super) fn docked_sidebar_width(&self, window: &Window) -> f32 {
-        if window.viewport_size().width >= px(820.) && self.sidebar_visible(window) {
+        if !overlays_document(f32::from(window.viewport_size().width))
+            && self.sidebar_visible(window)
+        {
             self.sidebar_width(window)
         } else {
             0.
@@ -160,7 +204,7 @@ impl Reader {
             .unwrap_or(if self.search.results_open {
                 RESULTS_WIDTH
             } else {
-                224.
+                default_navigation_width(f32::from(window.rem_size()))
             });
         bounded_width(
             desired,
@@ -250,6 +294,50 @@ impl Reader {
 #[cfg(test)]
 mod tests {
     use super::bounded_width;
+
+    #[test]
+    fn default_navigation_width_follows_the_font_and_respects_split_limits() {
+        use super::default_navigation_width as width;
+        assert_eq!(width(16.), 224.);
+        assert_eq!(width(22.), 297.);
+        assert_eq!(width(28.), 360.);
+        assert_eq!(bounded_width(width(26.), 820., true), 260.);
+    }
+
+    #[test]
+    fn jumping_to_a_result_reveals_only_overlaid_panes_and_preserves_automatic_navigation() {
+        for (width, overlay) in [(550., true), (819.5, true), (820., false), (1200., false)] {
+            for manual in [false, true] {
+                let sidebar = super::WorkspaceSidebar::new(true);
+                if manual {
+                    sidebar.set_open_manual(true);
+                }
+                sidebar.set_width(Some(311));
+                let mut results_open = true;
+                assert_eq!(sidebar.reveal_result(width, &mut results_open), overlay);
+                assert_eq!(results_open, !overlay);
+                assert_eq!(sidebar.is_open(), !(manual && overlay));
+                assert_eq!(sidebar.is_manual(), manual);
+                assert_eq!(sidebar.width(), Some(311));
+                // The next jump must not move focus again.
+                assert!(!sidebar.reveal_result(width, &mut results_open));
+            }
+        }
+    }
+
+    #[test]
+    fn search_reports_only_the_navigation_overlay_it_actually_closes() {
+        let sidebar = super::WorkspaceSidebar::new(true);
+        let mut results_open = false;
+        // Automatic navigation is already hidden below the breakpoint.
+        assert!(!sidebar.reveal_result(550., &mut results_open));
+        sidebar.set_open_manual(true);
+        assert!(!sidebar.reveal_result(820., &mut results_open));
+        assert!(sidebar.is_open());
+        assert!(sidebar.reveal_result(819., &mut results_open));
+        assert!(!sidebar.is_open());
+        assert!(!sidebar.reveal_result(819., &mut results_open));
+    }
 
     #[test]
     fn resizing_search_results_preserves_navigation_preference() {

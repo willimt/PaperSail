@@ -170,7 +170,12 @@ impl Reader {
             self.links.forward.push(current);
         }
         self.cancel_page_interaction();
-        window.focus(&self.focus);
+        if self.search.visible {
+            self.dismiss_search_overlay(window);
+        }
+        if !self.search.visible || !self.search.input.focus_handle(cx).is_focused(window) {
+            window.focus(&self.focus);
+        }
         self.set_link_position(target);
         cx.notify();
     }

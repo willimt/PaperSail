@@ -90,6 +90,20 @@ fn member<'a>(bytes: &mut &'a [u8]) -> Option<&'a [u8]> {
     Some(data)
 }
 
+// The shipped snapshot stores all four original files verbatim. Reuse them
+// to exercise the directory importer without requiring a second installation.
+#[cfg(test)]
+pub(super) fn unpack_test_pairs(bytes: &[u8], directory: &Path) {
+    let mut remaining = bytes.strip_prefix(MAGIC).unwrap();
+    for name in ["SumatraDict", "SumatraDictZh"] {
+        for ext in ["idx", "dat"] {
+            let path = directory.join(name).with_extension(ext);
+            std::fs::write(path, member(&mut remaining).unwrap()).unwrap();
+        }
+    }
+    assert!(remaining.is_empty());
+}
+
 fn read_record(
     record: &[u8],
     mut sense: impl FnMut(&str, &str, &str),

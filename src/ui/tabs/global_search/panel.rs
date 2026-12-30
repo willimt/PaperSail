@@ -1,16 +1,17 @@
 use super::*;
-use crate::ui::{header, search, welcome};
+use crate::ui::{file_details, header, search};
 
 #[derive(Clone, Copy)]
-struct Layout {
+pub(super) struct Layout {
     top: Pixels,
     width: Pixels,
     row: Pixels,
     list: Pixels,
+    pub(super) visible: usize,
 }
 
 impl Layout {
-    fn new(viewport: Size<Pixels>, rem: Pixels, count: usize) -> Self {
+    pub(super) fn new(viewport: Size<Pixels>, rem: Pixels, count: usize) -> Self {
         let top = (viewport.height * 0.10).clamp(px(24.), px(76.));
         let width = (viewport.width - px(32.)).min((rem * 39.).max(px(580.)));
         let row = (rem * 2.45 + px(6.)).max(px(44.));
@@ -23,36 +24,10 @@ impl Layout {
             top,
             width,
             row,
+            visible,
             list: row * count.min(visible) as f32,
         }
     }
-}
-
-// Match the strip's middle ellipsis so long revision suffixes stay visible.
-// The count, folder line and file name have independent width constraints.
-fn file_heading(group: &Group, width: Pixels, c: Colors, font: Font, w: &Window) -> Div {
-    let name = file_label(&group.path);
-    let size = w.rem_size() * (13. / 16.);
-    let available = width - w.rem_size() * 6.25 - px(18.);
-    let label = tab_label(&name, f32::from(available), |s| {
-        text_width(w, &font, size, s)
-    });
-    div()
-        .flex_1()
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .gap(px(2.))
-        .line_height(relative(1.3))
-        .child(
-            div()
-                .w_full()
-                .truncate()
-                .text_size(size)
-                .font_weight(FontWeight::MEDIUM)
-                .child(label),
-        )
-        .children(welcome::directory_line(&group.path, c))
 }
 
 impl Workspace {
@@ -61,7 +36,6 @@ impl Workspace {
         row: Row,
         layout: Layout,
         c: Colors,
-        w: &Window,
         cx: &Context<Self>,
     ) -> Option<Stateful<Div>> {
         let state = self.global_search.as_ref()?;
@@ -84,14 +58,12 @@ impl Workspace {
                 } else {
                     c.canvas
                 };
-                let mut heading_font = font(self.current().read(cx).prefs.ui_font.clone());
-                heading_font.weight = FontWeight::MEDIUM;
                 let suffix = if group.limited { "+" } else { "" };
                 Some(
                     base.id(("global-heading", i))
                         .bg(c.panel)
                         .child(header::symbol("\u{e8a5}", 14., c.muted))
-                        .child(file_heading(group, layout.width, c, heading_font, w))
+                        .child(file_details(&group.path, c.muted))
                         .child(
                             div()
                                 .flex_none()
@@ -186,9 +158,9 @@ impl Workspace {
         let list = uniform_list(
             "global-search-results",
             count,
-            cx.processor(move |ws, range: std::ops::Range<usize>, w, cx| {
+            cx.processor(move |ws, range: std::ops::Range<usize>, _, cx| {
                 range
-                    .filter_map(|i| ws.global_search_row(rows[i], layout, c, w, cx))
+                    .filter_map(|i| ws.global_search_row(rows[i], layout, c, cx))
                     .collect()
             }),
         )

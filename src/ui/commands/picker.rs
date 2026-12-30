@@ -1,4 +1,5 @@
 use super::*;
+use crate::pdf::outline::OutlineEntry;
 use crate::session::same_path;
 use std::path::Path;
 
@@ -12,23 +13,120 @@ pub(in crate::ui) enum Mode {
 impl Mode {
     fn hint(self) -> &'static str {
         match self {
-            Self::Commands => "搜索命令，或输入页码、缩放比例（如 125%）",
+            Self::Commands => "命令、页码或缩放比例（如 125%）",
             Self::Files => "按文件名或路径搜索标签页和最近文档",
-            Self::Chapters => "输入章节标题搜索目录",
+            Self::Chapters => "输入章节标题或上级目录关键词",
         }
     }
+}
+
+#[derive(Clone, Copy)]
+enum FileSource {
+    Tab {
+        id: EntityId,
+        dirty: bool,
+        split: bool,
+    },
+    Recent(Option<ReadingPosition>),
 }
 
 #[derive(Clone)]
 enum Row {
     Action(Item),
-    File {
-        path: PathBuf,
-        tab: Option<EntityId>,
-        dirty: bool,
-    },
+    File { path: PathBuf, source: FileSource },
     // Use indices so the virtualized list only clones visible titles, even on large manuals.
-    Chapter(usize),
+    Chapter { index: usize, parent: Option<usize> },
+}
+
+#[derive(Clone, Copy)]
+struct PickerLayout {
+    width: Pixels,
+    top: Pixels,
+    row_height: Pixels,
+    visible_rows: usize,
+    show_group: bool,
+}
+
+impl PickerLayout {
+    fn new(view: Size<Pixels>, rem: Pixels, mode: Mode, rows: &[Row]) -> Self {
+        let width = (view.width - px(32.)).min((rem * 36.).max(px(550.)));
+        let top = (view.height * 0.12).clamp(px(42.), px(96.));
+        let chrome = (rem * 5. + px(24.)).max(px(126.));
+        let height = (view.height - top - chrome).clamp(px(60.), px(392.));
+        let two_lines = mode == Mode::Files
+            || (mode == Mode::Chapters
+                && rows.iter().any(|row| {
+                    matches!(
+                        row,
+                        Row::Chapter {
+                            parent: Some(_),
+                            ..
+                        }
+                    )
+                }));
+        let row_height = if two_lines {
+            (rem * 3.1).max(px(46.))
+        } else {
+            (rem * 1.9).max(px(32.))
+        };
+        Self {
+            width,
+            top,
+            row_height,
+            visible_rows: ((height / row_height) as usize).max(1),
+            show_group: width >= rem * 27.,
+        }
+    }
+}
+
+fn chapter_matches<'a>(
+    entries: &'a [OutlineEntry],
+    query: &str,
+) -> impl Iterator<Item = (usize, Option<usize>)> + use<'a> {
+    // Each term only needs its shallowest matching ancestor. This keeps a
+    // deep outline linear in the number of entries, even for a folded tree.
+    let mut terms: Vec<_> = query
+        .split_whitespace()
+        .map(|term| (term.to_lowercase(), None))
+        .collect();
+    let mut ancestors: Vec<usize> = Vec::new();
+    entries
+        .iter()
+        .enumerate()
+        .filter_map(move |(index, entry)| {
+            ancestors.truncate(entry.depth);
+            let parent = ancestors.last().copied();
+            ancestors.push(index);
+            if !terms.is_empty() {
+                let title = entry.title.to_lowercase();
+                let mut direct = false;
+                for (term, depth) in &mut terms {
+                    if depth.is_some_and(|d| d >= entry.depth) {
+                        *depth = None;
+                    }
+                    if title.contains(term.as_str()) {
+                        depth.get_or_insert(entry.depth);
+                        direct = true;
+                    }
+                }
+                // A parent match alone should not flood the list with all of its descendants.
+                if !direct || terms.iter().any(|(_, depth)| depth.is_none()) {
+                    return None;
+                }
+            }
+            Some((index, parent))
+        })
+}
+
+fn file_query(query: &str) -> String {
+    let query = query.trim();
+    // Windows "Copy as path" includes the surrounding quotes.
+    query
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(query)
+        .to_lowercase()
+        .replace('\\', "/")
 }
 
 fn file_rank(path: &Path, query: &str) -> Option<u8> {
@@ -52,14 +150,29 @@ fn file_rank(path: &Path, query: &str) -> Option<u8> {
         .then_some(3)
 }
 
-pub(in crate::ui) fn next_index(key: &str, current: usize, count: usize) -> Option<usize> {
+// Centering an item in an even number of rows leaves two half-visible
+// neighbours. Only scroll when needed and align the edge we crossed.
+pub(in crate::ui) fn list_edge(key: &str) -> ScrollStrategy {
+    if matches!(key, "up" | "pageup" | "home") {
+        ScrollStrategy::Top
+    } else {
+        ScrollStrategy::Bottom
+    }
+}
+
+pub(in crate::ui) fn next_index(
+    key: &str,
+    current: usize,
+    count: usize,
+    step: usize,
+) -> Option<usize> {
     let last = count.checked_sub(1)?;
     let current = current.min(last);
     Some(match key {
         "up" => current.checked_sub(1).unwrap_or(last),
         "down" => (current + 1) % count,
-        "pageup" => current.saturating_sub(6),
-        "pagedown" => (current + 6).min(last),
+        "pageup" => current.saturating_sub(step),
+        "pagedown" => current.saturating_add(step).min(last),
         "home" => 0,
         "end" => last,
         _ => return None,
@@ -130,39 +243,32 @@ impl Reader {
         match mode {
             Mode::Commands => self.commands(cx).into_iter().map(Row::Action).collect(),
             Mode::Chapters => {
-                let query = query.to_lowercase();
                 let Ok(entries) = self.outline.entries() else {
                     return Vec::new();
                 };
-                entries
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, entry)| {
-                        entry.target?;
-                        if !query.is_empty() {
-                            let title = entry.title.to_lowercase();
-                            if !query.split_whitespace().all(|term| title.contains(term)) {
-                                return None;
-                            }
-                        }
-                        Some(Row::Chapter(i))
-                    })
+                chapter_matches(entries, query)
+                    .filter(|&(index, _)| entries[index].target.is_some())
+                    .map(|(index, parent)| Row::Chapter { index, parent })
                     .collect()
             }
             Mode::Files => {
-                let query = query.to_lowercase().replace('\\', "/");
+                let query = file_query(query);
                 let workspace = self.workspace.upgrade();
                 let tabs = workspace.iter().flat_map(|ws| ws.read(cx).tab_paths());
                 let mut matches = Vec::new();
-                for (id, path, dirty) in tabs.clone() {
+                for (tab, path, dirty) in tabs.clone() {
                     if let Some(rank) = file_rank(path, &query) {
+                        let id = tab.entity_id();
+                        let current = id == cx.entity_id();
+                        // The active Reader is already borrowed by the picker.
+                        let split =
+                            !current && self.ready_for_split() && tab.read(cx).ready_for_split();
                         // Prefer another open tab over the already focused document.
                         matches.push((
-                            (rank, id == cx.entity_id()),
+                            (rank, current),
                             Row::File {
                                 path: path.to_path_buf(),
-                                tab: Some(id),
-                                dirty,
+                                source: FileSource::Tab { id, dirty, split },
                             },
                         ));
                     }
@@ -177,8 +283,9 @@ impl Reader {
                             (rank, false),
                             Row::File {
                                 path: entry.path.clone(),
-                                tab: None,
-                                dirty: false,
+                                source: FileSource::Recent(
+                                    entry.position.filter(|_| self.prefs.remember_position),
+                                ),
                             },
                         ));
                     }
@@ -192,16 +299,25 @@ impl Reader {
     fn accept_result(
         &mut self,
         row: &Row,
-        reference: bool,
+        side_by_side: bool,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.close_picker(w, cx);
         match row {
             Row::Action(item) => self.run_command(item.0, w, cx),
-            Row::File { tab: Some(id), .. } => cx.emit(TabRequest::Activate(*id)),
+            Row::File {
+                source: FileSource::Tab { id, split, .. },
+                ..
+            } => {
+                if *split && side_by_side {
+                    cx.emit(TabRequest::SplitRight(*id));
+                } else {
+                    cx.emit(TabRequest::Activate(*id));
+                }
+            }
             Row::File { path, .. } => self.open(path.clone(), w, cx),
-            Row::Chapter(i) => {
+            Row::Chapter { index: i, .. } => {
                 let Some(target) = self
                     .outline
                     .entries()
@@ -211,14 +327,11 @@ impl Reader {
                 else {
                     return;
                 };
-                if reference {
+                if side_by_side {
                     self.open_reference_target(reference::ReferenceTarget::Link(target), w, cx);
                 } else {
                     self.outline.reveal(*i);
-                    if w.viewport_size().width < px(820.) {
-                        self.dismiss_overlay_sidebar(w);
-                        self.search.results_open = false;
-                    }
+                    self.dismiss_search_overlay(w);
                     self.follow_link(
                         target,
                         links::LinkPane::Document { chapter: Some(*i) },
@@ -272,13 +385,13 @@ impl Reader {
                     }
                 }
                 k @ ("up" | "down" | "pageup" | "pagedown" | "home" | "end") => {
+                    let rows = self.picker_rows(mode, cx);
+                    let layout = PickerLayout::new(w.viewport_size(), w.rem_size(), mode, &rows);
                     if let Some(index) =
-                        next_index(k, self.palette.selected, self.picker_rows(mode, cx).len())
+                        next_index(k, self.palette.selected, rows.len(), layout.visible_rows)
                     {
                         self.palette.selected = index;
-                        self.palette
-                            .scroll
-                            .scroll_to_item(index, ScrollStrategy::Center);
+                        self.palette.scroll.scroll_to_item(index, list_edge(k));
                         cx.notify();
                     }
                 }
@@ -296,13 +409,13 @@ impl Reader {
         i: usize,
         selected: bool,
         c: Colors,
-        height: Pixels,
+        layout: PickerLayout,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let mut d = div()
             .id(("picker-row", i))
             .w_full()
-            .h(height)
+            .h(layout.row_height)
             .px_2()
             .flex()
             .items_center()
@@ -320,69 +433,122 @@ impl Reader {
                 .text_color(c.muted)
                 .child(text)
         };
-        let title = |text: String| {
-            div()
-                .min_w_0()
-                .flex_1()
-                .truncate()
-                .text_size(rems(13. / 16.))
-                .child(text)
-        };
         d = match &row {
-            Row::Action(Item(_, group, label, key)) => d
-                .child(
-                    detail((*group).into()).w(rems(if crate::i18n::language().is_english() {
-                        5.
-                    } else {
-                        3.
-                    })),
-                )
-                .child(title(label.clone()))
-                .when(!key.is_empty(), |d| {
-                    d.child(
-                        detail(key.clone())
-                            .px(px(5.))
-                            .rounded_sm()
-                            .border_1()
-                            .border_color(c.line)
-                            .bg(c.panel),
-                    )
-                }),
-            Row::File { path, tab, dirty } => {
-                let tip = path.display().to_string();
-                let label = match tab {
-                    Some(id) if *id == cx.entity_id() => tr("当前标签"),
-                    Some(_) => tr("已打开"),
-                    None => tr("最近打开"),
-                };
+            Row::Action(Item(_, group, label, key)) => {
+                let tip = format!("{group} · {label}");
                 d.tooltip(move |_, cx| cx.new(|_| tabs::HeaderTip(tip.clone(), c)).into())
+                    .when(layout.show_group, |d| {
+                        d.child(detail((*group).into()).w(rems(
+                            if crate::i18n::language().is_english() {
+                                5.
+                            } else {
+                                3.
+                            },
+                        )))
+                    })
+                    .child(
+                        crate::ui::file_labels::title(label.clone(), 13.)
+                            .min_w_0()
+                            .flex_1(),
+                    )
+                    .when(!key.is_empty(), |d| {
+                        d.child(
+                            detail(key.clone())
+                                .px(px(5.))
+                                .rounded_sm()
+                                .border_1()
+                                .border_color(c.line)
+                                .bg(c.panel),
+                        )
+                    })
+            }
+            Row::File { path, source } => {
+                let tip = path.display().to_string();
+                let file = d
+                    .tooltip(move |_, cx| cx.new(|_| tabs::HeaderTip(tip.clone(), c)).into())
                     .child(header::symbol(
                         "\u{e8a5}",
                         15.,
-                        if tab.is_some() { c.accent } else { c.muted },
+                        if matches!(source, FileSource::Tab { .. }) {
+                            c.accent
+                        } else {
+                            c.muted
+                        },
                     ))
-                    .child(welcome::file_details(path, c))
-                    .when(*dirty, |d| {
-                        d.child(div().size(px(6.)).rounded_full().bg(c.accent))
-                    })
-                    .child(detail(label.into()))
+                    .child(crate::ui::file_details(path, c.muted));
+                match *source {
+                    FileSource::Tab { id, dirty, split } => file
+                        .when(dirty, |d| {
+                            d.child(div().flex_none().size(px(6.)).rounded_full().bg(c.accent))
+                        })
+                        .child(detail(
+                            tr(if id == cx.entity_id() {
+                                "当前标签"
+                            } else {
+                                "已打开"
+                            })
+                            .into(),
+                        ))
+                        .when(split, |d| {
+                            d.child(
+                                div()
+                                    .id(("picker-split", i))
+                                    .flex_none()
+                                    .size(px(28.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(6.))
+                                    .text_color(c.muted)
+                                    .hover(move |d| d.bg(c.paper).text_color(c.accent))
+                                    .tooltip(move |_, cx| {
+                                        cx.new(|_| tabs::HeaderTip(tr("在右侧分栏阅读").into(), c))
+                                            .into()
+                                    })
+                                    .on_click(cx.listener(move |r, _, w, cx| {
+                                        cx.stop_propagation();
+                                        r.close_picker(w, cx);
+                                        cx.emit(TabRequest::SplitRight(id));
+                                    }))
+                                    .child(crate::icons::icon("\u{e8f1}", 14.)),
+                            )
+                        }),
+                    FileSource::Recent(Some(position)) => {
+                        file.child(welcome::reading_progress(position, c))
+                    }
+                    FileSource::Recent(None) => file.child(detail(tr("最近打开").into())),
+                }
             }
-            Row::Chapter(index) => {
-                if let Some(entry) = self
-                    .outline
-                    .entries()
-                    .ok()
-                    .and_then(|entries| entries.get(*index))
+            Row::Chapter { index, parent } => {
+                if let Ok(entries) = self.outline.entries()
+                    && let Some(entry) = entries.get(*index)
                     && let Some(target) = entry.target
                 {
-                    let tip = entry.title.clone();
+                    let parent = parent
+                        .and_then(|i| entries.get(i))
+                        .map(|e| e.title.clone())
+                        .filter(|s| !s.trim().is_empty());
+                    let tip = match &parent {
+                        Some(parent) => format!("{parent}  ›  {}", entry.title),
+                        None => entry.title.clone(),
+                    };
                     d.tooltip(move |_, cx| cx.new(|_| tabs::HeaderTip(tip.clone(), c)).into())
+                        .child(header::symbol("\u{e8fd}", 13., c.muted))
                         .child(
                             div()
-                                .pl(px(10. * entry.depth.min(6) as f32))
-                                .child(header::symbol("\u{e8f1}", 13., c.muted)),
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .line_height(relative(1.3))
+                                .child(crate::ui::file_labels::title(entry.title.clone(), 13.))
+                                .when_some(parent, |d, parent| {
+                                    d.child(
+                                        crate::ui::file_labels::title(parent, 11.)
+                                            .text_color(c.muted),
+                                    )
+                                }),
                         )
-                        .child(title(entry.title.clone()))
                         .child(detail(format!("{}", target.page + 1)))
                 } else {
                     d
@@ -405,27 +571,28 @@ impl Reader {
         let count = rows.len();
         let selected = self.palette.selected.min(count.saturating_sub(1));
         let viewport = w.viewport_size();
-        let width = (viewport.width - px(32.)).min((w.rem_size() * 36.).max(px(550.)));
-        let top = (viewport.height * 0.12).clamp(px(42.), px(96.));
-        let chrome = (w.rem_size() * 5. + px(24.)).max(px(126.));
-        let height = (viewport.height - top - chrome).clamp(px(60.), px(392.));
-        let row_height = if mode == Mode::Files {
-            (w.rem_size() * 3.1).max(px(46.))
-        } else {
-            (w.rem_size() * 1.9).max(px(32.))
+        let layout = PickerLayout::new(viewport, w.rem_size(), mode, &rows);
+        let width = layout.width;
+        let split_hint = match rows.get(selected) {
+            Some(Row::Chapter { .. }) => Some(tr("Shift+Enter 在参考页打开")),
+            Some(Row::File {
+                source: FileSource::Tab { split: true, .. },
+                ..
+            }) => Some(tr("Shift+Enter 右侧分栏")),
+            _ => None,
         };
         let list = uniform_list(
             "picker-list",
             count,
             cx.processor(move |r, range: Range<usize>, _, cx| {
                 range
-                    .map(|i| r.result_row(rows[i].clone(), i, i == selected, c, row_height, cx))
+                    .map(|i| r.result_row(rows[i].clone(), i, i == selected, c, layout, cx))
                     .collect()
             }),
         )
         .w_full()
         .track_scroll(self.palette.scroll.clone())
-        .h((row_height * count as f32).min(height));
+        .h(layout.row_height * count.min(layout.visible_rows));
         let anchor = match mode {
             Mode::Chapters => &self.anchors.chapters,
             Mode::Commands => &self.anchors.palette,
@@ -435,7 +602,7 @@ impl Reader {
         c.popup()
             .absolute()
             .left((viewport.width - width) * 0.5)
-            .top(top)
+            .top(layout.top)
             .w(width)
             .occlude()
             .flex()
@@ -514,12 +681,16 @@ impl Reader {
                             (self.palette.selected + 1).min(count),
                             count
                         )))
-                        .when(mode != Mode::Chapters || width > w.rem_size() * 23., |d| {
+                        .when(split_hint.is_none() || width > w.rem_size() * 26., |d| {
                             d.child(tr("↑↓ 选择"))
                         })
                         .child(tr("Enter 确认"))
-                        .when(mode == Mode::Chapters, |d| {
-                            d.child(tr("Shift+Enter 在参考页打开"))
+                        .when_some(split_hint, |d, hint| {
+                            d.child(if width < w.rem_size() * 23. {
+                                "Shift+Enter"
+                            } else {
+                                hint
+                            })
                         }),
                 )
             })
@@ -528,8 +699,36 @@ impl Reader {
 
 #[cfg(test)]
 mod tests {
-    use super::{file_rank, next_index};
+    use super::{
+        Mode, OutlineEntry, PickerLayout, Row, chapter_matches, file_query, file_rank, next_index,
+    };
+    use gpui::{px, size};
     use std::path::Path;
+
+    #[test]
+    fn paging_uses_the_number_of_whole_rows_that_fit_in_the_picker() {
+        let view = size(px(550.), px(400.));
+        let rem = px(16. * (96. / 72.) * (16. / 13.)); // 16 pt, as in typography::apply_size.
+        let actions = PickerLayout::new(view, rem, Mode::Commands, &[]);
+        assert_eq!(
+            PickerLayout::new(view, px(26.), Mode::Commands, &[]).visible_rows,
+            4
+        );
+        assert!(!actions.show_group);
+        assert_eq!(actions.visible_rows, 3);
+        let page = actions.visible_rows;
+        assert_eq!(next_index("pagedown", 0, 22, page), Some(3));
+        assert_eq!(next_index("pageup", 3, 22, page), Some(0));
+        assert_eq!(next_index("pagedown", 20, 22, page), Some(21));
+        let rows = [Row::Chapter {
+            index: 1,
+            parent: Some(0),
+        }];
+        let chapters = PickerLayout::new(view, rem, Mode::Chapters, &rows);
+        assert_eq!(chapters.visible_rows, 2);
+        let wide = PickerLayout::new(size(px(1080.), px(760.)), px(16.), Mode::Commands, &[]);
+        assert!(wide.show_group && wide.visible_rows > page);
+    }
 
     #[test]
     fn file_ranking_prioritizes_names_and_can_disambiguate_by_folder() {
@@ -539,14 +738,48 @@ mod tests {
         assert_eq!(file_rank(file, "02 manu"), Some(2));
         assert_eq!(file_rank(file, "design/图纸 02"), Some(3));
         assert_eq!(file_rank(file, "03"), None);
+        let pasted = file_query(r#" "Design\图纸\Manual 02.pdf" "#);
+        assert_eq!(pasted, "design/图纸/manual 02.pdf");
+        assert_eq!(file_rank(file, &pasted), Some(3));
+        assert_eq!(file_query("manual's text"), "manual's text");
+    }
+
+    #[test]
+    fn outline_search_uses_folded_ancestors_without_leaking_into_siblings() {
+        let entries: Vec<_> = [
+            (0, "语言"),
+            (1, "Rust"),
+            (2, "类型"),
+            (3, "Examples"),
+            (1, "Go"),
+            (2, "Examples"),
+            (0, "Rust Examples"),
+        ]
+        .into_iter()
+        .map(|(depth, title)| OutlineEntry {
+            depth,
+            title: title.into(),
+            open: false,
+            target: None,
+            uri: None,
+        })
+        .collect();
+        let matches = |query| chapter_matches(&entries, query).collect::<Vec<_>>();
+        assert_eq!(matches("").len(), entries.len());
+        assert_eq!(matches("语言"), [(0, None)]);
+        assert_eq!(matches("RUST examples"), [(3, Some(2)), (6, None)]);
+        assert_eq!(matches("examples 语言 rust"), [(3, Some(2))]);
+        assert_eq!(matches("go examples"), [(5, Some(4))]);
+        assert!(matches("Go 类型").is_empty());
+        assert!(matches("语言 rust go").is_empty());
     }
 
     #[test]
     fn selection_wraps_and_recovers_when_a_tab_disappears() {
-        assert_eq!(next_index("up", 0, 3), Some(2));
-        assert_eq!(next_index("down", 2, 3), Some(0));
-        assert_eq!(next_index("pagedown", 0, 2), Some(1));
-        assert_eq!(next_index("up", 12, 4), Some(2));
-        assert_eq!(next_index("end", 0, 0), None);
+        assert_eq!(next_index("up", 0, 3, 3), Some(2));
+        assert_eq!(next_index("down", 2, 3, 3), Some(0));
+        assert_eq!(next_index("pagedown", 0, 2, 3), Some(1));
+        assert_eq!(next_index("up", 12, 4, 3), Some(2));
+        assert_eq!(next_index("end", 0, 0, 3), None);
     }
 }

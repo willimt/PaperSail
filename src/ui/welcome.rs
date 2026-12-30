@@ -4,65 +4,34 @@ use crate::session::RecentFile;
 
 const RECENT_PREVIEW_COUNT: usize = 5;
 
-// Let the ancestor path shrink first so adjacent files from different
-// directories remain distinguishable even in the narrow recent menu.
-fn recent_directory(path: &std::path::Path) -> (String, String) {
-    let Some(parent) = path.parent() else {
-        return Default::default();
-    };
-    let directory = parent.to_string_lossy();
-    match directory.rfind(['\\', '/']) {
-        Some(i) if i + 1 < directory.len() => (directory[..i].into(), directory[i..].into()),
-        _ => (String::new(), directory.into_owned()),
-    }
+struct WelcomeLayout {
+    width: f32,
+    compact: bool,
+    short: bool,
+    show_keys: bool,
+    recent_count: usize,
 }
 
-pub(super) fn directory_line(path: &std::path::Path, c: Colors) -> Option<Div> {
-    let (prefix, folder) = recent_directory(path);
-    if folder.is_empty() {
-        return None;
+impl WelcomeLayout {
+    fn new(window_width: f32, height: f32, rem: f32) -> Self {
+        let short = height < 600. || height < 31. * rem;
+        let padding = if short { 14. } else { 26. };
+        let width = (window_width - 2. * padding).min((45. * rem).clamp(680., 940.));
+        let compact = width < (37. * rem).max(610.);
+        let show_keys = width >= rem * 28.;
+        // Reserve space for the title bar, actions and shortcuts.
+        // The entire page still scrolls if a custom font wraps unexpectedly.
+        let chrome = if short { 340. } else { 430. };
+        let row = (3.25 * rem).max(48.);
+        let recent_count = (((height - chrome) / row) as usize).clamp(1, RECENT_PREVIEW_COUNT);
+        Self {
+            width,
+            compact,
+            short,
+            show_keys,
+            recent_count,
+        }
     }
-    Some(
-        div()
-            .w_full()
-            .flex()
-            .text_color(c.muted)
-            .text_size(rems(11. / 16.))
-            .child(div().min_w_0().line_clamp(1).text_ellipsis().child(prefix))
-            .child(
-                div()
-                    .flex_none()
-                    .max_w(relative(1.))
-                    .line_clamp(1)
-                    .text_ellipsis()
-                    .child(folder),
-            ),
-    )
-}
-
-pub(super) fn file_details(path: &std::path::Path, c: Colors) -> Div {
-    let name = path
-        .file_name()
-        .unwrap_or(path.as_os_str())
-        .to_string_lossy()
-        .into_owned();
-    div()
-        .flex_1()
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .gap(px(2.))
-        .line_height(relative(1.3))
-        .child(
-            div()
-                .w_full()
-                .line_clamp(1)
-                .text_ellipsis()
-                .text_size(rems(13. / 16.))
-                .font_weight(FontWeight::MEDIUM)
-                .child(name),
-        )
-        .children(directory_line(path, c))
 }
 
 fn progress(position: ReadingPosition) -> (String, Option<f32>) {
@@ -75,6 +44,36 @@ fn progress(position: ReadingPosition) -> (String, Option<f32>) {
     } else {
         (crate::tr_format!("第 {page} 页", "Page {page}"), None)
     }
+}
+
+pub(super) fn reading_progress(position: ReadingPosition, c: Colors) -> Div {
+    let (label, fraction) = progress(position);
+    div()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .items_end()
+        .gap(px(4.))
+        .text_color(c.muted_on_selection())
+        .text_size(rems(11. / 16.))
+        .child(label)
+        .when_some(fraction, |d, amount| {
+            d.child(
+                div()
+                    .w(rems(4.5))
+                    .h(px(3.))
+                    .rounded_full()
+                    .bg(c.line)
+                    .child(
+                        div()
+                            .w(relative(amount))
+                            .min_w(px(2.))
+                            .h_full()
+                            .rounded_full()
+                            .bg(c.accent),
+                    ),
+            )
+        })
 }
 
 // Keep the illustration in theme colors, including user-defined palettes.
@@ -145,12 +144,14 @@ fn welcome_action(
         .id(id)
         .tab_index(0)
         .cursor_pointer()
-        .min_h(rems(2.9))
-        .px_4()
+        .min_h(px(40.))
+        .py(px(8.))
+        .px(px(14.))
         .flex()
         .items_center()
-        .gap_3()
-        .rounded(px(7.))
+        .justify_center()
+        .gap(px(9.))
+        .rounded(px(8.))
         .border_1()
         .bg(if primary { c.accent } else { c.paper })
         .border_color(if primary { c.accent } else { c.line })
@@ -170,9 +171,8 @@ fn welcome_action(
         ))
         .child(
             div()
-                .flex_1()
                 .min_w_0()
-                .truncate()
+                .whitespace_nowrap()
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(label),
         )
@@ -195,161 +195,243 @@ impl Reader {
         cx: &Context<Self>,
     ) -> AnyElement {
         let size = window.viewport_size();
-        let compact = size.width < window.rem_size() * 34. || size.width < px(610.);
-        let short = size.height < px(550.);
+        let rem = f32::from(window.rem_size());
         let recent = &self.session.recent;
+        let layout = WelcomeLayout::new(f32::from(size.width), f32::from(size.height), rem);
+        let compact = layout.compact;
+        let short = layout.short;
         let reopen = self
             .workspace
             .upgrade()
             .is_some_and(|ws| ws.read(cx).can_reopen_tab());
-        let hero = div()
-            .relative()
-            .w_full()
-            .flex()
-            .items_center()
-            .min_h(if short { rems(4.5) } else { rems(7.) })
-            .rounded(px(10.))
-            .overflow_hidden()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .py_1()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .line_height(relative(1.2))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(if short { rems(1.7) } else { rems(2.1) })
-                            .child("PaperSail"),
-                    )
-                    .child(
-                        div()
-                            .text_color(c.muted)
-                            .text_size(rems(12. / 16.))
-                            .child(tr("可以将 PDF 或 Markdown 文件拖到这里")),
-                    ),
-            )
-            .child(
-                div()
-                    .relative()
-                    .flex_none()
-                    .w(relative(if compact { 0.38 } else { 0.45 }))
-                    .h(if short { rems(4.5) } else { rems(7.) })
-                    .child(
-                        div()
-                            .absolute()
-                            .top(relative(0.14))
-                            .right(relative(0.10))
-                            .size(if short { rems(1.4) } else { rems(2.1) })
-                            .rounded_full()
-                            .bg(rgb(if c.dark { 0xe9b578 } else { 0xffdb9e })),
-                    )
-                    .child(water(c))
-                    .child(
-                        img(self.icon.clone())
-                            .absolute()
-                            .bottom_0()
-                            .right(relative(0.18))
-                            .size(if short || compact {
-                                rems(4.4)
-                            } else {
-                                rems(6.6)
-                            })
-                            .max_w(relative(0.42))
-                            .max_h(if short { px(84.) } else { px(128.) }),
-                    ),
-            );
+        let open_key = self
+            .prefs
+            .shortcuts
+            .display_primary(crate::shortcuts::ShortcutAction::OpenPdf);
         let actions = div()
             .flex()
-            .gap_3()
-            .when(compact, |d| d.flex_col())
+            .flex_none()
+            .items_center()
+            .gap(px(10.))
+            .when(compact, |d| d.w_full())
             .child(
                 welcome_action(
                     "welcome-open",
                     "\u{e8e5}",
-                    tr("打开 PDF 文档"),
-                    self.prefs
-                        .shortcuts
-                        .display_primary(crate::shortcuts::ShortcutAction::OpenPdf),
+                    tr("打开 PDF"),
+                    if layout.show_keys && open_key.chars().count() <= 10 {
+                        open_key
+                    } else {
+                        String::new()
+                    },
                     true,
                     c,
                 )
-                .when(!compact, |d| d.flex_1().min_w_0())
+                .when(compact, |d| d.flex_grow())
                 .on_click(cx.listener(|r, _, w, cx| r.pick(w, cx))),
             )
             .child(
                 welcome_action(
                     "welcome-markdown",
                     "\u{e8a5}",
-                    tr("从 Markdown 生成 PDF"),
-                    "Typst".into(),
+                    if layout.width < rem * 23. {
+                        "Markdown → PDF"
+                    } else {
+                        tr("从 Markdown 生成 PDF")
+                    },
+                    String::new(),
                     false,
                     c,
                 )
-                .when(!compact, |d| d.flex_1().min_w_0())
+                .when(compact, |d| d.flex_grow())
                 .on_click(cx.listener(|r, _, _, cx| r.open_markdown(Vec::new(), cx))),
             );
+        let picture_height = if compact {
+            if short { 74. } else { 106. }
+        } else if short {
+            145.
+        } else if recent.is_empty() {
+            220.
+        } else {
+            180.
+        };
+        let boat = (picture_height * 0.87_f32).min(layout.width * 0.23);
+        let picture = div()
+            .absolute()
+            .right_0()
+            .bottom_0()
+            .w(relative(if compact { 0.38 } else { 0.46 }))
+            .h(px(picture_height))
+            .child(
+                div()
+                    .absolute()
+                    .top(relative(0.16))
+                    .right(relative(0.12))
+                    .size(px(boat * 0.32))
+                    .rounded_full()
+                    .bg(rgb(if c.dark { 0xe4ac6a } else { 0xffce89 })),
+            )
+            .child(water(c))
+            .child(
+                img(self.icon.clone())
+                    .absolute()
+                    .bottom(relative(0.04))
+                    .right(relative(0.19))
+                    .size(px(boat)),
+            );
+        let heading = div()
+            .flex()
+            .flex_col()
+            .gap(px(5.))
+            .child(
+                div()
+                    .line_height(relative(1.15))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px((rem * 2.2).clamp(29., if short { 32. } else { 46. })))
+                    .child("PaperSail"),
+            )
+            .child(
+                div()
+                    .text_color(c.muted_on_selection())
+                    .line_height(relative(1.35))
+                    .text_size(rems(12. / 16.))
+                    .child(tr("可以将 PDF 或 Markdown 文件拖到这里")),
+            );
+        let cover = div()
+            .relative()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .justify_center()
+            .w_full()
+            .overflow_hidden()
+            .rounded(px(14.))
+            .bg(if c.custom_selection.is_some() {
+                c.panel
+            } else {
+                c.paper
+                    .blend(c.accent.opacity(if c.dark { 0.085 } else { 0.065 }))
+            })
+            .min_h(px(picture_height))
+            .child(picture);
+        let cover = if compact {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .child(cover.child(heading.w(relative(0.65)).px(px(16.)).py(px(10.))))
+                .child(actions)
+        } else {
+            cover.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .pl(px(28.))
+                    .py(px(16.))
+                    .gap(px(if short { 14. } else { 22. }))
+                    .child(heading)
+                    .child(actions),
+            )
+        };
         let mut content = div()
             .flex_none()
             .w_full()
-            .max_w(rems(39.))
+            .max_w(px(layout.width))
             .flex()
             .flex_col()
-            .gap(if short { px(12.) } else { px(22.) })
-            .child(hero)
-            .child(actions);
-        if !recent.is_empty() {
-            let count = recent.len();
-            let heading = div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .mb_1()
-                .child(
-                    div()
-                        .flex_1()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(tr("最近打开")),
-                )
-                .child(
-                    div()
-                        .id("welcome-recent-all")
-                        .tab_index(0)
-                        .cursor_pointer()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .text_size(rems(12. / 16.))
-                        .text_color(c.accent)
-                        .hover(move |d| d.bg(c.selection_background(0.08)))
-                        .focus(move |d| d.bg(c.selection_background(0.14)))
-                        .on_click(cx.listener(|r, _, w, cx| r.quick_open(w, cx)))
-                        .child(header::symbol("\u{e721}", 12., c.accent))
-                        .child(crate::tr_format!(
-                            "搜索全部 ({count})",
-                            "Search all ({count})"
-                        ))
-                        .child(
-                            div().text_color(c.muted).text_size(rems(11. / 16.)).child(
-                                self.prefs
-                                    .shortcuts
-                                    .display_primary(crate::shortcuts::ShortcutAction::QuickOpen),
+            .gap(px(if short { 10. } else { 20. }))
+            .child(cover);
+        if recent.is_empty() {
+            content = content.child(
+                div()
+                    .id("welcome-guide")
+                    .tab_index(0)
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .px(px(14.))
+                    .py(px(if short { 6. } else { 10. }))
+                    .rounded(px(9.))
+                    .border_1()
+                    .border_color(c.line)
+                    .hover(move |d| d.bg(c.selection_background(0.06)).border_color(c.accent))
+                    .focus(move |d| d.bg(c.selection_background(0.1)).border_color(c.accent))
+                    .child(header::symbol("\u{e736}", 19., c.accent))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(tr("打开上手练习")),
+                            )
+                            .child(
+                                div()
+                                    .text_color(c.muted_on_selection())
+                                    .text_size(rems(12. / 16.))
+                                    .child(tr("4 页 PDF · 练习查找、对照阅读和批注")),
                             ),
-                        ),
-                );
+                    )
+                    .child(header::symbol("\u{e72a}", 16., c.accent))
+                    .on_click(
+                        cx.listener(|r, _, _, cx| r.open_practice(practice::Practice::Guide, cx)),
+                    ),
+            );
+        } else {
+            let count = recent.len();
+            let heading =
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .mb_1()
+                    .child(
+                        div()
+                            .flex_1()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(tr("最近打开")),
+                    )
+                    .child(
+                        div()
+                            .id("welcome-recent-all")
+                            .tab_index(0)
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .text_size(rems(12. / 16.))
+                            .text_color(c.accent)
+                            .hover(move |d| d.bg(c.selection_background(0.08)))
+                            .focus(move |d| d.bg(c.selection_background(0.14)))
+                            .on_click(cx.listener(|r, _, w, cx| r.quick_open(w, cx)))
+                            .child(header::symbol("\u{e721}", 12., c.accent))
+                            .child(crate::tr_format!(
+                                "搜索全部 ({count})",
+                                "Search all ({count})"
+                            ))
+                            .when(layout.show_keys, |d| {
+                                d.child(div().text_color(c.muted).text_size(rems(11. / 16.)).child(
+                                    self.prefs.shortcuts.display_primary(
+                                        crate::shortcuts::ShortcutAction::QuickOpen,
+                                    ),
+                                ))
+                            }),
+                    );
             content = content.child(
                 div().flex().flex_col().child(heading).children(
                     recent
                         .iter()
-                        .take(if short { 3 } else { RECENT_PREVIEW_COUNT })
+                        .take(layout.recent_count)
                         .enumerate()
-                        .map(|(i, entry)| self.recent_row(i, entry, c, cx)),
+                        .map(|(i, entry)| self.recent_row(i, entry, layout.show_keys, c, cx)),
                 ),
             );
         }
@@ -360,9 +442,9 @@ impl Reader {
                 .cursor_pointer()
                 .flex()
                 .items_center()
-                .gap_2()
-                .px_2()
-                .py_1()
+                .gap(px(7.))
+                .px(px(6.))
+                .py(px(3.))
                 .rounded_md()
                 .text_color(c.muted)
                 .text_size(rems(12. / 16.))
@@ -370,9 +452,10 @@ impl Reader {
                 .hover(move |d| d.bg(c.selection_background(0.08)).text_color(c.ink))
                 .child(header::symbol(icon, 13., c.muted))
                 .child(SharedString::new_static(label))
-                .when(!compact && !key.is_empty(), |d| {
-                    d.child(div().text_size(rems(11. / 16.)).child(key))
-                })
+                .when(
+                    layout.show_keys && !key.is_empty() && key.chars().count() <= 14,
+                    |d| d.child(div().text_size(rems(11. / 16.)).child(key)),
+                )
         };
         let tools = div()
             .flex()
@@ -382,13 +465,17 @@ impl Reader {
             .gap_1()
             .border_t_1()
             .border_color(c.line)
-            .pt_2()
+            .pt(px(if short { 3. } else { 8. }))
             .when(reopen, |d| {
                 d.child(
                     shortcut(
                         "welcome-reopen",
                         "\u{e7a7}",
-                        tr("恢复刚关闭的标签"),
+                        tr(if layout.show_keys {
+                            "恢复刚关闭的标签"
+                        } else {
+                            "恢复标签"
+                        }),
                         self.prefs
                             .shortcuts
                             .display_primary(crate::shortcuts::ShortcutAction::ReopenClosedTab),
@@ -401,7 +488,11 @@ impl Reader {
                     shortcut(
                         "welcome-commands",
                         "\u{e756}",
-                        tr("命令面板"),
+                        tr(if layout.show_keys {
+                            "命令面板"
+                        } else {
+                            "命令"
+                        }),
                         self.prefs.shortcuts.display_primary(
                             crate::shortcuts::ShortcutAction::ToggleCommandPalette,
                         ),
@@ -410,11 +501,21 @@ impl Reader {
                 )
             })
             .child(
-                shortcut("welcome-shortcuts", "\u{e765}", tr("快捷键"), String::new()).on_click(
-                    cx.listener(|r, _, _, cx| {
-                        r.open_settings(Some(crate::settings_ui::SHORTCUTS_SECTION), cx)
-                    }),
-                ),
+                shortcut(
+                    "welcome-shortcuts",
+                    "\u{e765}",
+                    tr(
+                        if !layout.show_keys && crate::i18n::language().is_english() {
+                            "快捷键列表"
+                        } else {
+                            "快捷键"
+                        },
+                    ),
+                    String::new(),
+                )
+                .on_click(cx.listener(|r, _, _, cx| {
+                    r.open_settings(Some(crate::settings_ui::SHORTCUTS_SECTION), cx)
+                })),
             )
             .child(
                 shortcut(
@@ -436,7 +537,7 @@ impl Reader {
             .flex()
             .flex_col()
             .items_center()
-            .p(px(if short { 16. } else { 26. }))
+            .p(px(if short { 14. } else { 26. }))
             .bg(c.paper)
             .drag_over::<ExternalPaths>(move |d, _, _, _| d.bg(c.selection_background(0.09)))
             .child(content.child(tools).my_auto())
@@ -447,25 +548,32 @@ impl Reader {
         &self,
         index: usize,
         entry: &RecentFile,
+        wide: bool,
         c: Colors,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let path = entry.path.clone();
         let full_path = path.display().to_string();
+        let position = entry.position.filter(|_| self.prefs.remember_position);
+        let resume = index == 0 && position.is_some_and(|p| p.page > 0 || p.y > 0.01);
+        let reveal = path.clone();
         div()
             .id(("welcome-file", index))
             .flex_none()
             .min_h(rems(3.25))
+            .border_1()
+            .border_color(transparent_black())
             .py(px(7.))
             .flex()
             .items_center()
-            .gap_3()
-            .px_2()
+            .gap(px(12.))
+            .px(px(10.))
             .tab_index(0)
             .cursor_pointer()
-            .rounded(px(6.))
-            .hover(move |s| s.bg(c.muted.opacity(0.08)))
-            .focus(move |s| s.bg(c.selection_background(0.12)))
+            .rounded(px(9.))
+            .when(resume, |s| s.bg(c.selection_background(0.055)))
+            .hover(move |s| s.bg(c.selection_background(0.09)))
+            .focus(move |s| s.bg(c.selection_background(0.12)).border_color(c.accent))
             .tooltip(move |_, cx| cx.new(|_| tabs::HeaderTip(full_path.clone(), c)).into())
             .child(
                 div()
@@ -475,43 +583,47 @@ impl Reader {
                     .justify_center()
                     .size(rems(2.))
                     .rounded(px(6.))
-                    .bg(c.selection_background(0.09))
-                    .child(header::symbol("\u{e8a5}", 15., c.accent)),
+                    .bg(if resume { c.accent } else { c.panel })
+                    .child(header::symbol(
+                        if resume { "\u{e736}" } else { "\u{e8a5}" },
+                        15.,
+                        if resume { c.on_accent } else { c.muted },
+                    )),
             )
-            .child(file_details(&path, c))
-            .when_some(
-                entry.position.filter(|_| self.prefs.remember_position),
-                |el, p| {
-                    let (label, fraction) = progress(p);
-                    el.child(
-                        div()
-                            .flex_none()
-                            .flex()
-                            .flex_col()
-                            .items_end()
-                            .gap_1()
-                            .text_color(c.muted)
-                            .text_size(rems(11. / 16.))
-                            .child(label)
-                            .when_some(fraction, |d, amount| {
-                                d.child(
-                                    div()
-                                        .w(rems(4.5))
-                                        .h(px(3.))
-                                        .rounded_full()
-                                        .bg(c.line)
-                                        .child(
-                                            div()
-                                                .w(relative(amount))
-                                                .min_w(px(2.))
-                                                .h_full()
-                                                .rounded_full()
-                                                .bg(c.accent),
-                                        ),
-                                )
-                            }),
-                    )
-                },
+            .child(file_details(&path, c.muted))
+            .when(resume && wide, |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .text_size(rems(11. / 16.))
+                        .text_color(c.accent_on_selection())
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(tr("继续阅读")),
+                )
+            })
+            .when_some(position, |el, p| el.child(reading_progress(p, c)))
+            .child(
+                div()
+                    .id(("welcome-reveal", index))
+                    .tab_index(0)
+                    .size(px(30.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(6.))
+                    .text_color(c.muted)
+                    .hover(move |d| d.bg(c.paper).text_color(c.accent))
+                    .focus(move |d| d.border_1().border_color(c.accent))
+                    .tooltip(move |_, cx| {
+                        cx.new(|_| tabs::HeaderTip(tr("在文件夹中显示").into(), c))
+                            .into()
+                    })
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        cx.reveal_path(&reveal);
+                    })
+                    .child(crate::icons::icon("\u{e838}", 13.)),
             )
             .on_click(cx.listener(move |r, _, w, cx| r.open(path.clone(), w, cx)))
     }
@@ -519,8 +631,18 @@ impl Reader {
 
 #[cfg(test)]
 mod tests {
-    use super::{ReadingPosition, progress, recent_directory};
-    use std::path::Path;
+    use super::{ReadingPosition, WelcomeLayout, progress};
+
+    #[test]
+    fn launcher_reserves_space_for_actions_at_large_text_sizes() {
+        let standard = WelcomeLayout::new(1080., 760., 16.);
+        assert!(!standard.compact && !standard.short && standard.show_keys);
+        assert_eq!(standard.recent_count, 5);
+        let narrow = WelcomeLayout::new(610., 510., 23.);
+        assert!(narrow.compact && narrow.short && !narrow.show_keys);
+        assert_eq!(narrow.recent_count, 2);
+        assert_eq!(WelcomeLayout::new(550., 400., 26.).recent_count, 1);
+    }
 
     #[test]
     fn only_valid_totals_produce_a_progress_bar() {
@@ -536,26 +658,5 @@ mod tests {
         assert_eq!(progress(position), ("4 / 8".to_owned(), Some(0.5)));
         position.page = usize::MAX;
         assert_eq!(progress(position).1, None);
-    }
-
-    #[test]
-    fn recent_directory_keeps_the_last_folder_and_handles_roots() {
-        for (file, prefix, folder) in [
-            #[cfg(unix)]
-            ("/资料/项目一/手册.pdf", "/资料", "/项目一"),
-            #[cfg(unix)]
-            ("/manual.pdf", "", "/"),
-            #[cfg(windows)]
-            (r"C:\资料\项目一\手册.pdf", r"C:\资料", r"\项目一"),
-            #[cfg(windows)]
-            (r"C:\手册.pdf", "", "C:\\"),
-            ("manual.pdf", "", ""),
-            ("design/manual.pdf", "", "design"),
-        ] {
-            assert_eq!(
-                recent_directory(Path::new(file)),
-                (prefix.into(), folder.into())
-            );
-        }
     }
 }

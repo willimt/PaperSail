@@ -21,6 +21,8 @@ mod auto_crop;
 mod commands;
 mod definition;
 mod doc_tools;
+mod file_labels;
+pub(crate) use file_labels::file_details;
 mod footer;
 mod header;
 mod highlights;
@@ -35,12 +37,14 @@ mod outline_panel;
 mod page_number;
 mod page_sizes;
 mod page_wheel;
+mod practice;
 mod properties;
 mod reading_modes;
 mod reference;
 mod render_cache;
 use render_cache::{Raster, raster_bounds, raster_layer};
 mod scrollbar;
+pub(crate) use scrollbar::ScrollBar;
 mod search;
 mod selection;
 mod sidebar;
@@ -55,7 +59,7 @@ use tabs::TabRequest;
 pub(crate) use tabs::Workspace;
 #[path = "viewport.rs"]
 mod viewport;
-use crate::session::{ReadingPosition, Session};
+use crate::session::{ReadingPosition, ReadingProgress, Session};
 use search::SearchState;
 use viewport::{Layout, WheelAnchor};
 
@@ -210,8 +214,8 @@ pub(crate) struct Reader {
     pub(crate) session: crate::session::Session,
     reopen_view: Option<tabs::ClosedView>,
     pending_position: Option<ReadingPosition>,
-    last_position: Option<ReadingPosition>,
-    last_saved_position: Option<ReadingPosition>,
+    last_position: Option<ReadingProgress>,
+    last_saved_position: Option<ReadingProgress>,
     save_task: Option<Task<()>>,
     viewport_width: f32,
     viewport_height: f32,
@@ -241,6 +245,7 @@ pub(crate) struct Reader {
     pages_scroll: UniformListScrollHandle,
     outline: outline_panel::OutlinePanel,
     focus: FocusHandle,
+    sidebar_focus: FocusHandle,
     scroll: ScrollHandle,
     pub(crate) icon: Arc<Image>,
 }
@@ -378,6 +383,7 @@ impl Reader {
             pages_scroll: UniformListScrollHandle::new(),
             outline: Default::default(),
             focus,
+            sidebar_focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             icon,
         }
@@ -424,7 +430,7 @@ impl Reader {
         // A reload restores the reference from ClosedView. Detach the live
         // comparison first so the restored reference owns the only right pane.
         self.end_split(window, cx);
-        self.reopen_view = Some(tabs::ClosedView::capture(self));
+        self.reopen_view = Some(tabs::ClosedView::capture(self, &path));
         self.reset_images(Some(window), cx);
         self.release_thumbnails(window, cx);
         self.start_open(path, cx);
@@ -432,6 +438,18 @@ impl Reader {
 
     fn start_open(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.start_open_with_password(path, None, cx);
+    }
+
+    fn remembers_progress(&self) -> bool {
+        self.remember_open_file && self.prefs.remember_position
+    }
+
+    fn remembered_progress(&self, path: &std::path::Path) -> Option<ReadingProgress> {
+        if self.remembers_progress() {
+            self.session.progress(path)
+        } else {
+            None
+        }
     }
 
     fn start_open_with_password(
@@ -457,16 +475,12 @@ impl Reader {
         self.next_id += 1;
         let id = self.next_id;
         let tried_password = password.is_some();
-        let preferred_page = self
-            .reopen_view
-            .and_then(|view| view.position)
-            .or_else(|| {
-                self.prefs
-                    .remember_position
-                    .then(|| self.session.position(&path))
-                    .flatten()
-            })
-            .map_or(0, |p| p.page);
+        let preferred_page = tabs::ClosedView::resolve(
+            self.reopen_view,
+            self.remembered_progress(&path),
+            self.remembers_progress(),
+        )
+        .map_or(0, |p| p.position.page);
         let opened = self
             .worker
             .open_with_password(id, path.clone(), password, preferred_page);
@@ -494,24 +508,27 @@ impl Reader {
                             let history = if r.restoring_session_tab {
                                 r.session.restored(&path)
                             } else {
-                                r.session.opened(&path)
+                                r.session.opened_with_calibration(
+                                    &path,
+                                    r.reopen_view.and_then(|view| view.print_offset),
+                                )
                             };
                             if let Err(e) = history {
                                 r.message = e;
                             }
                         }
                         r.restoring_session_tab = false;
-                        let remembered = r
-                            .prefs
-                            .remember_position
-                            .then(|| r.session.position(&path))
-                            .flatten();
+                        let remembered = r.remembered_progress(&path);
                         let reopened = r.reopen_view.take();
-                        let initial = reopened.and_then(|view| view.position).or(remembered);
-                        let position = initial.unwrap_or(ReadingPosition {
-                            zoom: Some(r.prefs.default_zoom),
-                            ..ReadingPosition::default()
-                        });
+                        let initial =
+                            tabs::ClosedView::resolve(reopened, remembered, r.remembers_progress());
+                        let position = initial
+                            .map(|p| p.position)
+                            .unwrap_or(ReadingPosition {
+                                zoom: Some(r.prefs.default_zoom),
+                                ..ReadingPosition::default()
+                            })
+                            .for_document(sizes.len());
                         r.document_id = id;
                         r.selection = Default::default();
                         r.annotations = Default::default();
@@ -538,7 +555,7 @@ impl Reader {
                             r.show_bookmarks(cx);
                         }
                         r.markup.reset_summary();
-                        r.page = position.page.min(r.count - 1);
+                        r.page = position.page;
                         r.navigation_target = initial.map(|_| r.page);
                         r.links.back.clear();
                         r.links.forward.clear();
@@ -549,9 +566,9 @@ impl Reader {
                         r.pending_position = Some(position);
                         if let Some(view) = reopened {
                             r.zen_mode = view.zen;
-                            r.restore_reference(view.reference);
                         }
-                        r.last_position = initial;
+                        r.restore_reference(initial.and_then(|p| p.reference));
+                        r.last_position = remembered;
                         r.last_saved_position = remembered;
                         r.view = None;
                         cx.emit(TabRequest::Opened);
@@ -778,12 +795,19 @@ impl Reader {
         )
     }
 
+    fn current_progress(&self) -> Option<ReadingProgress> {
+        Some(ReadingProgress {
+            position: self.current_position()?,
+            reference: self.reference_snapshot(),
+        })
+    }
+
     fn flush_position(&mut self) {
         self.save_task = None;
-        if !self.remember_open_file || !self.prefs.remember_position {
+        if !self.remembers_progress() {
             return;
         }
-        if let (Some(path), Some(position)) = (&self.path, self.current_position()) {
+        if let (Some(path), Some(position)) = (&self.path, self.current_progress()) {
             // Avoid rewriting progress when the view has not moved.
             if self.last_saved_position != Some(position) {
                 self.last_saved_position = Some(position);
@@ -793,12 +817,12 @@ impl Reader {
     }
 
     fn track_position(&mut self, cx: &mut Context<Self>) {
-        let current = self.current_position();
+        let current = self.current_progress();
         if current == self.last_position {
             return;
         }
         self.last_position = current;
-        if self.remember_open_file && self.prefs.remember_position {
+        if self.remembers_progress() {
             let timer = cx.background_executor().timer(Duration::from_millis(400));
             self.save_task = Some(cx.spawn(async move |this, cx| {
                 timer.await;
@@ -964,13 +988,14 @@ impl Reader {
                 .scroll_to_item(current, ScrollStrategy::Top);
         }
         self.follow_split(before_reflow, cx);
-        self.track_position(cx);
         self.prepare_rasters(layout_view, fit_height, window, cx);
         self.prepare_tiles(layout_view, fit_height, window, cx);
         self.prepare_chapter_anchors(window, cx);
         self.prepare_bookmarks(window, cx);
         self.prepare_annotations_summary(cx);
         self.measure_page_sizes(cx);
+        self.prepare_reference(window, cx);
+        self.track_position(cx);
     }
 
     // Explicit jumps participate in Alt+Left. Sequential turns and scrolling do not.
@@ -1097,6 +1122,9 @@ impl Reader {
         self.clear_selected_mark();
         self.sidebar_drag = None;
         self.reference_drag = None;
+        if let Some(reference) = &mut self.reference {
+            reference.pan = None;
+        }
         self.scrollbar_drag = None;
         self.selection.end_gesture();
         self.interaction_generation += 1;
@@ -1105,7 +1133,7 @@ impl Reader {
         self.hide_selection_toolbar();
         if matches!(self.translation.mode, translation::DisplayMode::Popup(_)) {
             self.cancel_translation_request();
-            self.translation.mode = translation::DisplayMode::Hidden;
+            self.translation.hide();
         }
     }
 
@@ -1401,6 +1429,18 @@ impl Reader {
                     .child(extent),
             )
             .when_some(self.document_scrollbar(c, cx), |d, bar| d.child(bar))
+            .when(self.snapshot.is_none(), |d| {
+                d.child(
+                    ScrollBar::horizontal("document-scroll-x", &self.scroll, c.muted).on_start(
+                        cx.listener(|r, _, _, cx| {
+                            r.cancel_page_interaction();
+                            r.pending_position = None;
+                            r.wheel_anchor = None;
+                            cx.notify();
+                        }),
+                    ),
+                )
+            })
             .when_some(
                 self.snapshot.as_ref().filter(|_| !self.snapshot_dragging()),
                 |d, snapshot| d.child(self.snapshot_bar(snapshot, c, window, cx)),
@@ -1408,9 +1448,18 @@ impl Reader {
             .into_any_element()
     }
 
-    fn page_navigation(&self, c: Colors, width: f32, overlay: bool, cx: &Context<Self>) -> Div {
+    fn page_navigation(
+        &self,
+        c: Colors,
+        width: f32,
+        overlay: bool,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
         if self.search.results_open {
-            return self.search_results(c, width, overlay, cx);
+            return self
+                .search_results(c, width, overlay, cx)
+                .track_focus(&self.sidebar_focus);
         }
         let list = match self.outline.tab {
             outline_panel::NavigationTab::Outline => self.outline_list(c, cx),
@@ -1419,6 +1468,7 @@ impl Reader {
             outline_panel::NavigationTab::Annotations => self.annotations_list(c, cx),
         };
         div()
+            .track_focus(&self.sidebar_focus)
             .w(px(width))
             .h_full()
             .flex_none()
@@ -1438,7 +1488,7 @@ impl Reader {
             .px(px(8.))
             .pt(px(4.))
             .pb(px(6.))
-            .child(self.navigation_tabs(c, width, cx))
+            .child(self.navigation_tabs(c, width, window, cx))
             .child(list)
     }
 }
@@ -1456,7 +1506,6 @@ impl Render for Reader {
         if self.count > 0 {
             self.scroll_selection(window, cx);
             self.prepare_view(window, cx);
-            self.prepare_reference(window, cx);
         }
         let c = self.colors(window);
         let mut root = div()
@@ -1508,7 +1557,7 @@ impl Render for Reader {
         {
             self.release_thumbnails(window, cx);
         }
-        let overlay = window.viewport_size().width < px(820.);
+        let overlay = sidebar::overlays_document(f32::from(window.viewport_size().width));
         let panel_width = self.sidebar_width(window);
         root = root.child(
             div()
@@ -1528,7 +1577,7 @@ impl Render for Reader {
                 .min_h_0()
                 .overflow_hidden()
                 .when(panel && !overlay, |d| {
-                    d.child(self.page_navigation(c, panel_width, false, cx))
+                    d.child(self.page_navigation(c, panel_width, false, window, cx))
                 })
                 .child(self.reading_area(c, window, cx))
                 .when_some(self.reference.as_ref(), |d, reference| {
@@ -1551,11 +1600,11 @@ impl Render for Reader {
                     ))
                 })
                 .when(panel && overlay, |d| {
-                    d.child(self.page_navigation(c, panel_width, true, cx))
+                    d.child(self.page_navigation(c, panel_width, true, window, cx))
                 })
                 .when(panel, |d| d.child(self.sidebar_divider(c, panel_width, cx))),
         );
-        if !self.focus_mode {
+        if !self.focus_mode && (self.document_tab || !self.message.is_empty()) {
             root = root.child(self.footer_bar(c, window, cx));
         }
         if let Some(preview) = self.link_preview_panel(c, window, cx) {

@@ -15,6 +15,12 @@ pub(super) enum Scope {
 }
 
 impl Scope {
+    pub(super) fn invalid_margin(self, queue: &[QueuedFile]) -> Option<usize> {
+        queue.iter().enumerate().find_map(|(i, file)| {
+            (self.includes(i, file) && file.invalid_margin.is_some()).then_some(i)
+        })
+    }
+
     pub(super) fn includes(self, index: usize, file: &QueuedFile) -> bool {
         match self {
             Self::One(selected) => index == selected,

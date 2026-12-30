@@ -80,6 +80,10 @@ impl Reader {
             return;
         }
         let k = &event.keystroke;
+        if k.key == "escape" && !k.modifiers.modified() && self.cancel_translation_drag(cx) {
+            cx.stop_propagation();
+            return;
+        }
         if !self.is_text_input_composing(window, cx)
             && self.prefs.shortcuts.matches_in_context(
                 ShortcutAction::OpenSettings,
@@ -165,20 +169,20 @@ impl Reader {
             && !k.modifiers.platform
             && k.key == "enter"
         {
-            self.step_search(k.modifiers.shift, cx);
+            self.step_search(k.modifiers.shift, window, cx);
         } else if editing_search
             && !k.modifiers.modified()
             && matches!(k.key.as_str(), "up" | "down")
         {
-            self.step_search(k.key == "up", cx);
+            self.step_search(k.key == "up", window, cx);
         } else if shortcuts.matches_in_context(ShortcutAction::FindNext, k, editing_query)
             && self.search.visible
         {
-            self.step_search(false, cx);
+            self.step_search(false, window, cx);
         } else if shortcuts.matches_in_context(ShortcutAction::FindPrev, k, editing_query)
             && self.search.visible
         {
-            self.step_search(true, cx);
+            self.step_search(true, window, cx);
         } else if shortcuts.matches_in_context(ShortcutAction::ToggleSidebar, k, editing_query)
             && !event.is_held
         {
@@ -217,6 +221,14 @@ impl Reader {
             self.resize_page(-25, window, cx);
         } else if shortcuts.matches_in_context(ShortcutAction::ResetZoom, k, editing_query) {
             self.reset_zoom(cx);
+        } else if !editing_translation
+            && shortcuts.matches_in_context(ShortcutAction::NavBack, k, editing_search)
+        {
+            self.step_link_history(false, window, cx);
+        } else if !editing_translation
+            && shortcuts.matches_in_context(ShortcutAction::NavForward, k, editing_search)
+        {
+            self.step_link_history(true, window, cx);
         } else if !k.modifiers.modified() && k.key == "escape" {
             let toolbar_visible = self.translation.toolbar_at.is_some()
                 && self.prefs.ai.selection_toolbar
@@ -237,7 +249,7 @@ impl Reader {
                 cx.notify();
             } else if !editing_query
                 && !self.focus_mode
-                && window.viewport_size().width < px(820.)
+                && super::sidebar::overlays_document(f32::from(window.viewport_size().width))
                 && self.sidebar_visible(window)
             {
                 self.toggle_pages(window, cx);
@@ -265,10 +277,6 @@ impl Reader {
             self.smart_copy_selection(cx);
         } else if shortcuts.matches(ShortcutAction::CopySelection, k) {
             self.copy_selection(cx);
-        } else if shortcuts.matches(ShortcutAction::NavBack, k) {
-            self.step_link_history(false, window, cx);
-        } else if shortcuts.matches(ShortcutAction::NavForward, k) {
-            self.step_link_history(true, window, cx);
         } else if shortcuts.matches(ShortcutAction::TranslateSelection, k) && !event.is_held {
             self.translate_selection(cx);
         } else if shortcuts.matches(ShortcutAction::ToggleSnapshot, k) && !event.is_held {

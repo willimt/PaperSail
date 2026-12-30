@@ -1,10 +1,66 @@
-use super::{Colors, Reader, TabRequest, reading_modes::ViewMenu, tabs::HeaderTip, window_chrome};
+use super::{
+    Colors, Reader, TabRequest,
+    reading_modes::ViewMenu,
+    tabs::{HeaderTip, text_width},
+    window_chrome,
+};
 use crate::i18n::tr;
+use crate::settings_ui::updates::{self, HeaderUpdateHint};
 use crate::shortcuts::ShortcutAction;
 use gpui::{prelude::*, *};
 use std::{cell::Cell, rc::Rc};
 
 pub(super) const HEIGHT: f32 = 38.;
+const BUTTON: f32 = 28.;
+const GAP: f32 = 3.;
+const TIGHT_GAP: f32 = 2.;
+const DRAG_WIDTH: f32 = 40.;
+
+struct TitleLayout {
+    gap: f32,
+    dividers: bool,
+    logo: bool,
+    update_icon: bool,
+}
+
+impl TitleLayout {
+    fn new(width: f32, document: bool, recent: bool, update: bool) -> Self {
+        // Menu, open, settings, optional quick open, sidebar and seven document tools.
+        let buttons = 3. + if recent { 1. } else { 0. } + if document { 8. } else { 0. };
+        let gaps = buttons - 2.; // one row on each side of the drag region
+        let fixed = 6. + buttons * BUTTON + 8. + DRAG_WIDTH;
+        let tight = fixed + gaps * TIGHT_GAP;
+        let update_icon = update && tight + TIGHT_GAP + BUTTON <= width;
+        let spaced = fixed + gaps * GAP + if update_icon { BUTTON + GAP } else { 0. };
+        let divided = spaced + (9. + GAP) * if document { 3. } else { 1. };
+        let branded = divided + 23. + GAP;
+        Self {
+            gap: if width >= spaced { GAP } else { TIGHT_GAP },
+            dividers: width >= divided,
+            logo: width >= branded,
+            update_icon,
+        }
+    }
+}
+
+fn update_message(hint: HeaderUpdateHint) -> (&'static str, String) {
+    match hint {
+        HeaderUpdateHint::Available { version } => (
+            "\u{e72c}",
+            crate::tr_format!(
+                "发现新版本 v{version}，点击查看更新说明",
+                "Version v{version} is available. Click to view release notes."
+            ),
+        ),
+        HeaderUpdateHint::Prepared { version } => (
+            "\u{e73e}",
+            crate::tr_format!(
+                "新版本 v{version} 已就绪，点击打开“更新与关于”",
+                "Version v{version} is ready. Click to open Updates & About."
+            ),
+        ),
+    }
+}
 
 pub(super) fn symbol(glyph: &'static str, size: f32, color: Hsla) -> Div {
     crate::icons::icon_colored(glyph, size, color)
@@ -31,6 +87,36 @@ pub(super) fn divider(c: Colors) -> Div {
 }
 
 impl Reader {
+    fn action_control(
+        &self,
+        id: &'static str,
+        tip: impl Into<String>,
+        c: Colors,
+        click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let tip = tip.into();
+        div()
+            .id(id)
+            .h(px(BUTTON))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(6.))
+            .border_1()
+            .border_color(transparent_black())
+            .tab_index(0)
+            .cursor_pointer()
+            .tooltip(move |_, cx| cx.new(|_| HeaderTip(tip.clone(), c)).into())
+            .on_click(cx.listener(move |r, event: &ClickEvent, w, cx| {
+                if !event.is_keyboard() {
+                    w.focus(&r.focus);
+                }
+                click(r, w, cx);
+            }))
+    }
+
     pub(super) fn header_control(
         &self,
         id: &'static str,
@@ -40,20 +126,9 @@ impl Reader {
         click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let tip = tip.into();
-        div()
-            .id(id)
-            .h(px(28.))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(6.))
-            .border_1()
-            .border_color(transparent_black())
+        self.action_control(id, tip, c, click, cx)
             .text_color(if active { c.accent } else { c.muted })
             .when(active, |d| d.bg(c.selection_background(0.14)))
-            .tab_index(0)
             .focus(move |d| d.border_color(c.accent))
             .hover(move |d| {
                 if active {
@@ -62,14 +137,27 @@ impl Reader {
                     d.bg(c.muted.opacity(0.10)).text_color(c.ink)
                 }
             })
-            .cursor_pointer()
-            .tooltip(move |_, cx| cx.new(|_| HeaderTip(tip.clone(), c)).into())
-            .on_click(cx.listener(move |r, event: &ClickEvent, w, cx| {
-                if !event.is_keyboard() {
-                    w.focus(&r.focus);
-                }
-                click(r, w, cx);
-            }))
+    }
+
+    pub(super) fn primary_button(
+        &self,
+        (id, glyph, tip): (&'static str, &'static str, &'static str),
+        label: &'static str,
+        c: Colors,
+        click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        self.action_control(id, tip, c, click, cx)
+            .bg(c.accent)
+            .text_color(c.on_accent)
+            .focus(move |d| d.border_color(c.on_accent))
+            .hover(move |d| d.border_color(c.on_accent.opacity(0.6)))
+            .px(px(9.))
+            .gap(px(5.))
+            .text_size(rems(12. / 16.))
+            .whitespace_nowrap()
+            .child(crate::icons::icon(glyph, 13.))
+            .child(label)
     }
 
     pub(super) fn header_button(
@@ -83,7 +171,7 @@ impl Reader {
     ) -> Stateful<Div> {
         self.header_control(id, tip, active, c, click, cx)
             .gap(px(5.))
-            .when(label.is_none(), |d| d.w(px(28.)))
+            .when(label.is_none(), |d| d.w(px(BUTTON)))
             .when(label.is_some(), |d| d.px(px(6.)))
             .child(crate::icons::icon(glyph, 13.))
             .when_some(label, |d, text| {
@@ -96,7 +184,25 @@ impl Reader {
             })
     }
 
-    pub(super) fn zoom_control(&self, c: Colors, cx: &Context<Self>) -> Div {
+    pub(super) fn zoom_control(
+        &self,
+        c: Colors,
+        narrow: bool,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
+        let label = format!("{}%", self.percent());
+        let mut label_size = window.rem_size() * 0.75;
+        if narrow {
+            let width = text_width(
+                window,
+                &font(self.prefs.ui_font.clone()),
+                label_size,
+                &label,
+            );
+            let available = super::footer::ZOOM_LABEL_WIDTH - 8.;
+            label_size *= (available / width.max(1.)).min(1.);
+        }
         let step = |id, glyph, tip, delta| {
             self.header_control(
                 id,
@@ -147,9 +253,9 @@ impl Reader {
                 .h(px(20.))
                 .rounded(px(5.))
                 .whitespace_nowrap()
-                .text_size(gpui::rems(12. / 16.))
+                .text_size(label_size)
                 .text_color(c.ink)
-                .child(format!("{}%", self.percent())),
+                .child(label),
             )
             .child(anchored_button(
                 self.anchors.zoom.clone(),
@@ -176,7 +282,13 @@ impl Reader {
             ))
     }
 
-    pub(super) fn sidebar_header(&self, c: Colors, width: f32, cx: &Context<Self>) -> Div {
+    pub(super) fn sidebar_header(
+        &self,
+        c: Colors,
+        width: f32,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
         div()
             .flex()
             .flex_none()
@@ -196,7 +308,13 @@ impl Reader {
                     .text_size(gpui::rems(12. / 16.))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(c.muted)
-                    .child(tr("文档导航")),
+                    .child(if self.search.results_open {
+                        tr("查找结果")
+                    } else if self.navigation_has_labels(width, window) {
+                        tr("文档导航")
+                    } else {
+                        self.outline.tab.label()
+                    }),
             )
             .when(width >= 180., |d| {
                 d.child(anchored_button(
@@ -243,13 +361,20 @@ impl Reader {
     }
 
     pub(super) fn title_bar(&self, c: Colors, window: &Window, cx: &Context<Self>) -> Div {
-        let labels = window.viewport_size().width >= px(640.) + window.rem_size() * 14.;
+        let document = self.count > 0;
+        let recent = self.document_tab || !self.session.recent.is_empty();
+        let update = updates::header_hint(cx).map(update_message);
+        let traffic = window_chrome::traffic_light_width(window);
+        let width = f32::from(window.viewport_size().width)
+            - window_chrome::caption_width(window)
+            - if traffic > 0. { traffic + GAP } else { 0. };
+        let layout = TitleLayout::new(width, document, recent, update.is_some());
         let sidebar_open = self.sidebar_visible(window);
         let mut left = div()
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(3.))
+            .gap(px(layout.gap))
             .pl(px(6.))
             .when_some(
                 window_chrome::macos_traffic_light_spacer(window),
@@ -274,8 +399,10 @@ impl Reader {
                     cx,
                 ),
             ))
-            .child(img(self.icon.clone()).size(px(15.)).mx(px(4.)).flex_none())
-            .when(self.count > 0, |bar| {
+            .when(layout.logo, |bar| {
+                bar.child(img(self.icon.clone()).size(px(15.)).mx(px(4.)).flex_none())
+            })
+            .when(document, |bar| {
                 bar.child(self.header_button(
                     (
                         "pages",
@@ -301,7 +428,7 @@ impl Reader {
                     cx,
                 ))
             })
-            .child(divider(c))
+            .when(layout.dividers, |bar| bar.child(divider(c)))
             .child(self.header_button(
                 (
                     "open",
@@ -312,13 +439,13 @@ impl Reader {
                         ShortcutAction::OpenPdf,
                     ),
                 ),
-                labels.then(|| tr("打开 PDF")),
+                None,
                 false,
                 c,
                 |r, w, cx| r.pick(w, cx),
                 cx,
             ));
-        if self.document_tab || !self.session.recent.is_empty() {
+        if recent {
             left = left.child(anchored_button(
                 self.anchors.recent.clone(),
                 self.header_button(
@@ -343,9 +470,9 @@ impl Reader {
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(3.))
+            .gap(px(layout.gap))
             .pr(px(8.));
-        if self.count > 0 {
+        if document {
             actions = actions
                 .child(anchored_button(
                     self.anchors.reading_mode.clone(),
@@ -376,12 +503,12 @@ impl Reader {
                     Self::toggle_reference,
                     cx,
                 ))
-                .child(divider(c))
+                .when(layout.dividers, |bar| bar.child(divider(c)))
                 .child(anchored_button(
                     self.anchors.markup.clone(),
                     self.header_button(
                         ("annotation-tools", "\u{e70f}", tr("批注工具与签名")),
-                        labels.then(|| tr("批注")),
+                        None,
                         self.markup_active(),
                         c,
                         |r, _, cx| r.toggle_markup(cx),
@@ -446,76 +573,60 @@ impl Reader {
                     self.anchors.tools.clone(),
                     self.header_button(
                         ("doc-tools", "\u{e90f}", tr("文档工具与属性")),
-                        labels.then(|| tr("文档工具")),
+                        None,
                         self.doc_tools_visible(),
                         c,
                         Self::toggle_doc_tools,
                         cx,
                     ),
                 ))
-                .child(divider(c));
+                .when(layout.dividers, |bar| bar.child(divider(c)));
         }
-        if let Some(hint) = crate::settings_ui::updates::header_hint(cx) {
-            let (label, tip) = match hint {
-                crate::settings_ui::updates::HeaderUpdateHint::Available { version } => (
-                    format!("v{version}"),
-                    crate::tr_format!(
-                        "发现新版本 v{version}，点击查看更新说明",
-                        "Version v{version} is available. Click to view release notes."
-                    ),
-                ),
-                crate::settings_ui::updates::HeaderUpdateHint::Prepared { version } => (
-                    tr("重启更新").to_owned(),
-                    crate::tr_format!(
-                        "新版本 v{version} 已准备就绪，点击前往重启",
-                        "Version v{version} is ready. Click to restart."
-                    ),
-                ),
-            };
-            actions = actions.child(
-                div()
-                    .id("update-available-pill")
-                    .h(px(22.))
-                    .px(px(8.))
-                    .mr(px(4.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(5.))
-                    .rounded(px(11.))
-                    .bg(c.selection_background(0.14))
-                    .text_color(c.accent)
-                    .text_size(gpui::rems(11. / 16.))
-                    .cursor_pointer()
-                    .hover(move |d| d.bg(c.selection_background(0.22)))
-                    .tooltip(move |_, cx| cx.new(|_| HeaderTip(tip.clone(), c)).into())
-                    .on_click(cx.listener(|r, event: &ClickEvent, w, cx| {
-                        if !event.is_keyboard() {
-                            w.focus(&r.focus);
-                        }
-                        r.open_settings(Some(crate::settings_ui::UPDATES_SECTION), cx);
-                    }))
-                    .child(div().size(px(6.)).rounded_full().bg(c.accent))
-                    .child(div().whitespace_nowrap().child(label)),
-            );
+        let mut settings_tip =
+            self.prefs
+                .shortcuts
+                .format_tip("设置", "Settings", ShortcutAction::OpenSettings);
+        let folded = update.is_some() && !layout.update_icon;
+        if let Some((glyph, tip)) = update {
+            if folded {
+                settings_tip.push_str(" · ");
+                settings_tip.push_str(&tip);
+            } else {
+                actions = actions.child(self.header_button(
+                    ("update-available", glyph, tip),
+                    None,
+                    true,
+                    c,
+                    |r, _, cx| r.open_settings(Some(crate::settings_ui::UPDATES_SECTION), cx),
+                    cx,
+                ));
+            }
         }
-        actions =
-            actions.child(self.header_button(
-                (
-                    "settings",
-                    "\u{e713}",
-                    self.prefs.shortcuts.format_tip(
-                        "设置",
-                        "Settings",
-                        ShortcutAction::OpenSettings,
-                    ),
-                ),
+        actions = actions.child(
+            self.header_button(
+                ("settings", "\u{e713}", settings_tip),
                 None,
                 false,
                 c,
-                |r, _, cx| r.open_settings(None, cx),
+                move |r, _, cx| {
+                    r.open_settings(folded.then_some(crate::settings_ui::UPDATES_SECTION), cx)
+                },
                 cx,
-            ));
+            )
+            .when(folded, |button| {
+                button.relative().child(
+                    div()
+                        .absolute()
+                        .right_0()
+                        .top_0()
+                        .size(px(7.))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(c.chrome)
+                        .bg(c.accent),
+                )
+            }),
+        );
         div()
             .w_full()
             .h(px(HEIGHT))
@@ -533,5 +644,54 @@ impl Reader {
             .child(window_chrome::drag_region())
             .child(actions)
             .child(window_chrome::caption_controls(c, window, cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BUTTON, DRAG_WIDTH, GAP, TitleLayout};
+
+    #[test]
+    fn title_preserves_drag_region_with_every_tool_and_window_decoration() {
+        for reserved in [138., 76. + GAP, 0.] {
+            for width in 550..=1150 {
+                for (document, recent) in [(true, true), (false, true), (false, false)] {
+                    for update in [false, true] {
+                        let available = width as f32 - reserved;
+                        let layout = TitleLayout::new(available, document, recent, update);
+                        let tools = if document {
+                            12.
+                        } else if recent {
+                            4.
+                        } else {
+                            3.
+                        };
+                        let mut occupied = 6. + 8. + tools * BUTTON + (tools - 2.) * layout.gap;
+                        if layout.dividers {
+                            occupied += (if document { 3. } else { 1. }) * (9. + layout.gap);
+                        }
+                        if layout.logo {
+                            occupied += 23. + layout.gap;
+                        }
+                        if layout.update_icon {
+                            assert!(update);
+                            occupied += BUTTON + layout.gap;
+                        }
+                        assert!(available - occupied >= DRAG_WIDTH, "{width} - {reserved}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn compact_title_folds_the_update_into_settings_and_restores_it_when_wide() {
+        let layout = |width: f32, document| TitleLayout::new(width - 138., document, true, true);
+        let small = layout(550., true);
+        assert!(!small.update_icon && !small.logo && !small.dividers);
+        assert!(layout(550., false).update_icon);
+        assert!(layout(820., true).update_icon);
+        let large = layout(1080., true);
+        assert!(large.update_icon && large.logo && large.dividers);
     }
 }

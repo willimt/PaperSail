@@ -1,4 +1,4 @@
-use crate::session::{ReadingPosition, Session, TabSession, same_path};
+use crate::session::{ReadingProgress, Session, TabSession, same_path};
 use crate::window_state::WindowState;
 use std::path::PathBuf;
 use std::sync::{
@@ -11,7 +11,7 @@ use std::time::Duration;
 
 #[derive(Default)]
 struct Pending {
-    positions: Vec<(PathBuf, ReadingPosition)>,
+    positions: Vec<(PathBuf, ReadingProgress)>,
     tabs: Option<TabSession>,
     window: Option<WindowState>,
     flushes: Vec<mpsc::SyncSender<()>>,
@@ -52,7 +52,7 @@ impl PersistenceQueue {
         batch
     }
 
-    fn save_position(&self, path: PathBuf, position: ReadingPosition) {
+    fn save_position(&self, path: PathBuf, position: ReadingProgress) {
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(entry) = guard
             .positions
@@ -136,7 +136,7 @@ fn apply_batch(queue: &PersistenceQueue, batch: Pending) {
     }
 }
 
-pub(crate) fn save_position(path: PathBuf, position: ReadingPosition) {
+pub(crate) fn save_position(path: PathBuf, position: ReadingProgress) {
     PersistenceQueue::start().save_position(path, position);
 }
 
@@ -191,9 +191,12 @@ mod tests {
         let queue = PersistenceQueue::default();
         let first = PathBuf::from("doc.pdf");
         let second = PathBuf::from("notes.pdf");
-        let position = |page| ReadingPosition {
-            page,
-            ..Default::default()
+        let position = |page| ReadingProgress {
+            position: crate::session::ReadingPosition {
+                page,
+                ..Default::default()
+            },
+            reference: None,
         };
         queue.save_position(first.clone(), position(1));
         queue.save_position(second.clone(), position(3));
@@ -228,7 +231,7 @@ mod tests {
             taken.session_epoch,
             queue.session_epoch.load(Ordering::Acquire)
         );
-        queue.save_position(file, ReadingPosition::default());
+        queue.save_position(file, ReadingProgress::default());
         queue.save_tabs(TabSession::default());
         let (tx, rx) = mpsc::sync_channel(1);
         queue.state.lock().unwrap().flushes.push(tx);

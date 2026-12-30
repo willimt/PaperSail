@@ -262,7 +262,10 @@ impl FindInput {
                 .floor_char_boundary(layout.hit(pos).min(self.text.len()));
         }
         self.line.as_ref().map_or(0, |line| {
-            let shown = line.closest_index_for_x(pos.x - self.origin.x);
+            let x = pos.x - self.origin.x;
+            let shown = nearest_end_caret(line.closest_index_for_x(x), &line.text, x, |i| {
+                point(line.x_for_index(i), px(0.))
+            });
             if self.secret {
                 return self
                     .text
@@ -670,7 +673,7 @@ impl Render for FindInput {
                                     .shape_line(label, font_size, &[run], None);
                             let caret_x = line.x_for_index(s.shaped_index(s.caret));
                             let width = (bounds.size.width - px(3.)).max(px(1.));
-                            s.scroll_x = s.scroll_x.min(caret_x).max(caret_x - width).max(px(0.));
+                            s.scroll_x = input_scroll_x(s.scroll_x, caret_x, line.width, width);
                             let origin = point(bounds.left() - s.scroll_x, bounds.top());
                             let x_at = |i| origin.x + line.x_for_index(s.shaped_index(i));
                             let draw_range = |r: Range<usize>, top, bottom| {
@@ -720,6 +723,46 @@ impl Render for FindInput {
                 .size_full(),
             )
     }
+}
+
+// GPUI 0.2 returns the end for clicks past the last glyph's origin. Give the
+// final grapheme the same midpoint rule as its neighbours, in displayed bytes
+// (the secret field maps its bullets back to the original string afterwards).
+fn nearest_end_caret(
+    hit: usize,
+    text: &str,
+    x: Pixels,
+    position: impl Fn(usize) -> Point<Pixels>,
+) -> usize {
+    use unicode_segmentation::UnicodeSegmentation;
+
+    if hit != text.len() || text.is_empty() {
+        return hit;
+    }
+    let end = position(hit);
+    if x >= end.x {
+        return hit;
+    }
+    let Some((last, _)) = text.grapheme_indices(true).next_back() else {
+        return hit;
+    };
+    let before = position(last);
+    // A soft wrap can report the preceding row's end for the next row's start.
+    let left = if before.y == end.y { before.x } else { px(0.) };
+    if x >= left && x - left <= end.x - x {
+        last
+    } else {
+        hit
+    }
+}
+
+// Keep the caret in view, but don't scroll past the end of the new line
+// when a selection is replaced with shorter text or the field gets wider.
+fn input_scroll_x(previous: Pixels, caret: Pixels, line: Pixels, width: Pixels) -> Pixels {
+    previous
+        .min(caret)
+        .max(caret - width)
+        .clamp(px(0.), (line - width).max(px(0.)))
 }
 
 fn is_word_modifier(modifiers: &Modifiers) -> bool {
@@ -808,7 +851,72 @@ mod tests {
     use super::{
         byte_range, is_word_modifier, next_word_boundary, prev_word_boundary, word_boundary,
     };
-    use gpui::Modifiers;
+    use gpui::{Modifiers, point, px};
+
+    #[test]
+    fn final_glyph_hit_uses_the_nearest_edge_in_displayed_text() {
+        for (label, last) in [
+            ("CAN", 2),
+            ("灯", 0),
+            ("••", 3),
+            ("Ae\u{301}", 1),
+            ("纸👩‍🔬", 3),
+        ] {
+            let hit = |x| {
+                super::nearest_end_caret(label.len(), label, px(x), |i| {
+                    assert!(i == last || i == label.len());
+                    point(px(if i == last { 12. } else { 30. }), px(0.))
+                })
+            };
+            assert_eq!(hit(13.), last, "{label}");
+            assert_eq!(hit(21.), last, "{label}");
+            assert_eq!(hit(22.), label.len(), "{label}");
+            assert_eq!(hit(40.), label.len(), "{label}");
+        }
+        assert_eq!(
+            super::nearest_end_caret(0, "", px(0.), |_| unreachable!()),
+            0
+        );
+        assert_eq!(
+            super::nearest_end_caret(1, "abc", px(4.), |_| unreachable!()),
+            1
+        );
+    }
+
+    #[test]
+    fn lone_final_glyph_after_a_soft_wrap_starts_at_zero() {
+        let hit = |x| {
+            super::nearest_end_caret(4, "a纸", px(x), |i| match i {
+                1 => point(px(85.), px(0.)),
+                4 => point(px(20.), px(24.)),
+                _ => unreachable!(),
+            })
+        };
+        assert_eq!(hit(4.), 1);
+        assert_eq!(hit(16.), 4);
+    }
+
+    #[test]
+    fn shorter_text_and_wider_inputs_reveal_the_hidden_prefix() {
+        use super::input_scroll_x;
+        let scrolled = input_scroll_x(px(0.), px(310.), px(310.), px(100.));
+        assert_eq!(scrolled, px(210.));
+        assert_eq!(input_scroll_x(scrolled, px(14.), px(14.), px(100.)), px(0.));
+        assert_eq!(
+            input_scroll_x(scrolled, px(90.), px(130.), px(100.)),
+            px(30.)
+        );
+        assert_eq!(
+            input_scroll_x(scrolled, px(310.), px(310.), px(400.)),
+            px(0.)
+        );
+        assert_eq!(
+            input_scroll_x(scrolled, px(240.), px(310.), px(100.)),
+            scrolled
+        );
+        assert_eq!(input_scroll_x(scrolled, px(0.), px(310.), px(100.)), px(0.));
+    }
+
     #[test]
     fn windows_composition_offsets_are_relative_to_the_replacement() {
         assert_eq!(byte_range("河🌊川", 1..3), 3..7);

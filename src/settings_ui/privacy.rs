@@ -1,4 +1,30 @@
 use super::*;
+use std::path::Path;
+
+fn confirm_removal(path: &Path, window: &mut Window, cx: &mut Context<Reader>) {
+    let detail = crate::tr_format!(
+        "{}\n\nPDF 和书签会保留。已打开的标签仍可续读。重新打开文件或恢复已关闭的标签，会将文件加回列表。",
+        "{}\n\nThe PDF and bookmarks are kept. Open tabs keep their place. Opening the file again or restoring its closed tab adds it back to the list.",
+        path.display()
+    );
+    let answer = window.prompt(
+        PromptLevel::Warning,
+        tr("从最近打开中移除？"),
+        Some(&detail),
+        &[
+            PromptButton::cancel(tr("取消")),
+            PromptButton::ok(tr("移除")),
+        ],
+        cx,
+    );
+    let path = path.to_path_buf();
+    cx.spawn(async move |this, cx| {
+        if let Ok(1) = answer.await {
+            let _ = this.update(cx, |reader, cx| reader.remove_recent(&path, cx));
+        }
+    })
+    .detach();
+}
 
 pub(super) fn section(
     reader: &Reader,
@@ -26,57 +52,58 @@ pub(super) fn section(
     }
     for (i, file) in reader.session.recent.iter().enumerate() {
         let path = file.path.clone();
-        let name = path
-            .file_name()
-            .unwrap_or(path.as_os_str())
-            .to_string_lossy()
-            .into_owned();
         let full_path = path.display().to_string();
         let page = file
             .position
+            .filter(|_| reader.prefs.remember_position)
             .map(|p| crate::tr_format!("第 {} 页", "Page {}", p.page.saturating_add(1)));
-        content = content.child(
-            div()
-                .id(("settings-recent", i))
-                .tab_index(0)
-                .px_2()
-                .py_2()
-                .rounded_md()
-                .cursor_pointer()
-                .flex()
-                .gap_3()
-                .items_center()
-                .hover(move |s| s.bg(rgb(colors.selected)))
-                .focus(move |s| s.border_1().border_color(rgb(colors.accent)))
-                .on_click(cx.listener(move |reader, _, window, cx| {
-                    reader.open_from_settings(path.clone(), window, cx)
-                }))
-                .child(settings_icon("\u{e8a5}", colors.muted))
-                .child(
+        let open = div()
+            .id(("settings-recent", i))
+            .tab_index(0)
+            .flex_1()
+            .min_w_0()
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .px_2()
+            .py_2()
+            .rounded_md()
+            .cursor_pointer()
+            .flex()
+            .gap(px(if colors.compact { 6. } else { 12. }))
+            .items_center()
+            .hover(move |s| s.bg(rgb(colors.selected)))
+            .focus(move |s| s.border_color(rgb(colors.accent)))
+            .tooltip(move |_, cx| cx.new(|_| SettingsTip(full_path.clone(), colors)).into())
+            .on_click(cx.listener(move |reader, _, window, cx| {
+                reader.open_from_settings(path.clone(), window, cx)
+            }))
+            .when(!colors.compact, |d| {
+                d.child(settings_icon("\u{e8a5}", colors.muted))
+            })
+            .child(crate::ui::file_details(
+                &file.path,
+                rgb(colors.muted).into(),
+            ))
+            .when_some(page, |d, page| {
+                d.child(
                     div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .child(div().truncate().text_sm().child(name))
-                        .child(
-                            div()
-                                .truncate()
-                                .text_xs()
-                                .text_color(rgb(colors.muted))
-                                .child(full_path),
-                        ),
+                        .flex_none()
+                        .text_xs()
+                        .text_color(rgb(colors.muted))
+                        .child(page),
                 )
-                .when_some(page, |d, page| {
-                    d.child(
-                        div()
-                            .flex_none()
-                            .text_xs()
-                            .text_color(rgb(colors.muted))
-                            .child(page),
-                    )
-                }),
-        );
+            });
+        let remove = file.path.clone();
+        content = content.child(div().flex().items_center().gap_1().child(open).child(
+            icon_action(
+                ("settings-remove-recent", i),
+                "\u{e711}",
+                "从最近打开中移除",
+                colors,
+                move |_, window, cx| confirm_removal(&remove, window, cx),
+                cx,
+            ),
+        ));
     }
     let draft_detail = match draft_summary {
         Some((draft_count, draft_bytes)) => crate::tr_format!(

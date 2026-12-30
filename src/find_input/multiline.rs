@@ -40,9 +40,14 @@ impl Multiline {
         for line in &self.lines {
             let h = line.size(self.line_height).height;
             if pos.y < origin.y + h {
-                let byte = line
-                    .closest_index_for_position(pos - origin, self.line_height)
-                    .unwrap_or_else(|i| i);
+                let local = pos - origin;
+                let byte = match line.closest_index_for_position(local, self.line_height) {
+                    Ok(hit) => nearest_end_caret(hit, &line.text, local.x, |i| {
+                        line.position_for_index(i, self.line_height)
+                            .unwrap_or_default()
+                    }),
+                    Err(edge) => edge,
+                };
                 return start + byte;
             }
             start += line.len() + 1;
@@ -120,7 +125,8 @@ impl FindInput {
         layout.line_height = if layout.scale_line_height {
             font_size * 1.4
         } else {
-            px(21.)
+            // The note editor inherits the reader font, which can exceed 21 px.
+            px(21.).max(font_size * 1.35)
         };
         let Ok(lines) =
             w.text_system()

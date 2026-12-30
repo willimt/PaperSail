@@ -3,11 +3,35 @@ use crate::i18n::tr;
 use gpui::{prelude::*, *};
 
 const TOP_RESIZE_INSET: f32 = 4.;
+const CAPTION_BUTTON_WIDTH: f32 = 46.;
+const TRAFFIC_LIGHT_WIDTH: f32 = 76.;
 pub(super) const ZEN_BAR_HEIGHT: f32 = 28.;
 
+fn has_caption_buttons(window: &Window) -> bool {
+    !cfg!(target_os = "macos")
+        && !(cfg!(target_os = "linux")
+            && matches!(window.window_decorations(), Decorations::Server))
+}
+
+pub(super) fn caption_width(window: &Window) -> f32 {
+    if has_caption_buttons(window) {
+        3. * CAPTION_BUTTON_WIDTH
+    } else {
+        0.
+    }
+}
+
+pub(super) fn traffic_light_width(window: &Window) -> f32 {
+    if cfg!(target_os = "macos") && !window.is_fullscreen() {
+        TRAFFIC_LIGHT_WIDTH
+    } else {
+        0.
+    }
+}
+
 pub(crate) fn macos_traffic_light_spacer(window: &Window) -> Option<Div> {
-    (cfg!(target_os = "macos") && !window.is_fullscreen())
-        .then(|| div().w(px(76.)).h_full().flex_none())
+    let width = traffic_light_width(window);
+    (width > 0.).then(|| div().w(px(width)).h_full().flex_none())
 }
 
 impl Reader {
@@ -24,7 +48,7 @@ impl Reader {
             })
             .child(self.header_button(
                 ("exit-zen", "\u{e72b}", tr("退出禅模式（Esc）")),
-                Some(tr("退出禅模式")),
+                None,
                 false,
                 c,
                 Self::toggle_zen,
@@ -107,9 +131,7 @@ pub(super) fn drag_region() -> Div {
 }
 
 pub(super) fn caption_controls(c: Colors, window: &Window, _: &Context<Reader>) -> Div {
-    if cfg!(target_os = "macos")
-        || (cfg!(target_os = "linux") && matches!(window.window_decorations(), Decorations::Server))
-    {
+    if !has_caption_buttons(window) {
         return div().flex_none();
     }
     let maximized = window.is_maximized();
@@ -139,7 +161,7 @@ pub(super) fn caption_controls(c: Colors, window: &Window, _: &Context<Reader>) 
             div()
                 .id(id)
                 .relative()
-                .w(px(46.))
+                .w(px(CAPTION_BUTTON_WIDTH))
                 .h_full()
                 .flex()
                 .items_center()

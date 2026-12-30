@@ -114,7 +114,12 @@ fn result_rows(groups: &[Group]) -> Vec<Row> {
     rows
 }
 
-fn navigate(rows: &[Row], selected: Option<Row>, key: &str) -> Option<(usize, Row)> {
+fn navigate(
+    rows: &[Row],
+    selected: Option<Row>,
+    key: &str,
+    visible: usize,
+) -> Option<(usize, Row)> {
     let hits: Vec<_> = rows
         .iter()
         .copied()
@@ -125,7 +130,18 @@ fn navigate(rows: &[Row], selected: Option<Row>, key: &str) -> Option<(usize, Ro
         .iter()
         .position(|(_, row)| Some(*row) == selected)
         .unwrap_or(0);
-    let next = commands::next_index(key, current, hits.len())?;
+    // Headers take up space too. Page by visible rows, then skip a header
+    // in the direction of travel so it can never receive the selection.
+    let position = hits.get(current)?.0;
+    let next = match key {
+        "pageup" => hits
+            .partition_point(|(index, _)| *index <= position.saturating_sub(visible))
+            .saturating_sub(1),
+        "pagedown" => hits
+            .partition_point(|(index, _)| *index < position.saturating_add(visible))
+            .min(hits.len() - 1),
+        _ => commands::next_index(key, current, hits.len(), visible)?,
+    };
     hits.get(next).copied()
 }
 
@@ -145,7 +161,7 @@ fn switch_document(rows: &[Row], selected: Row, key: &str) -> Option<(usize, Row
     let current = first_hits
         .iter()
         .position(|(_, row)| *row == Row::Hit(group, 0))?;
-    let next = commands::next_index(key, current, first_hits.len())?;
+    let next = commands::next_index(key, current, first_hits.len(), 1)?;
     first_hits.get(next).copied()
 }
 
@@ -345,13 +361,13 @@ impl GlobalSearch {
         w.focus(fields[next]);
     }
 
-    fn reveal_selection(&self, index: usize) {
+    fn reveal_selection(&self, index: usize, edge: ScrollStrategy) {
         if matches!(self.selected, Some(Row::Hit(_, 0))) {
             // Keep the heading visible even in a two-row list.
             self.scroll
                 .scroll_to_item_with_offset(index, ScrollStrategy::Top, 1);
         } else {
-            self.scroll.scroll_to_item(index, ScrollStrategy::Center);
+            self.scroll.scroll_to_item(index, edge);
         }
     }
 }
@@ -534,7 +550,7 @@ impl Workspace {
                     if let Some(index) =
                         refresh_selection(&state.groups, &mut state.selected, &mut state.follow)
                     {
-                        state.reveal_selection(index);
+                        state.reveal_selection(index, ScrollStrategy::Bottom);
                     }
                     let more = state.groups.iter().any(Group::ready);
                     if !more
@@ -630,13 +646,14 @@ impl Workspace {
                     .selected
                     .and_then(|selected| switch_document(&rows, selected, &k.key))
             } else {
-                navigate(&rows, state.selected, &k.key)
+                let layout = panel::Layout::new(w.viewport_size(), w.rem_size(), rows.len());
+                navigate(&rows, state.selected, &k.key, layout.visible)
             };
             if let Some((index, row)) = next {
                 w.focus(&input);
                 state.selected = Some(row);
                 state.follow = Follow::Keyboard(index);
-                state.reveal_selection(index);
+                state.reveal_selection(index, commands::list_edge(&k.key));
                 cx.notify();
             }
         } else {
@@ -827,15 +844,15 @@ mod tests {
         assert_eq!(groups[0].target(3), None);
         let rows = result_rows(&groups);
         assert_eq!(
-            navigate(&rows, Some(selected), "up"),
+            navigate(&rows, Some(selected), "up", 2),
             Some((3, Row::Hit(0, 2)))
         );
         assert_eq!(
-            navigate(&rows, Some(selected), "down"),
+            navigate(&rows, Some(selected), "down", 2),
             Some((1, Row::Hit(0, 0)))
         );
-        assert_eq!(navigate(&rows, None, "end"), Some((5, selected)));
-        assert_eq!(navigate(&[], None, "down"), None);
+        assert_eq!(navigate(&rows, None, "end", 2), Some((5, selected)));
+        assert_eq!(navigate(&[], None, "down", 2), None);
         assert_eq!(
             switch_document(&rows, Row::Hit(0, 1), "down"),
             Some((5, selected))
@@ -844,6 +861,23 @@ mod tests {
             switch_document(&rows, selected, "down"),
             Some((1, Row::Hit(0, 0)))
         );
+    }
+
+    #[test]
+    fn paging_across_document_headings_selects_a_hit_and_stays_in_bounds() {
+        let first = Row::Hit(0, 0);
+        let second = Row::Hit(1, 0);
+        let last = Row::Hit(1, 1);
+        let rows = [Row::Heading(0), first, Row::Heading(1), second, last];
+        assert_eq!(
+            navigate(&rows, Some(first), "pagedown", 1),
+            Some((3, second))
+        );
+        assert_eq!(navigate(&rows, Some(last), "pageup", 2), Some((1, first)));
+        assert_eq!(navigate(&rows, Some(second), "pageup", 1), Some((1, first)));
+        assert_eq!(navigate(&rows, Some(first), "pageup", 9), Some((1, first)));
+        assert_eq!(navigate(&rows, Some(first), "pagedown", 9), Some((4, last)));
+        assert_eq!(navigate(&[], None, "pageup", 2), None);
     }
 
     #[test]

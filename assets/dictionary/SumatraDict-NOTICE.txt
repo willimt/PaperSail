@@ -1,6 +1,6 @@
 The built-in English–Chinese and Chinese dictionaries were supplied with
 Sumatra PDF Plus (SumatraDict v1). Their text data and indices are stored
-in PaperSail's executable as a gzip-compressed local dictionary snapshot.
+in dictionaries/sumatra-text-v1.pack.gz, a local snapshot shipped with PaperSail.
 
 Source files, in snapshot order
     SumatraDict.idx

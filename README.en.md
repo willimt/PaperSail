@@ -1,8 +1,8 @@
 <div align="center">
   <img src="assets/icons/PaperSail.png" alt="PaperSail icon" width="84" />
   <h1>PaperSail</h1>
-  <p><strong>Native Cross-Platform PDF Reader · AI Research Companion · Markdown Publishing Studio</strong></p>
-  <p>Built from the ground up with Rust, GPUI, and PDFium for <strong>Windows, macOS, and Linux</strong> — zero WebView or Electron bloat.<br />Unifies <strong>side-by-side reference reading, offline dictionary lookup, AI translation &amp; dual-engine OCR, reversible PDF annotations, and Markdown → Typst/PDF typesetting</strong>.</p>
+  <p><strong>Read PDFs, compare sources, annotate pages and publish Markdown.</strong></p>
+  <p>A native app for Windows, macOS and Linux, built with Rust, GPUI and PDFium.</p>
   <p>
     <img src="https://img.shields.io/badge/Platform-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-0078D4?style=flat-square" alt="Platform: Windows · macOS · Linux" />
     <img src="https://img.shields.io/badge/Built%20with-Rust%20%2B%20GPUI%20%2B%20PDFium-1D4ED8?style=flat-square" alt="Built with Rust + GPUI + PDFium" />
@@ -22,14 +22,20 @@
   </p>
 </div>
 
+![PaperSail home screen with recent documents, reading progress and quick access to search](docs/design/welcome-en.png)
+
+**Get started** by dropping a PDF into the window or pressing `Ctrl+O`. Use `Ctrl+K` to find recent documents. Press `Ctrl+Shift+O` to search the outline, then `Shift+Enter` to pin a chapter on the right. On macOS, use `Cmd` in place of `Ctrl`.
+
+**Try the sample PDF.** On your first visit, select **Open sample PDF**. In the [four-page guide](docs/examples/PaperSail-Guide.en.pdf), pin a table on the right and mark your answers on the left. Press `Ctrl+Shift+P` and search for **sample PDF** to return, or **sample Markdown** to try another template with the [source file](docs/examples/PaperSail-Guide.en.md). Each sample is saved locally when you open it and keeps your edits.
+
 ---
 
 ## 1. Why PaperSail? (Core Advantages)
 
-PaperSail is engineered for long technical manuals, academic papers, engineering specifications, and structured writing across **Windows x64, macOS (Apple Silicon & Intel), and Linux (X11 & Wayland)**. It replaces the fragmented four-app workflow ("PDF reader + translator + OCR capture tool + Markdown typesetter") with a single compact native desktop app:
+Pin a figure on the right while you read a paper on the left. Compare two manuals by syncing the scroll position from matching chapters. When your notes are ready, drop Markdown files into the window and choose a template to export them as PDFs.
 
-1. **Pure Native Rust + GPUI GPU Rendering — Zero Electron Bloat**
-   - Renders directly with GPU-accelerated GPUI and the C++ PDFium engine — no embedded browser runtime, no ads, and no background resident services; uses embedded vector SVG icons with no platform-specific icon font requirements.
+1. **Visible pages render first**
+   - GPUI draws the interface on the GPU, and PDFium parses and renders documents. The icon-only top toolbar adapts to light, dark and custom themes. Hover over an icon to see its name and any assigned shortcut.
    - Ships as a **~28 MB** Windows portable archive alongside native macOS `.dmg`/`.app` and Linux `.tar.gz` packages; its PDF worker schedules tasks across **3 strict priority tiers** (**P0 visible pages & live interaction > P1 thumbnails & chapter anchors > P2 full-text search & annotation scan**) and switches automatically to bounded tile caching at high zoom.
    - **Release Performance Targets**: First sharp page on a 10 MB / 100-page text PDF in `P95 ≤ 1.5 s`, prefetched scrolling frame interval `P95 ≤ 20 ms`, and `≤ 350 MiB` private RAM across a 300-page text sample.
 
@@ -101,7 +107,9 @@ To compare editions with different front matter, line up the two passages first 
 
 - **Search open PDFs** with `Ctrl+Shift+F`. Start with selected text or type a query. Results show the folder, page and surrounding text, with numbered matches on the same page. Move between hits with `↑` / `↓`, switch documents with `Ctrl+↑` / `Ctrl+↓`, and press `Enter` to jump. Use `Tab` to reach the case and whole-word filters, then press Space to toggle them. Press `Esc` to return to the previous control. Search uses the text layer of unlocked PDFs. Each tab gets a share of the 5,000-hit budget. A `+` means the list was truncated. Narrow the query or use `Ctrl+F` in that document.
 - **Create a tab group** from a tab's context menu. Choose a name and color, then drag other tabs onto the group heading. Click the heading to collapse it or right-click to rename, recolor, ungroup or close it. `Ctrl+Shift+T` restores a group closed together. Startup session restore preserves group membership and collapsed state.
-- **Quick open** with `Ctrl+K` searches file names and folders in open and recent documents. `Ctrl+Shift+O` searches the current outline, including collapsed sections. Press `Shift+Enter` to open a section in the same-document reference pane.
+- **Resume reading.** The welcome screen lists recent files. Click the folder icon to locate the original. When reading positions are saved, the welcome screen and Quick Open show your last page and reading progress. Remove a single entry under **Settings → Files & privacy**. The PDF and bookmarks stay intact. Open tabs keep their place. Reopening the file or restoring its closed tab adds it back to the list.
+- **Quick Open.** Press `Ctrl+K` to search open and recent PDFs by file name or path. You can paste a quoted path copied from Windows. Select another loaded tab and press `Enter` to switch to it or `Shift+Enter` to read it alongside the current PDF.
+- **Search the outline.** Press `Ctrl+Shift+O` to find a section, including collapsed headings. Combine parent and child terms such as `Part 3 Notes` to distinguish headings with the same name. Press `Shift+Enter` to pin a section in the same-document reference pane.
 
 #### Read by printed page number
 
@@ -116,10 +124,10 @@ To compare editions with different front matter, line up the two passages first 
   - Switch between **Continuous scrolling (`Ctrl+1`)**, **Single page (`Ctrl+2`, wheel turns pages while `Alt+Wheel` scrolls within zoomed pages)**, **Two-page facing (`Ctrl+3`)**, and **Two-page with separate cover (`Ctrl+4`)**, alongside **Fullscreen (`F11`)** and toolbar-free **Zen mode (`Ctrl+Shift+J`)**.
 - **Pinned Split Reference Pane:**
   - Right-click any **outline item, internal document link, or search result** and choose **Open in reference pane**, or pin the current page from the toolbar / command palette.
-  - Both sides maintain independent zoom and vertical scroll positions, and reference state is preserved across tab close/reopen.
+  - Zoom and scroll each side independently. Drag a magnified reference page or use its horizontal and vertical scrollbars to inspect details. With **Remember reading position** enabled, reopening a PDF restores the pinned page, zoom, scroll position and divider. Unpin before closing to reopen the document in a single pane.
 - **4-in-1 Resizable Navigation Sidebar (`F12`):**
   - Drag the right divider to resize (from 216 px up to adaptive limits) across four tabs:
-    1. **Outline:** Expand/collapse all branches; accurately tracks and highlights the active subsection even when multiple headings share the same PDF page.
+    1. **Outline** — Expand or collapse all branches. The outline follows the current heading or its closest visible parent, even when several headings share a page. Scroll the outline independently to browse other sections.
     2. **Bookmarks:** Add, rename, and jump to personal bookmarks.
     3. **Pages:** P1-scheduled background thumbnail grid for rapid visual scanning.
     4. **Annotations:** Aggregates markups, sticky notes, and graphics across the document with category filters, full-text hover previews, and plain-text summary export.
@@ -169,7 +177,8 @@ PaperSail integrates selectable-text translation and scanned/formula region capt
     - **Multimodal AI Vision:** Sends the crisp PNG directly to a multimodal vision model (optionally configured separately under **Vision model name**), ideal for **math equations, dense multi-column tables, diagrams, and scans**.
   - **One-Click Engine Retry:** If Local OCR struggles with formulas or layout, click the engine badge in the result header to re-run the exact same capture with AI Vision immediately.
 - **Popup / Docked Sidebar & One-Click PDF Note:**
-  - View results in an anchored inline popup or dock them in a **resizable right sidebar (260–560 px)**; inspect source text/image, edit the generated result directly in a multiline editor, and browse the last 10 entries.
+  - Drag the title bar of a translation or OCR popup to uncover the source. Press `Esc` while dragging to return it to its previous position. Switching languages or retrying keeps the position you chose.
+  - Pin results in a **resizable right sidebar (260–560 px)** or unpin to return to the popup. Expand the source text or image, edit the result directly, and browse the last 10 entries in the sidebar.
   - Click **Save as note** to anchor the final text onto the PDF page as a native annotation note (undoable with `Ctrl+Z` and saved back with the document).
 
 ---
@@ -189,7 +198,7 @@ PaperSail integrates selectable-text translation and scanned/formula region capt
   - Multi-step `Ctrl+Z` / `Ctrl+Y` undo & redo across edits; filter all document annotations in the sidebar by **All / Marks / Notes / Graphics** and export a plain-text summary.
   - Preserves existing interactive PDF form field values on export; supports **`Ctrl+S` Save annotated copy** and **Save to original file** (atomic temp-file replacement with external modification checks and password-protected PDF unlocking).
 - **Document Organizer & Non-Blocking System Print:**
-  - Open **Document tools** from the header for:
+  - Click the wrench in the top toolbar to open **Document tools** for:
     - **Document properties:** Inspect metadata, page count, PDF version, permissions, and copy the file path.
     - **Organize pages:** Reorder or drop pages with custom expressions (e.g., `3,1-2,6-4`), rotate `0° / 90° / 180° / 270°` clockwise, append/merge additional PDFs, or **split into one PDF per page**.
     - **Non-blocking print (`Ctrl+P` / `Cmd+P`):** Choose **Fit to paper** or **Actual size** and toggle annotation printing; opens the Windows print dialog, native macOS print sheet, or Linux XDG Desktop Portal print dialog (`lp` fallback) without freezing reading.
@@ -198,7 +207,7 @@ PaperSail integrates selectable-text translation and scanned/formula region capt
 
 ### 2.5 Markdown → Typst / PDF Publishing Studio
 
-![PaperSail native Markdown to Typst / PDF converter window with batch file queue, template selector, YAML frontmatter metadata editor, output options, and Typst engine status](docs/design/markdown-converter.png)
+![PaperSail’s Markdown workspace showing a three-file queue, six template previews, document metadata and page settings](docs/design/markdown-converter.png)
 
 PaperSail includes a complete native **Markdown → Typst / PDF** publishing pipeline right inside the app:
 
@@ -207,7 +216,8 @@ PaperSail includes a complete native **Markdown → Typst / PDF** publishing pip
 - **Four Entry Points & Batch Conversion Queue:**
   - Drag and drop `.md` / `.markdown` files onto the window, or launch the converter from the Welcome screen, Document Tools panel, or Command Palette (`Ctrl+Shift+P`).
   - Queue multiple files with live Mermaid & image counts, convert individually or in batch, and inspect timings/diagnostics under **Logs & Diagnostics**.
-- **Six Bilingual Templates & Custom Library:**
+- **Six Bilingual Templates & Custom Library**
+  - Hover over a built-in template to enlarge its sample page. The previews work without Typst. After adding files, click **Change template** to choose a layout for the whole queue.
 
 | Template ID | English Name | Simplified Chinese | Best Suited For |
 | --- | --- | --- | --- |
@@ -219,7 +229,8 @@ PaperSail includes a complete native **Markdown → Typst / PDF** publishing pip
 | `field-notes` | **Field Notes** | 自然手记 | Botanical cover art, moss-green headings and sans-serif text for journals and reading notes |
 
   - Import standalone `.typ` files or `.zip` bundles under **Templates** (protected against Zip Slip & path traversal, with automatic `--font-path` injection for bundled fonts), duplicate and customize built-ins, export `.zip` packages, or use generic `.typ` templates in compatibility mode.
-- **Visual YAML Frontmatter Editing & Lossless Write-Back:**
+- **Visual YAML Frontmatter Editing & Lossless Write-Back**
+  - Enter one to four lengths with units for the margins. For example, `2cm 24mm` applies 2 cm at the top and bottom and 24 mm on each side. Leave the field blank to use the template defaults. Conversion and write-back take you to the affected file if a margin needs correction.
   - Automatically parses frontmatter and leading H1 headings for cover pages, TOC depth (1–4), subtitles, authors, and dates; writes edits back to the source Markdown while preserving multi-line YAML lists (`tags`), nested maps, comments, and `CRLF/LF` line endings.
 - **Rich Markdown, Offline Mermaid & Complete Image Pipeline:**
   - **Offline Mermaid Rendering:** Bundles `tools/mermaid.min.js.gz` and reuses a single headless Edge/Chrome CDP session across batches to capture `2x` / `3x` diagrams fitted cleanly by aspect ratio, with read timeouts and graceful code-block fallback.
@@ -284,9 +295,9 @@ Press `Ctrl+,` to open the native Settings window. Its top search bar filters ca
 | **Annotations & Signatures** | Default highlight color (Yellow / Green / Pink), pen ink color (Black / Vermilion / Indigo / Pine) & width (Thin / Thick), **3 handwritten signature slots** with built-in capture pad |
 | **Dictionary & Lookup** | Double-click English word lookup toggle, bundled dictionary pack management, match base forms (lemmas), show phonetics, import/remove priority UTF-8 TSV glossaries |
 | **AI & Translation** | One-click presets (OpenAI / DeepSeek / OpenRouter / local Ollama), Base URL, encrypted API key controls, model & optional vision model, latency connection test, default target language, floating selection toolbar toggle, sidebar dock toggle, **OCR engine (Local OCR / AI Vision)** & local language selector, custom system prompt & timeout |
-| **Files & Privacy** | Open local data folder, default PDF association helper (Windows / macOS / Linux), clear reading history, inspect and prune unused encrypted annotation drafts |
+| **Files & Privacy** | Open local data folder, default PDF association helper (Windows / macOS / Linux), remove individual recent documents or clear reading history, inspect and prune unused encrypted annotation drafts |
 | **Keyboard Shortcuts** | Grouped shortcut browser, **click-to-record rebinding**, scope-aware conflict detection with 1-click replace, individual clear/reset & reset all |
-| **Updates & About** | Automatic update check toggle, manifest URL, scrollable Release Notes card, **Skip this version**, subtle header update pill, concurrent delta update install + **Restart now**, GitHub repository link, and third-party license viewer |
+| **Updates & About** | Automatic update check toggle, manifest URL, scrollable Release Notes card, **Skip this version**, toolbar update icon (a dot on Settings in narrow windows), concurrent delta update install + **Restart now**, GitHub repository link, and third-party license viewer |
 
 ### Essential Shortcuts & Mouse Controls
 

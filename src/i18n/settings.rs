@@ -92,6 +92,9 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
             "Keep the 20 most recently opened PDFs on this device."
         }
         "清除阅读记录" => "Clear history",
+        "从最近打开中移除" => "Remove from recent documents",
+        "从最近打开中移除？" => "Remove from recent documents?",
+        "移除" => "Remove",
         "阅读历史" => "Reading history",
         "本机存储与系统" => "Storage & system",
         "默认 PDF 应用" => "Default PDF app",
@@ -327,7 +330,7 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "该版本未附带更新说明，可前往发布页查看详情。" => {
             "No release notes were included for this version. Open the release page for details."
         }
-        "重启更新" => "Restart to update",
+        "更新就绪" => "Update ready",
         _ => return None,
     })
 }

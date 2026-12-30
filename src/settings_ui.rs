@@ -3,7 +3,7 @@ use crate::{
     i18n::{Language, set_language, tr},
     preferences::{Appearance, HighlightColor, Palette, Preferences, data_dir},
     session::Session,
-    ui::Reader,
+    ui::{Reader, ScrollBar},
 };
 use gpui::{
     AnyElement, Context, Div, Entity, Focusable, FontWeight, PathPromptOptions, PromptButton,
@@ -68,7 +68,7 @@ const CATEGORIES: [SettingsCategory; 8] = [
     SettingsCategory {
         label: "文件与隐私",
         icon: "\u{e72e}",
-        keywords: "最近打开 清除阅读记录 批注草稿 清理残留草稿 默认 pdf 应用 打开方式 设置默认应用 本机数据目录 打开目录 离线阅读 历史 files privacy reading history recent files clear annotation drafts clean unused storage system set default pdf app data folder open folder offline reading",
+        keywords: "最近打开 移除 单条 清除阅读记录 批注草稿 清理残留草稿 默认 pdf 应用 打开方式 设置默认应用 本机数据目录 打开目录 离线阅读 历史 files privacy reading history recent files remove clear annotation drafts clean unused storage system set default pdf app data folder open folder offline reading",
     },
     shortcuts::CATEGORY,
     SettingsCategory {
@@ -542,7 +542,8 @@ fn current_shared_fingerprint() -> SharedFilesFingerprint {
 pub(in crate::settings_ui) struct SettingsViewArgs<'a> {
     pub filter: &'a Entity<FindInput>,
     pub shortcut_editor: &'a Entity<shortcuts::ShortcutEditor>,
-    pub shortcut_scroll: &'a gpui::ScrollHandle,
+    pub section_scroll: &'a [gpui::ScrollHandle; CATEGORIES.len()],
+    pub navigation_scroll: &'a gpui::ScrollHandle,
     pub settings_focus: &'a gpui::FocusHandle,
     pub draft_summary: Option<(usize, u64)>,
 }
@@ -659,7 +660,8 @@ impl Reader {
         let SettingsViewArgs {
             filter,
             shortcut_editor,
-            shortcut_scroll,
+            section_scroll,
+            navigation_scroll,
             settings_focus,
             draft_summary,
         } = args;
@@ -671,6 +673,9 @@ impl Reader {
             .find(|(i, _)| *i == self.settings_tab)
             .or(matches.first())
             .map(|(i, _)| *i);
+        let nav_width = navigation_width(&self.prefs, window, colors.compact);
+        // Keep full English words at larger sizes. The page heading still shows its icon.
+        let show_icons = !self.prefs.language.is_english() || nav_width > window.rem_size() * 8.2;
         let search_focus = filter.focus_handle(cx);
         let click_focus = search_focus.clone();
         let clear_filter = filter.clone();
@@ -697,7 +702,9 @@ impl Reader {
                 });
                 window.focus(&click_focus);
             }))
-            .child(settings_icon("\u{e721}", colors.muted))
+            .when(show_icons, |d| {
+                d.child(settings_icon("\u{e721}", colors.muted))
+            })
             .child(div().flex_1().min_w_0().child(filter.clone()))
             .when(!filter.read(cx).value().is_empty(), |d| {
                 d.child(
@@ -717,9 +724,6 @@ impl Reader {
             });
         let mut sections = div()
             .id("settings-categories")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap(px(2.));
@@ -772,14 +776,16 @@ impl Reader {
                         reader.settings_tab = index;
                         cx.notify();
                     }))
-                    .child(settings_icon(
-                        category.icon,
-                        if selected {
-                            colors.accent
-                        } else {
-                            colors.muted
-                        },
-                    ))
+                    .when(show_icons, |d| {
+                        d.child(settings_icon(
+                            category.icon,
+                            if selected {
+                                colors.accent
+                            } else {
+                                colors.muted
+                            },
+                        ))
+                    })
                     .child(div().flex_1().min_w_0().child(tr(category.label))),
             );
         }
@@ -791,12 +797,17 @@ impl Reader {
             .gap(px(12.))
             .px(px(8.))
             .py(px(10.))
-            .w(navigation_width(&self.prefs, window, colors.compact))
+            .w(nav_width)
             .bg(rgb(colors.panel))
             .border_r_1()
             .border_color(rgb(colors.line))
             .child(search)
-            .child(sections);
+            .child(ScrollBar::panel(
+                "settings-nav-bar",
+                navigation_scroll,
+                rgb(colors.muted),
+                sections,
+            ));
         let body = match current {
             Some(index) => {
                 if index == 3 && self.dictionary.read(cx).custom_unloaded() {
@@ -837,18 +848,14 @@ impl Reader {
                                     ),
                             ),
                     )
-                    .child(
+                    .child(ScrollBar::panel(
+                        "settings-content-bar",
+                        &section_scroll[index],
+                        rgb(colors.muted),
                         div()
                             .id(("settings-scroll", index))
-                            .flex_1()
-                            .min_w_0()
-                            .min_h_0()
-                            .overflow_y_scroll()
                             .flex()
                             .flex_col()
-                            .when(index == SHORTCUTS_SECTION, |d| {
-                                d.track_scroll(shortcut_scroll)
-                            })
                             .px(pad)
                             .pb(px(28.))
                             .child(if index == SHORTCUTS_SECTION {
@@ -863,7 +870,7 @@ impl Reader {
                             } else {
                                 self.settings_content(index, colors, draft_summary, window, cx)
                             }),
-                    )
+                    ))
                     .into_any_element()
             }
             None => div()
@@ -884,27 +891,20 @@ impl Reader {
             .overflow_hidden()
             .text_color(rgb(colors.text))
             .bg(rgb(colors.paper))
-            .when(current == Some(SHORTCUTS_SECTION), |body| {
-                let scroll = shortcut_scroll.clone();
+            .when_some(current, |body, index| {
+                let scroll = section_scroll[index].clone();
                 let search_focus = filter.focus_handle(cx);
                 body.on_key_down(move |event: &gpui::KeyDownEvent, window, cx| {
-                    if search_focus.is_focused(window) || event.keystroke.modifiers.modified() {
+                    if search_focus.is_focused(window)
+                        || event.keystroke.modifiers.modified()
+                        || ai::is_input_focused(window, cx)
+                        || updates::is_composing(window, cx)
+                    {
                         return;
                     }
-                    let offset = scroll.offset();
-                    let bottom = -scroll.max_offset().height;
-                    let line = px(34.);
-                    let page = (scroll.bounds().size.height - line).max(line);
-                    let y = match event.keystroke.key.as_str() {
-                        "up" => offset.y + line,
-                        "down" => offset.y - line,
-                        "pageup" => offset.y + page,
-                        "pagedown" => offset.y - page,
-                        "home" => px(0.),
-                        "end" => bottom,
-                        _ => return,
-                    };
-                    scroll.set_offset(gpui::point(offset.x, y.clamp(bottom, px(0.))));
+                    if !ScrollBar::scroll_key(&scroll, event.keystroke.key.as_str()) {
+                        return;
+                    }
                     window.refresh();
                     window.prevent_default();
                     cx.stop_propagation();
@@ -1060,6 +1060,53 @@ impl Reader {
         }
         content
     }
+}
+
+struct SettingsTip(String, Colors);
+
+impl Render for SettingsTip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .max_w(px(460.))
+            .rounded(px(4.))
+            .bg(rgb(self.1.paper))
+            .border_1()
+            .border_color(rgb(self.1.line))
+            .px_2()
+            .py_1()
+            .shadow_sm()
+            .text_color(rgb(self.1.text))
+            .text_size(gpui::rems(12. / 16.))
+            .child(self.0.clone())
+    }
+}
+
+fn icon_action(
+    id: (&'static str, usize),
+    glyph: &'static str,
+    tip: &'static str,
+    colors: Colors,
+    on_click: impl Fn(&mut Reader, &mut Window, &mut Context<Reader>) + 'static,
+    cx: &Context<Reader>,
+) -> gpui::Stateful<Div> {
+    let tip = tr(tip).to_owned();
+    div()
+        .id(id)
+        .tab_index(0)
+        .flex_none()
+        .size(px(24.))
+        .rounded(px(4.))
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .hover(move |s| s.bg(rgb(colors.selected)).border_color(rgb(colors.line)))
+        .focus(move |s| s.border_color(rgb(colors.accent)))
+        .tooltip(move |_, cx| cx.new(|_| SettingsTip(tip.clone(), colors)).into())
+        .on_click(cx.listener(move |reader, _, window, cx| on_click(reader, window, cx)))
+        .child(settings_icon(glyph, colors.muted))
 }
 
 fn settings_icon(glyph: &'static str, color: u32) -> Div {

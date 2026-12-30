@@ -405,10 +405,7 @@ impl Reader {
                                     .child(crate::tr_format!("第 {} 页", "Page {}", i + 1)),
                             )
                             .on_click(cx.listener(move |r, _, w, cx| {
-                                if w.viewport_size().width < px(820.) {
-                                    r.dismiss_overlay_sidebar(w);
-                                    w.focus(&r.focus);
-                                }
+                                r.finish_sidebar_jump(w);
                                 r.go_to(i, cx);
                             }))
                     })

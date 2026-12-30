@@ -3,6 +3,7 @@ use crate::pdf::{
     SearchRect,
     links::{LinkLocation, LinkTarget},
 };
+use crate::session::{ReferenceAnchor, ReferenceSnapshot};
 
 const MARGIN: f32 = 12.;
 pub(super) const CONTROL: f32 = 24.;
@@ -61,23 +62,17 @@ pub(super) enum ReferenceTarget {
     SearchHit { generation: u64, index: usize },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct ReferenceSnapshot {
-    page: usize,
-    fit_main: bool,
-    zoom: Zoom,
-    offset: Point<Pixels>,
-    destination: Option<LinkLocation>,
-    ratio: f32,
-}
-
 pub(super) struct ReferencePage {
     pub(super) page: usize,
     pub(super) fit_main: bool,
     zoom: Zoom,
     scroll: ScrollHandle,
     pub(super) tiles: tiles::TileCache,
-    destination: Option<LinkLocation>,
+    // Keep the requested anchor through reflow and late page measurements.
+    // Once the user scrolls, read the live offset against the last drawn sheet.
+    anchor: Option<ReferenceAnchor>,
+    sheet: Size<f32>,
+    pub(super) pan: Option<Point<Pixels>>,
     pub(super) hit_rects: Vec<SearchRect>,
 }
 
@@ -175,15 +170,37 @@ impl Geometry {
         )
     }
 
-    fn destination_offset(&self, location: LinkLocation) -> Point<Pixels> {
+    fn anchor_offset(&self, anchor: ReferenceAnchor) -> Point<Pixels> {
+        match anchor {
+            ReferenceAnchor::Scroll { x, y } => self.clamp_offset(point(
+                px(-x * (self.sheet.width + 2. * MARGIN)),
+                px(-y * (self.sheet.height + 2. * MARGIN)),
+            )),
+            ReferenceAnchor::Destination { x, y } => self.destination_offset(x, y),
+        }
+    }
+
+    fn destination_offset(&self, x: Option<f32>, y: Option<f32>) -> Point<Pixels> {
         // Leave context above and to the left of the referenced text.
-        let x = location.x.map_or(0., |x| {
+        let x = x.map_or(0., |x| {
             self.left + x * self.sheet.width - self.viewport.width * 0.20
         });
-        let y = location.y.map_or(0., |y| {
+        let y = y.map_or(0., |y| {
             MARGIN + y * self.sheet.height - self.viewport.height * 0.18
         });
         self.clamp_offset(point(px(-x), px(-y)))
+    }
+}
+
+impl ReferencePage {
+    fn anchor(&self) -> ReferenceAnchor {
+        self.anchor.unwrap_or_else(|| {
+            let offset = self.scroll.offset();
+            ReferenceAnchor::Scroll {
+                x: -f32::from(offset.x) / (self.sheet.width + 2. * MARGIN),
+                y: -f32::from(offset.y) / (self.sheet.height + 2. * MARGIN),
+            }
+        })
     }
 }
 
@@ -195,8 +212,7 @@ impl ReferenceSnapshot {
             zoom: Zoom::FitWidth {
                 previous_percent: 100,
             },
-            offset: Point::default(),
-            destination: None,
+            anchor: ReferenceAnchor::Scroll { x: 0., y: 0. },
             ratio,
         }
     }
@@ -206,25 +222,21 @@ impl ReferenceSnapshot {
             page: reference.page,
             fit_main: reference.fit_main,
             zoom: reference.zoom,
-            offset: reference.scroll.offset(),
-            destination: reference.destination,
+            anchor: reference.anchor(),
             ratio,
         }
     }
 
     fn restore(self, count: usize) -> (ReferencePage, f32) {
-        let scroll = ScrollHandle::new();
-        let page_exists = self.page < count;
-        if page_exists {
-            scroll.set_offset(self.offset);
-        }
         let reference = ReferencePage {
             page: self.page.min(count - 1),
             fit_main: self.fit_main,
             zoom: self.zoom,
-            scroll,
+            scroll: ScrollHandle::new(),
             tiles: Default::default(),
-            destination: page_exists.then_some(self.destination).flatten(),
+            anchor: (self.page < count).then_some(self.anchor),
+            sheet: Size::default(),
+            pan: None,
             hit_rects: Vec::new(),
         };
         (reference, self.ratio)
@@ -371,10 +383,7 @@ impl Reader {
         if location.page >= self.count {
             return;
         }
-        if w.viewport_size().width < px(820.) {
-            self.dismiss_overlay_sidebar(w);
-            self.search.results_open = false;
-        }
+        self.dismiss_search_overlay(w);
         if self.split.is_some() {
             self.end_split(w, cx);
         }
@@ -386,7 +395,10 @@ impl Reader {
         }
         let reference = self.reference.as_mut().unwrap();
         reference.page = location.page;
-        reference.destination = Some(location);
+        reference.anchor = Some(ReferenceAnchor::Destination {
+            x: location.x,
+            y: location.y,
+        });
         reference.hit_rects = hit_rects;
         cx.notify();
     }
@@ -540,13 +552,13 @@ impl Reader {
             return;
         };
         let g = self.reference_geometry(reference, window);
-        // While the pane still shows the requested destination, keep that text
-        // visible across sidebars, window resizes and late page measurements.
-        let offset = if let Some(location) = reference.destination {
-            g.destination_offset(location)
+        let offset = if reference.anchor.is_some() || reference.sheet != g.sheet {
+            g.anchor_offset(reference.anchor())
         } else {
             g.clamp_offset(reference.scroll.offset())
         };
+        let reference = self.reference.as_mut().unwrap();
+        reference.sheet = g.sheet;
         reference.scroll.set_offset(offset);
         let mut visible = Vec::new();
         tiles::visible_tiles(
@@ -560,12 +572,51 @@ impl Reader {
         self.request_visible_tiles(tiles::Pane::Reference, visible, window, cx);
     }
 
+    fn start_reference_scroll(
+        &mut self,
+        _: &MouseDownEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.cancel_page_interaction();
+        if let Some(page) = self.reference.as_mut() {
+            page.anchor = None;
+        }
+        cx.notify();
+    }
+
+    pub(super) fn pan_reference(
+        &mut self,
+        cursor: Option<Point<Pixels>>,
+        finished: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(page) = &mut self.reference else {
+            return false;
+        };
+        let Some(origin) = page.pan else { return false };
+        if let Some(cursor) = cursor {
+            let max = page.scroll.max_offset();
+            let next = cursor - origin;
+            page.scroll.set_offset(point(
+                next.x.clamp(-max.width, px(0.)),
+                next.y.clamp(-max.height, px(0.)),
+            ));
+        }
+        if finished || cursor.is_none() {
+            page.pan = None;
+        }
+        cx.notify();
+        true
+    }
+
     fn step_reference(&mut self, step: isize, cx: &mut Context<Self>) {
         let Some(r) = &mut self.reference else { return };
         let page = r.page.saturating_add_signed(step).min(self.count - 1);
         if page != r.page {
             r.page = page;
-            r.destination = None;
+            r.anchor = None;
+            r.pan = None;
             r.hit_rects.clear();
             r.scroll.set_offset(Point::default());
             cx.notify();
@@ -598,7 +649,9 @@ impl Reader {
         let y = ((-f32::from(old.y) - MARGIN) / before.sheet.height).max(0.);
         let left = ((before.viewport.width - w) / 2.).max(MARGIN);
         let r = self.reference.as_mut().unwrap();
-        r.destination = None;
+        r.anchor = None;
+        r.pan = None;
+        r.sheet = size(w, h);
         r.zoom = zoom;
         r.scroll.set_offset(point(
             px(before.viewport.width * 0.5 - left - x * w),
@@ -824,13 +877,34 @@ impl Reader {
             });
         let scroll = div()
             .id("reference-scroll")
-            .flex_1()
-            .min_h_0()
+            .size_full()
             .overflow_scroll()
             .track_scroll(&reference.scroll)
+            .when(
+                g.extent.width > g.viewport.width + 1. || g.extent.height > g.viewport.height + 1.,
+                |d| {
+                    d.cursor(if reference.pan.is_some() {
+                        CursorStyle::ClosedHand
+                    } else {
+                        CursorStyle::OpenHand
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|r, e: &MouseDownEvent, w, cx| {
+                            r.start_reference_scroll(e, w, cx);
+                            if let Some(page) = &mut r.reference {
+                                page.pan = Some(e.position - page.scroll.offset());
+                            }
+                            w.prevent_default();
+                            cx.stop_propagation();
+                        }),
+                    )
+                },
+            )
             .on_scroll_wheel(cx.listener(|r, _, _, _| {
                 if let Some(reference) = &mut r.reference {
-                    reference.destination = None;
+                    reference.anchor = None;
+                    reference.pan = None;
                 }
             }))
             .child(
@@ -852,7 +926,21 @@ impl Reader {
             .border_color(c.line)
             .bg(c.canvas)
             .child(header)
-            .child(scroll)
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(scroll)
+                    .child(
+                        ScrollBar::vertical("ref-scroll-y", &reference.scroll, c.muted)
+                            .on_start(cx.listener(Self::start_reference_scroll)),
+                    )
+                    .child(
+                        ScrollBar::horizontal("ref-scroll-x", &reference.scroll, c.muted)
+                            .on_start(cx.listener(Self::start_reference_scroll)),
+                    ),
+            )
     }
 }
 
@@ -953,6 +1041,36 @@ mod tests {
     }
 
     #[test]
+    fn restored_reference_preserves_a_relative_reading_line_until_the_user_scrolls() {
+        use super::{ReferenceAnchor, ReferenceSnapshot};
+        let (mut page, _) = ReferenceSnapshot::initial(4, 0.44).restore(8);
+        let geometry = |width| {
+            Geometry::new(
+                width,
+                360.,
+                2.,
+                page.zoom,
+                (400., 1200.),
+                ToolbarLayout::TwoRows,
+            )
+        };
+        let (before, after) = (geometry(310.), geometry(510.));
+        page.sheet = before.sheet;
+        page.anchor = None;
+        page.scroll.set_offset(point(px(0.), px(-241.)));
+        let saved = ReferenceSnapshot::capture(&page, 0.44);
+        let (restored, _) = saved.restore(8);
+        assert_eq!(ReferenceSnapshot::capture(&restored, 0.44), saved);
+        assert!((f32::from(before.anchor_offset(restored.anchor()).y) + 241.).abs() < 0.001);
+        let y = f32::from(after.anchor_offset(restored.anchor()).y);
+        assert!((y / after.extent.height + 241. / before.extent.height).abs() < 0.0001);
+        let (shorter, _) = saved.restore(2);
+        assert_eq!(shorter.page, 1);
+        assert_eq!(shorter.anchor(), ReferenceAnchor::Scroll { x: 0., y: 0. });
+        assert!(shorter.hit_rects.is_empty());
+    }
+
+    #[test]
     fn split_preserves_readable_panes_and_follows_window_width() {
         assert_eq!(super::split_width(840., 0.5), 420.);
         assert_eq!(super::split_width(1000., 0.36), 360.);
@@ -991,19 +1109,12 @@ mod tests {
                 (600., 1300.),
                 ToolbarLayout::for_width(width - 1., 16., 4),
             );
-            let offset = g.destination_offset(target);
+            let offset = g.destination_offset(target.x, target.y);
             let x = g.left + 0.45 * g.sheet.width + f32::from(offset.x);
             let y = MARGIN + 0.65 * g.sheet.height + f32::from(offset.y);
             assert!((x - g.viewport.width * 0.20).abs() < 0.01);
             assert!((y - g.viewport.height * 0.18).abs() < 0.01);
-            assert_eq!(
-                g.destination_offset(LinkLocation {
-                    page: 3,
-                    x: None,
-                    y: None
-                }),
-                Point::default()
-            );
+            assert_eq!(g.destination_offset(None, None), Point::default());
         }
     }
 

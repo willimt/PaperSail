@@ -609,10 +609,33 @@ impl Reader {
         )
     }
 
-    pub(super) fn page_number_control(&self, c: Colors, cx: &Context<Self>) -> Div {
+    pub(super) fn page_number_control(
+        &self,
+        c: Colors,
+        budget: Option<f32>,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
         let physical = (self.page + 1).to_string();
         let label = self.print_label().filter(|l| *l != physical);
-        let width = rems(((self.count.to_string().len() as f32 * 8. + 14.).max(30.)) / 16.);
+        let total = format!("/ {}", self.count);
+        let mut width =
+            window.rem_size() * ((self.count.to_string().len() as f32 * 8. + 14.).max(30.) / 16.);
+        let mut size = window.rem_size() * 0.75;
+        let mut printed_width = 54.;
+        if let Some(available) = budget {
+            let font = font(self.prefs.ui_font.clone());
+            let measure = |text: &str| tabs::text_width(window, &font, size, text).ceil();
+            let digits = measure(&self.count.to_string()).max(measure(&physical));
+            let printed = label.as_deref().map_or(0., |s| measure(s).min(54.));
+            let gaps = if label.is_some() { 8. } else { 4. };
+            let natural = (digits + 10.).max(30.);
+            let scale =
+                ((available - gaps - 3.) / (natural + printed + measure(&total))).clamp(0.5, 1.);
+            width = px((natural * scale).ceil());
+            size *= scale;
+            printed_width *= scale;
+        }
         let field = div()
             .w(width)
             .h(px(20.))
@@ -657,12 +680,13 @@ impl Reader {
             .flex_none()
             .items_center()
             .gap(px(4.))
+            .text_size(size)
             .whitespace_nowrap()
             .when_some(label, |d, label| {
                 d.child(
                     div()
                         .id("printed-page-number")
-                        .max_w(px(54.))
+                        .max_w(px(printed_width))
                         .truncate()
                         .cursor_pointer()
                         .hover(move |d| d.text_color(c.accent))
@@ -674,7 +698,7 @@ impl Reader {
                 )
             })
             .child(field)
-            .child(format!("/ {}", self.count))
+            .child(total)
     }
 }
 

@@ -6,6 +6,29 @@ pub(super) struct TabList {
     scroll: UniformListScrollHandle,
 }
 
+struct TabListLayout {
+    top: Pixels,
+    row: Pixels,
+    heading: Pixels,
+    visible: usize,
+}
+
+impl TabListLayout {
+    fn new(height: Pixels, rem: Pixels, button_bottom: Pixels) -> Self {
+        let top = button_bottom + px(4.);
+        let row = (rem * 2.85).max(px(42.));
+        let heading = rem * 1.25 + px(16.);
+        let available = height - top - heading - px(18.);
+        let visible = ((available / row) as usize).clamp(1, 9);
+        Self {
+            top,
+            row,
+            heading,
+            visible,
+        }
+    }
+}
+
 impl Workspace {
     pub(super) fn tab_list_open(&self) -> bool {
         self.tab_menu
@@ -18,7 +41,7 @@ impl Workspace {
             self.dismiss_tab_menu(window, cx);
         } else if !self.confirming_close && !self.tabs.is_empty() {
             let scroll = UniformListScrollHandle::new();
-            scroll.scroll_to_item(self.active, ScrollStrategy::Center);
+            scroll.scroll_to_item(self.active, ScrollStrategy::Bottom);
             self.show_tab_menu(
                 TabMenuKind::List(TabList {
                     selected: self.active,
@@ -31,6 +54,7 @@ impl Workspace {
     }
 
     fn tab_list_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let button = self.current().read(cx).anchors.tab_list.get();
         let Some(TabMenu {
             kind: TabMenuKind::List(list),
             ..
@@ -43,9 +67,16 @@ impl Workspace {
         match event.keystroke.key.as_str() {
             "escape" | "tab" => self.dismiss_tab_menu(window, cx),
             key => {
-                if let Some(next) = commands::next_index(key, list.selected, self.tabs.len()) {
+                let layout = TabListLayout::new(
+                    window.viewport_size().height,
+                    window.rem_size(),
+                    button.bottom(),
+                );
+                if let Some(next) =
+                    commands::next_index(key, list.selected, self.tabs.len(), layout.visible)
+                {
                     list.selected = next;
-                    list.scroll.scroll_to_item(next, ScrollStrategy::Center);
+                    list.scroll.scroll_to_item(next, commands::list_edge(key));
                     cx.notify();
                 }
             }
@@ -63,13 +94,10 @@ impl Workspace {
     ) -> Stateful<Div> {
         let tab = &self.tabs[i];
         let target = tab.reader.entity_id();
-        let directory_colors = if selected {
-            Colors {
-                muted: c.muted_on_selection(),
-                ..c
-            }
+        let muted = if selected {
+            c.muted_on_selection()
         } else {
-            c
+            c.muted
         };
         let tooltip = tab.group.as_ref().map_or_else(
             || tab.tooltip(),
@@ -116,8 +144,7 @@ impl Workspace {
                     .child(
                         div()
                             .w_full()
-                            .line_clamp(1)
-                            .text_ellipsis()
+                            .truncate()
                             .text_size(rems(13. / 16.))
                             .child(title),
                     )
@@ -126,9 +153,11 @@ impl Workspace {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(div().flex_1().min_w_0().children(
-                                crate::ui::welcome::directory_line(&tab.path, directory_colors),
-                            ))
+                            .child(
+                                div().flex_1().min_w_0().children(
+                                    crate::ui::file_labels::directory_line(&tab.path, muted),
+                                ),
+                            )
                             .when_some(tab.group.as_ref(), |d, g| {
                                 let color = groups::color(g);
                                 d.child(
@@ -189,11 +218,9 @@ impl Workspace {
         let width = (window.rem_size() * 24.)
             .max(px(336.))
             .min(viewport.width - px(16.));
-        let top = button.get().bottom() + px(4.);
-        let row_height = (window.rem_size() * 2.85).max(px(42.));
-        let heading_height = window.rem_size() * 1.25 + px(16.);
-        let height = (row_height * self.tabs.len().min(9) as f32)
-            .min(viewport.height - top - heading_height - px(18.));
+        let layout = TabListLayout::new(viewport.height, window.rem_size(), button.get().bottom());
+        let row_height = layout.row;
+        let height = row_height * self.tabs.len().min(layout.visible);
         let selected = list.selected;
         let rows = uniform_list(
             "open-tab-rows",
@@ -213,7 +240,7 @@ impl Workspace {
                 .track_focus(&menu.focus)
                 .absolute()
                 .right(px(8.))
-                .top(top)
+                .top(layout.top)
                 .w(width)
                 .flex()
                 .flex_col()
@@ -243,7 +270,7 @@ impl Workspace {
                 .child(
                     div()
                         .px(px(13.))
-                        .h(heading_height)
+                        .h(layout.heading)
                         .flex()
                         .items_center()
                         .border_b_1()
@@ -254,5 +281,19 @@ impl Workspace {
                 )
                 .child(div().p(px(4.)).child(rows)),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TabListLayout, px};
+
+    #[test]
+    fn page_keys_cover_exactly_the_rows_shown_in_the_tab_list() {
+        let small = TabListLayout::new(px(400.), px(26.26), px(72.));
+        assert_eq!(small.visible, 3);
+        let used = small.top + small.heading + small.row * small.visible + px(18.);
+        assert!(used <= px(400.) && used + small.row > px(400.));
+        assert_eq!(TabListLayout::new(px(900.), px(16.), px(72.)).visible, 9);
     }
 }

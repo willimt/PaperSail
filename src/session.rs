@@ -8,6 +8,74 @@ use std::{
 
 const HISTORY_LIMIT: usize = 20;
 
+fn fraction(v: f32) -> f32 {
+    if v.is_finite() { v.clamp(0., 1.) } else { 0. }
+}
+
+fn zoom_percent(percent: u16) -> u16 {
+    percent.clamp(Zoom::MIN_PERCENT, Zoom::MAX_PERCENT)
+}
+
+// A reference belongs to the document, not to its bookmarks or jump history.
+// Save it in the same transaction as the primary view, including on unpin.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct ReadingProgress {
+    pub position: ReadingPosition,
+    pub reference: Option<ReferenceSnapshot>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct ReferenceSnapshot {
+    pub page: usize,
+    pub fit_main: bool,
+    pub zoom: Zoom,
+    pub anchor: ReferenceAnchor,
+    pub ratio: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ReferenceAnchor {
+    /// Fractions of the sheet including margins, independent of window size and DPI.
+    Scroll { x: f32, y: f32 },
+    /// Relative PDF coordinates. No query, matched text or highlight rectangles.
+    Destination { x: Option<f32>, y: Option<f32> },
+}
+
+impl ReferenceSnapshot {
+    fn normalized(mut self) -> Self {
+        self.zoom = match self.zoom {
+            Zoom::Percent(percent) => Zoom::Percent(zoom_percent(percent)),
+            Zoom::FitWidth { previous_percent } => Zoom::FitWidth {
+                previous_percent: zoom_percent(previous_percent),
+            },
+        };
+        if !(self.ratio > 0. && self.ratio < 1.) {
+            self.ratio = 0.5;
+        }
+        self.anchor = match self.anchor {
+            ReferenceAnchor::Scroll { x, y } => ReferenceAnchor::Scroll {
+                x: fraction(x),
+                y: fraction(y),
+            },
+            ReferenceAnchor::Destination { x, y } => ReferenceAnchor::Destination {
+                x: x.map(fraction),
+                y: y.map(fraction),
+            },
+        };
+        self
+    }
+}
+
+// Consume the entire optional field before decoding it. A bad or newer
+// reference format must not invalidate unrelated tabs and reading history.
+fn read_reference<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<ReferenceSnapshot>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok())
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct ReadingPosition {
@@ -34,6 +102,18 @@ pub(crate) struct ReadingPosition {
 }
 
 impl ReadingPosition {
+    pub fn for_document(mut self, count: usize) -> Self {
+        if self.page >= count {
+            self.page = count.saturating_sub(1);
+            self.viewport_page = None;
+            self.x = 0.;
+            self.y = 0.;
+        }
+        self.viewport_page = self.viewport_page.filter(|page| *page < count);
+        self.page_count = Some(count);
+        self
+    }
+
     pub fn set_anchor(&mut self, page: usize, (anchor, fraction): (usize, f32)) {
         self.page = page;
         self.viewport_page = (anchor != page).then_some(anchor);
@@ -58,18 +138,11 @@ impl ReadingPosition {
     }
 
     pub(crate) fn normalized(self) -> Self {
-        fn fraction(v: f32) -> f32 {
-            if v.is_finite() { v.clamp(0., 1.) } else { 0. }
-        }
         Self {
             y: fraction(self.y),
             x: fraction(self.x),
-            zoom: self
-                .zoom
-                .map(|percent| percent.clamp(Zoom::MIN_PERCENT, Zoom::MAX_PERCENT)),
-            previous_zoom: self
-                .previous_zoom
-                .map(|percent| percent.clamp(Zoom::MIN_PERCENT, Zoom::MAX_PERCENT)),
+            zoom: self.zoom.map(zoom_percent),
+            previous_zoom: self.previous_zoom.map(zoom_percent),
             ..self
         }
     }
@@ -80,6 +153,12 @@ pub(crate) struct RecentFile {
     pub path: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub position: Option<ReadingPosition>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "read_reference"
+    )]
+    reference: Option<ReferenceSnapshot>,
     /// User calibration, independent of the current position and of PDF metadata.
     /// Printed page = physical page + offset. Zero explicitly overrides a PDF label.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -231,6 +310,7 @@ impl Session {
             .chain(&mut session.open_outside_recent)
         {
             file.position = file.position.map(ReadingPosition::normalized);
+            file.reference = file.reference.map(ReferenceSnapshot::normalized);
         }
         session.directory = Some(directory);
         Ok(session)
@@ -269,13 +349,22 @@ impl Session {
         Ok(())
     }
 
-    pub fn position(&self, path: &Path) -> Option<ReadingPosition> {
+    pub fn progress(&self, path: &Path) -> Option<ReadingProgress> {
         let path = absolute(path).ok()?;
-        self.recent
+        let file = self
+            .recent
             .iter()
             .chain(&self.open_outside_recent)
-            .find(|e| same_path(&e.path, &path))?
-            .position
+            .find(|e| same_path(&e.path, &path))?;
+        Some(ReadingProgress {
+            position: file.position?,
+            reference: file.reference,
+        })
+    }
+
+    #[cfg(test)]
+    fn position(&self, path: &Path) -> Option<ReadingPosition> {
+        self.progress(path).map(|p| p.position)
     }
 
     pub(crate) fn print_offset(&self, path: &Path) -> Option<i32> {
@@ -343,6 +432,7 @@ impl Session {
             session.open_outside_recent.push(RecentFile {
                 path,
                 position: None,
+                reference: None,
                 print_offset: None,
                 skip_auto: false,
             });
@@ -360,6 +450,14 @@ impl Session {
     }
 
     pub fn opened(&mut self, path: &Path) -> Result<(), String> {
+        self.opened_with_calibration(path, None)
+    }
+
+    pub(crate) fn opened_with_calibration(
+        &mut self,
+        path: &Path,
+        fallback_offset: Option<i32>,
+    ) -> Result<(), String> {
         let path = absolute(path)?;
         // Resuming the most recent file changes nothing on disk. Refresh its
         // position in case another window saved it after this one launched.
@@ -391,7 +489,12 @@ impl Session {
                 0,
                 RecentFile {
                     path,
-                    print_offset: previous.as_ref().and_then(|entry| entry.print_offset),
+                    // A surviving record is authoritative, even if the user
+                    // reset its calibration while this tab was closed.
+                    print_offset: previous
+                        .as_ref()
+                        .map_or(fallback_offset, |e| e.print_offset),
+                    reference: previous.as_ref().and_then(|entry| entry.reference),
                     position: previous.and_then(|entry| entry.position),
                     skip_auto: false,
                 },
@@ -408,16 +511,16 @@ impl Session {
 
     pub fn apply_updates(
         &mut self,
-        positions: &[(PathBuf, ReadingPosition)],
+        positions: &[(PathBuf, ReadingProgress)],
         tabs: Option<&TabSession>,
         is_current: impl FnOnce() -> bool,
     ) -> Result<(), String> {
         if positions.is_empty() && tabs.is_none() {
             return Ok(());
         }
-        let abs_positions: Vec<(PathBuf, ReadingPosition)> = positions
+        let abs_positions: Vec<_> = positions
             .iter()
-            .filter_map(|(path, pos)| absolute(path).ok().map(|p| (p, pos.normalized())))
+            .filter_map(|(path, progress)| absolute(path).ok().map(|p| (p, progress)))
             .collect();
         let abs_tabs = match tabs {
             Some(t) => Some(TabSession {
@@ -438,16 +541,18 @@ impl Session {
                 return Ok(false);
             }
             let mut changed = false;
-            for (path, position) in &abs_positions {
+            for (path, progress) in &abs_positions {
                 if let Some(file) = session
                     .recent
                     .iter_mut()
                     .chain(&mut session.open_outside_recent)
                     .find(|e| same_path(&e.path, path))
                 {
-                    let pos = Some(*position);
-                    if file.position != pos {
+                    let pos = Some(progress.position.normalized());
+                    let reference = progress.reference.map(ReferenceSnapshot::normalized);
+                    if file.position != pos || file.reference != reference {
                         file.position = pos;
+                        file.reference = reference;
                         changed = true;
                     }
                 }
@@ -480,7 +585,11 @@ impl Session {
         path: &Path,
         position: ReadingPosition,
     ) -> Result<(), String> {
-        self.apply_updates(&[(path.to_path_buf(), position)], None, || true)
+        let progress = ReadingProgress {
+            position,
+            reference: None,
+        };
+        self.apply_updates(&[(path.to_path_buf(), progress)], None, || true)
     }
 
     pub fn skip_auto(&mut self, path: &Path) -> Result<(), String> {
@@ -492,6 +601,28 @@ impl Session {
             let changed = !file.skip_auto;
             file.skip_auto = true;
             Ok(changed)
+        })
+    }
+
+    /// Remove just the recent menu entry. An open tab keeps the same progress
+    /// as a document displaced by the history limit, until the tab is closed.
+    pub(crate) fn remove_recent(&mut self, path: &Path, open: bool) -> Result<(), String> {
+        let path = absolute(path)?;
+        self.edit(|s| {
+            let Some(index) = s
+                .recent
+                .iter()
+                .position(|file| same_path(&file.path, &path))
+            else {
+                return Ok(false);
+            };
+            let removed = s.recent.remove(index);
+            // The UI can be ahead of the queued tab snapshot, and another
+            // window can have published a newer one while the prompt was open.
+            if open || s.tabs().is_some_and(|tabs| tabs.contains(&path)) {
+                s.open_outside_recent.push(removed);
+            }
+            Ok(true)
         })
     }
 
@@ -566,6 +697,188 @@ mod tests {
             zoom: Some(150),
             ..Default::default()
         }
+    }
+
+    fn pinned() -> ReadingProgress {
+        ReadingProgress {
+            position: mid_page(),
+            reference: Some(ReferenceSnapshot {
+                page: 2,
+                fit_main: true,
+                zoom: Zoom::Percent(99),
+                ratio: 0.36,
+                anchor: ReferenceAnchor::Scroll { x: 0.25, y: 0.5 },
+            }),
+        }
+    }
+
+    #[test]
+    fn removing_a_recent_path_keeps_other_files_and_ignores_delayed_progress() {
+        let fixture = Fixture::new();
+        fs::create_dir(fixture.0.join("alternate")).unwrap();
+        let a = fixture.pdf("guide.pdf");
+        let b = fixture.pdf("alternate/guide.pdf");
+        let mut history = fixture.load();
+        history.opened(&a).unwrap();
+        history.set_print_offset(&a, Some(-4)).unwrap();
+        let mut another = fixture.load();
+        another.opened(&b).unwrap();
+        another
+            .apply_updates(&[(b.clone(), pinned())], None, || true)
+            .unwrap();
+        history.remove_recent(&a, false).unwrap();
+        assert!(a.is_file());
+        assert_eq!(history.print_offset(&a), None);
+        another.update_position(&a, mid_page()).unwrap();
+        another.remove_recent(&a, false).unwrap();
+        let latest = fixture.load();
+        assert_eq!(latest.recent.len(), 1);
+        assert_eq!(latest.reopen_path(), Some(b.clone()));
+        assert_eq!(latest.progress(&b), Some(pinned()));
+        assert!(latest.progress(&a).is_none());
+        assert!(latest.open_outside_recent.is_empty());
+    }
+
+    #[test]
+    fn removing_recents_respects_open_tabs_before_and_after_the_snapshot_is_written() {
+        let fixture = Fixture::new();
+        let a = fixture.pdf("open.pdf");
+        let mut history = fixture.load();
+        let tabs = TabSession::from_open_tabs(std::iter::once((&a, true)), 0);
+        for pending in [true, false] {
+            history.opened(&a).unwrap();
+            history.set_print_offset(&a, Some(-3)).unwrap();
+            if !pending {
+                history.save_tabs(&tabs).unwrap();
+            }
+            history.remove_recent(&a, pending).unwrap();
+            history
+                .apply_updates(&[(a.clone(), pinned())], Some(&tabs), || true)
+                .unwrap();
+            history.restored(&a).unwrap();
+            assert!(history.recent.is_empty());
+            assert_eq!(history.tabs(), Some(&tabs));
+            assert_eq!(history.progress(&a), Some(pinned()));
+            assert_eq!(history.print_offset(&a), Some(-3));
+            history.save_tabs(&TabSession::default()).unwrap();
+            assert!(history.open_outside_recent.is_empty());
+            assert_eq!(history.progress(&a), None);
+            assert!(a.is_file());
+        }
+    }
+
+    #[test]
+    fn reference_only_updates_and_unpin_follow_each_path_and_history_clear() {
+        let fixture = Fixture::new();
+        for folder in ["a", "b"] {
+            fs::create_dir(fixture.0.join(folder)).unwrap();
+        }
+        let a = fixture.pdf("a/guide.pdf");
+        let b = fixture.pdf("b/guide.pdf");
+        let mut session = fixture.load();
+        session.opened(&a).unwrap();
+        session.opened(&b).unwrap();
+        assert!(session.set_print_offset(&a, Some(-5)).unwrap());
+        let tabs = TabSession {
+            paths: vec![a.clone(), b.clone()],
+            groups: vec![
+                Some(TabGroup {
+                    name: "Docs".into(),
+                    ..Default::default()
+                }),
+                None,
+            ],
+            active: 1,
+        };
+        let mut other = pinned();
+        let reference = other.reference.as_mut().unwrap();
+        reference.zoom = Zoom::Percent(125).toggle_fit_width();
+        reference.anchor = ReferenceAnchor::Destination {
+            x: None,
+            y: Some(0.42),
+        };
+        let pending = [(a.clone(), pinned()), (b.clone(), other)];
+        session
+            .apply_updates(&pending, Some(&tabs), || true)
+            .unwrap();
+        session.opened(&a).unwrap();
+        let restored = fixture.load();
+        assert_eq!(restored.progress(&a), Some(pinned()));
+        assert_eq!(restored.progress(&b), Some(other));
+        assert_eq!(restored.tabs(), Some(&tabs));
+        let mut moved = pinned();
+        moved.reference.as_mut().unwrap().ratio = 0.58;
+        for reference in [moved.reference, None] {
+            let next = ReadingProgress {
+                reference,
+                ..pinned()
+            };
+            session
+                .apply_updates(&[(a.clone(), next)], None, || true)
+                .unwrap();
+            let restored = fixture.load();
+            assert_eq!(restored.progress(&a), Some(next));
+            assert_eq!(restored.progress(&b), Some(other));
+            assert_eq!(restored.print_offset(&a), Some(-5));
+        }
+        fixture.load().clear().unwrap();
+        session.apply_updates(&pending, None, || true).unwrap();
+        assert!(fixture.load().recent.is_empty());
+    }
+
+    #[test]
+    fn missing_or_invalid_reference_does_not_invalidate_history() {
+        let fixture = Fixture::new();
+        let path = fixture.pdf("guide.pdf");
+        let mut session = fixture.load();
+        session.opened(&path).unwrap();
+        session.update_position(&path, mid_page()).unwrap();
+        let file = fixture.0.join("session.json");
+        let mut json = serde_json::to_value(&session).unwrap();
+        assert!(json["recent"][0].get("reference").is_none());
+        for bad in [
+            serde_json::json!({"page": "3", "zoom": [1,2]}),
+            serde_json::json!(false),
+            serde_json::Value::Null,
+        ] {
+            json["recent"][0]["reference"] = bad;
+            fs::write(&file, serde_json::to_vec(&json).unwrap()).unwrap();
+            let loaded = fixture.load().progress(&path).unwrap();
+            assert_eq!(loaded.position, mid_page());
+            assert_eq!(loaded.reference, None);
+        }
+        let mut bad = pinned().reference.unwrap();
+        bad.ratio = -1.;
+        bad.zoom = Zoom::FitWidth {
+            previous_percent: u16::MAX,
+        };
+        bad.anchor = ReferenceAnchor::Scroll { x: -2., y: 12. };
+        json["recent"][0]["reference"] = serde_json::to_value(bad).unwrap();
+        fs::write(file, serde_json::to_vec(&json).unwrap()).unwrap();
+        let saved = fixture.load().progress(&path).unwrap().reference.unwrap();
+        assert_eq!(saved.ratio, 0.5);
+        assert_eq!(
+            saved.zoom,
+            Zoom::Percent(Zoom::MAX_PERCENT).toggle_fit_width()
+        );
+        assert_eq!(saved.anchor, ReferenceAnchor::Scroll { x: 0., y: 1. });
+    }
+
+    #[test]
+    fn shortened_document_discards_obsolete_viewport_anchors() {
+        let pos = ReadingPosition {
+            viewport_page: Some(5),
+            ..mid_page()
+        };
+        let next = pos.for_document(4);
+        assert_eq!(
+            (next.page, next.viewport_page, next.x, next.y),
+            (3, None, 0., 0.)
+        );
+        assert_eq!(next.zoom, pos.zoom);
+        let next = ReadingPosition { page: 1, ..pos }.for_document(4);
+        assert_eq!((next.page, next.viewport_page), (1, None));
+        assert_eq!(next.y, pos.y);
     }
 
     #[test]
@@ -758,6 +1071,37 @@ mod tests {
     }
 
     #[test]
+    fn reopening_an_evicted_tab_restores_only_a_missing_calibration_record() {
+        let fixture = Fixture::new();
+        let path = fixture.pdf("pinned.pdf");
+        let other = fixture.pdf("other.pdf");
+        let mut session = fixture.load();
+        session
+            .save_tabs(&TabSession {
+                paths: vec![path.clone()],
+                ..Default::default()
+            })
+            .unwrap();
+        session.restored(&path).unwrap();
+        assert!(session.set_print_offset(&path, Some(7)).unwrap());
+        let cached = session.print_offset(&path);
+        session.save_tabs(&TabSession::default()).unwrap();
+        assert!(fixture.load().open_outside_recent.is_empty());
+        session.opened_with_calibration(&path, cached).unwrap();
+        assert_eq!(fixture.load().print_offset(&path), Some(7));
+
+        // A later edit, including an explicit zero or reset, beats a stale tab.
+        for updated in [Some(-3), Some(0), None] {
+            let mut stale = fixture.load();
+            assert!(session.set_print_offset(&path, updated).unwrap());
+            session.opened(&other).unwrap();
+            stale.opened_with_calibration(&path, cached).unwrap();
+            assert_eq!(stale.print_offset(&path), updated);
+            assert_eq!(fixture.load().print_offset(&path), updated);
+        }
+    }
+
+    #[test]
     fn restoring_a_tab_from_an_older_snapshot_repairs_its_progress_record() {
         let fixture = Fixture::new();
         let pdf = fixture.pdf("unlisted.pdf");
@@ -812,7 +1156,13 @@ mod tests {
         writer.save_tabs(&snapshot).unwrap();
         fixture.load().clear().unwrap();
 
-        let pending = [(path.clone(), mid_page())];
+        let pending = [(
+            path.clone(),
+            ReadingProgress {
+                position: mid_page(),
+                reference: None,
+            },
+        )];
         writer
             .apply_updates(&pending, Some(&snapshot), || {
                 let sidecar = File::open(fixture.0.join("session.lock")).unwrap();

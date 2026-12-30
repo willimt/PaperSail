@@ -45,13 +45,14 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "搜索目录" => "Search outline",
         "搜索目录（Ctrl+Shift+O）" => "Search outline (Ctrl+Shift+O)",
         "可以将 PDF 或 Markdown 文件拖到这里" => "Drop PDF or Markdown files here",
-        "搜索命令，或输入页码、缩放比例（如 125%）" => {
-            "Search commands, enter a page or zoom (e.g. 125%)"
+        "打开上手练习" => "Open sample PDF",
+        "打开练习源文件" => "Open sample Markdown",
+        "4 页 PDF · 练习查找、对照阅读和批注" => {
+            "4 pages · Search, compare and annotate"
         }
-        "按文件名或路径搜索标签页和最近文档" => {
-            "Search tabs and recent files by name or path"
-        }
-        "输入章节标题搜索目录" => "Search the outline by chapter title",
+        "命令、页码或缩放比例（如 125%）" => "Command, page or zoom (125%)",
+        "按文件名或路径搜索标签页和最近文档" => "Search tabs and recent files",
+        "输入章节标题或上级目录关键词" => "Search chapter headings",
         "当前标签" => "Current tab",
         "已打开" => "Open",
         "没有匹配的文档" => "No matching documents",
@@ -60,6 +61,12 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "↑↓ 选择" => "↑↓ Select",
         "Enter 确认" => "Enter Confirm",
         "Shift+Enter 在参考页打开" => "Shift+Enter Open in reference pane",
+        "Shift+Enter 右侧分栏" => "Shift+Enter Split right",
+        "在文件夹中显示" => "Show in folder",
+        "命令" => "Commands",
+        "恢复标签" => "Reopen tab",
+        "快捷键列表" => "Shortcuts",
+        "继续阅读" => "Continue reading",
         "查看所有标签页" => "Show all tabs",
         "所有标签页" => "All tabs",
         "末尾" => "End",

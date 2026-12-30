@@ -317,12 +317,22 @@ impl Reader {
     // same drag can cross page, sidebar and window edges before button-up.
     pub(super) fn selection_mouse_capture(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let on_move = cx.listener(|r, event: &MouseMoveEvent, w, cx| {
+            let pointer =
+                (event.pressed_button == Some(MouseButton::Left)).then_some(event.position);
+            if r.move_translation_popup(pointer, false, w, cx) {
+                cx.stop_propagation();
+                return;
+            }
             if r.snapshot_dragging() {
                 r.update_snapshot_drag(
                     event.position,
                     event.pressed_button != Some(MouseButton::Left),
                     cx,
                 );
+                cx.stop_propagation();
+                return;
+            }
+            if r.pan_reference(pointer, false, cx) {
                 cx.stop_propagation();
                 return;
             }
@@ -378,8 +388,19 @@ impl Reader {
             }
         });
         let on_up = cx.listener(|r, event: &MouseUpEvent, w, cx| {
+            if event.button == MouseButton::Left
+                && r.move_translation_popup(Some(event.position), true, w, cx)
+            {
+                cx.stop_propagation();
+                return;
+            }
             if event.button == MouseButton::Left && r.snapshot_dragging() {
                 r.update_snapshot_drag(event.position, true, cx);
+                cx.stop_propagation();
+                return;
+            }
+            if event.button == MouseButton::Left && r.pan_reference(Some(event.position), true, cx)
+            {
                 cx.stop_propagation();
                 return;
             }

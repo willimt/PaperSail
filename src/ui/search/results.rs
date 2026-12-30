@@ -64,10 +64,7 @@ impl Reader {
                 None,
                 false,
                 c,
-                |r, _, cx| {
-                    r.search.results_open = false;
-                    cx.notify();
-                },
+                Self::toggle_search_results,
                 cx,
             ));
         let panel = div()
@@ -235,10 +232,7 @@ impl Reader {
                                         return;
                                     }
                                     r.search.selected = i;
-                                    if w.viewport_size().width < px(820.) {
-                                        r.search.results_open = false;
-                                        r.dismiss_overlay_sidebar(w);
-                                    }
+                                    r.dismiss_search_overlay(w);
                                     r.reveal_search_hit(cx);
                                     w.focus(&r.search.input.focus_handle(cx));
                                 })),

@@ -223,9 +223,24 @@ fn align_hit(
         layout.anchor(y)
     };
     position.set_anchor(page, anchor);
-    let pan =
-        sheet.screen_left(viewport.width, 0.) + rect.left * sheet.width - viewport.width * 0.25;
-    position.x = layout.destination_x(*sheet, viewport.width, pan);
+
+    // A vertical jump should not move a column that is already in view.
+    let extent = layout.destination_extent(*sheet, viewport.width);
+    let left = sheet.screen_left(viewport.width, position.x * extent);
+    if extent == 0. {
+        position.x = 0.;
+    } else if left + rect.left * sheet.width < 0.
+        || left + rect.right * sheet.width > viewport.width
+    {
+        // Leave some leading context for short hits, but fit longer matches
+        // in full before reserving space on either side.
+        let span = (rect.right - rect.left) * sheet.width;
+        let inset = ((viewport.width - span) * 0.5)
+            .min(viewport.width * 0.25)
+            .max(0.);
+        let pan = sheet.screen_left(viewport.width, 0.) + rect.left * sheet.width - inset;
+        position.x = layout.destination_x(*sheet, viewport.width, pan);
+    }
 }
 
 impl Reader {
@@ -281,10 +296,7 @@ impl Reader {
         self.dismiss_doc_tools();
         self.cancel_interrupted_stroke(cx);
         self.selection = Default::default();
-        if window.viewport_size().width < px(820.) {
-            self.search.results_open = false;
-            self.dismiss_overlay_sidebar(window);
-        }
+        self.dismiss_search_overlay(window);
         self.search.input.update(cx, |input, cx| {
             input.set_value_at_top(query, cx);
             input.select_all(cx);
@@ -465,7 +477,7 @@ impl Reader {
                         && r.interaction_generation == step.interaction
                         && r.scroll.offset() == step.scroll
                     {
-                        r.step_search(step.backwards, cx);
+                        r.advance_search(step.backwards, cx);
                     }
                     if first_match || done || last_refresh.elapsed() >= Duration::from_millis(70) {
                         last_refresh = Instant::now();
@@ -480,7 +492,34 @@ impl Reader {
         }));
     }
 
-    pub(super) fn step_search(&mut self, backwards: bool, cx: &mut Context<Self>) {
+    fn toggle_search_results(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.results_open = !self.search.results_open;
+        self.search.show_selected_row();
+        window.focus(&self.search.input.focus_handle(cx));
+        cx.notify();
+    }
+
+    pub(super) fn step_search(
+        &mut self,
+        backwards: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.search.hits.is_empty() {
+            return;
+        }
+        // Only an explicit jump dismisses the overlay. Neither the first batch
+        // nor a delayed wrap may close a list the user has since reopened.
+        // The focused button may be about to leave the dispatch tree. Keep
+        // focus on controls that survive the jump, including a docked list.
+        if self.dismiss_search_overlay(window) && self.sidebar_focus.contains_focused(window, cx) {
+            window.focus(&self.search.input.focus_handle(cx));
+        }
+        self.advance_search(backwards, cx);
+        cx.notify();
+    }
+
+    fn advance_search(&mut self, backwards: bool, cx: &mut Context<Self>) {
         let count = self.search.hits.len();
         if let Some(index) =
             order::adjacent_hit(self.search.selected, count, self.search.running, backwards)
@@ -705,12 +744,7 @@ impl Reader {
                     None,
                     self.search.results_open,
                     c,
-                    |r, w, cx| {
-                        r.search.results_open = !r.search.results_open;
-                        r.search.show_selected_row();
-                        w.focus(&r.search.input.focus_handle(cx));
-                        cx.notify();
-                    },
+                    Self::toggle_search_results,
                     cx,
                 ))
             })
@@ -721,7 +755,7 @@ impl Reader {
                     false,
                     c,
                     |r, w, cx| {
-                        r.step_search(true, cx);
+                        r.step_search(true, w, cx);
                         w.focus(&r.search.input.focus_handle(cx));
                     },
                     cx,
@@ -735,7 +769,7 @@ impl Reader {
                     false,
                     c,
                     |r, w, cx| {
-                        r.step_search(false, cx);
+                        r.step_search(false, w, cx);
                         w.focus(&r.search.input.focus_handle(cx));
                     },
                     cx,
@@ -840,6 +874,75 @@ mod tests {
         let sheet = after.sheets[0];
         let y = sheet.top + rect.top * sheet.height - after.offset(0, position.y);
         assert!((y - viewport.height * 0.32).abs() < 0.01);
+    }
+
+    #[test]
+    fn crossing_pages_keeps_a_visible_search_column_in_place() {
+        use super::{Layout, ReadingPosition, SearchRect, ViewMode, align_hit, size};
+        use crate::reader::{Viewport, Zoom};
+
+        let viewport = size(550., 300.);
+        let view = Viewport {
+            zoom: Zoom::Percent(100),
+            scale: 1.,
+            available_width: 506.,
+        };
+        let rect = SearchRect {
+            left: 0.35,
+            right: 0.48,
+            top: 0.5,
+            bottom: 0.52,
+        };
+        for mode in [ViewMode::Continuous, ViewMode::Single] {
+            let layout = Layout::for_mode(&[(450., 800.), (600., 800.)], view, 550., mode, 0);
+            for x in [0., 0.5] {
+                let mut position = ReadingPosition {
+                    x,
+                    ..Default::default()
+                };
+                align_hit(&layout, viewport, &mut position, 1, rect);
+                assert_eq!(position.page, 1);
+                assert_eq!(position.x, x, "{mode:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn scrolling_to_wide_hits_reveals_both_ends_when_they_fit() {
+        use super::{Layout, ReadingPosition, SearchRect, ViewMode, align_hit, size};
+        use crate::reader::{Viewport, Zoom};
+
+        let viewport = size(550., 300.);
+        let view = Viewport {
+            zoom: Zoom::Percent(100),
+            scale: 1.,
+            available_width: 506.,
+        };
+        // The first page fits. The new page needs horizontal scrolling, and
+        // its scroll range is only applied after single-page navigation.
+        let mut layout = Layout::for_mode(
+            &[(330., 700.), (900., 800.)],
+            view,
+            550.,
+            ViewMode::Single,
+            0,
+        );
+        let mut position = ReadingPosition::default();
+        let rect = SearchRect {
+            left: 0.51,
+            right: 0.91,
+            top: 0.5,
+            bottom: 0.52,
+        };
+        align_hit(&layout, viewport, &mut position, 1, rect);
+        layout.select_single(1, viewport.width);
+        let sheet = layout.sheets[1];
+        let left = sheet.screen_left(viewport.width, position.x * (layout.width - viewport.width));
+        assert!(left + rect.left * sheet.width >= 0.);
+        assert!(left + rect.right * sheet.width <= viewport.width);
+        let x = position.x;
+        align_hit(&layout, viewport, &mut position, 1, rect);
+        assert_eq!(position.x, x);
     }
 
     #[test]

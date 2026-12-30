@@ -262,14 +262,7 @@ impl Workspace {
                             c.muted.opacity(0.55)
                         },
                     ))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .line_clamp(1)
-                            .text_ellipsis()
-                            .child(tr(label)),
-                    )
+                    .child(div().flex_1().min_w_0().truncate().child(tr(label)))
                     .when_some(
                         if action == TabMenuAction::Close && index == self.active {
                             Some(

@@ -1,4 +1,6 @@
 use super::*;
+mod overlay;
+pub(crate) use overlay::ScrollBar;
 
 const RAIL_WIDTH: f32 = 14.;
 const TRACK_INSET: f32 = 4.;

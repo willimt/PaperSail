@@ -28,7 +28,9 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "请选择 .md 或 .markdown 文件。" => "Select .md or .markdown files.",
         "添加…" => "Add…",
         "添加 Markdown 文件" => "Add Markdown files",
-        "拖入 .md 文件或点击「添加…」" => "Drop .md files here or click Add…",
+        "也可拖入 .md 文件" => "Or drop .md files here",
+        "更换模板" => "Change template",
+        "收起模板" => "Hide templates",
         "等待转换" => "Queued",
         "转换中" => "Running",
         "已完成" => "Done",
@@ -83,6 +85,10 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "状态" => "Status",
         "文档编号" => "Document ID",
         "页边距" => "Margins",
+        "页边距有误" => "Check margins",
+        "请输入 1 至 4 个带单位的长度，如 2cm 24mm。留空沿用模板。" => {
+            "Enter 1 to 4 lengths with units, e.g. 2cm 24mm. Leave blank for template defaults."
+        }
         "章节分页" => "Chapters",
         "每章换页" => "New page",
         "连续排版" => "Continuous",

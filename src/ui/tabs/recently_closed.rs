@@ -1,6 +1,6 @@
 use crate::{
-    session::{ReadingPosition, same_path},
-    ui::{Reader, reference::ReferenceSnapshot},
+    session::{ReadingProgress, same_path},
+    ui::Reader,
 };
 use std::{
     collections::VecDeque,
@@ -9,20 +9,52 @@ use std::{
 
 const LIMIT: usize = 20;
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(in crate::ui) struct ClosedView {
-    pub(in crate::ui) position: Option<ReadingPosition>,
-    pub(in crate::ui) reference: Option<ReferenceSnapshot>,
+    progress: ClosedProgress,
     pub(in crate::ui) zen: bool,
+    pub(in crate::ui) print_offset: Option<i32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ClosedProgress {
+    Live(ReadingProgress),
+    // Closing a background tab can evict its record from open_outside_recent.
+    // Keep a fallback, never an authoritative view, until the document loads.
+    Pending(Option<ReadingProgress>),
 }
 
 impl ClosedView {
-    pub(in crate::ui) fn capture(reader: &Reader) -> Self {
-        reader.reopen_view.unwrap_or_else(|| Self {
-            position: reader.current_position(),
-            reference: reader.reference_snapshot(),
-            zen: reader.zen_mode,
+    pub(in crate::ui) fn capture(reader: &Reader, path: &Path) -> Self {
+        reader.reopen_view.unwrap_or_else(|| {
+            let (progress, print_offset) = match reader.current_progress() {
+                Some(progress) => (ClosedProgress::Live(progress), reader.print_offset),
+                None => (
+                    ClosedProgress::Pending(reader.remembered_progress(path)),
+                    reader.session.print_offset(path),
+                ),
+            };
+            Self {
+                progress,
+                print_offset,
+                zen: reader.zen_mode,
+            }
         })
+    }
+
+    pub(in crate::ui) fn resolve(
+        view: Option<Self>,
+        remembered: Option<ReadingProgress>,
+        remember_position: bool,
+    ) -> Option<ReadingProgress> {
+        match view.map(|v| v.progress) {
+            // A live snapshot includes an explicit unpin, even when a stale
+            // session write still contains a reference for the same page.
+            Some(ClosedProgress::Live(progress)) => Some(progress),
+            _ if !remember_position => None,
+            Some(ClosedProgress::Pending(cached)) => remembered.or(cached),
+            None => remembered,
+        }
     }
 }
 
@@ -98,9 +130,10 @@ impl RecentlyClosed {
 
 #[cfg(test)]
 mod tests {
-    use super::{ClosedTab, ClosedView, LIMIT, RecentlyClosed};
+    use super::{ClosedProgress, ClosedTab, ClosedView, LIMIT, RecentlyClosed};
     use crate::preferences::ViewMode;
-    use crate::session::ReadingPosition;
+    use crate::reader::Zoom;
+    use crate::session::{ReadingPosition, ReadingProgress, ReferenceAnchor, ReferenceSnapshot};
     use std::path::{Path, PathBuf};
 
     fn tab(index: usize) -> ClosedTab {
@@ -112,20 +145,23 @@ mod tests {
             batch: None,
             index,
             view: ClosedView {
-                position: Some(ReadingPosition {
-                    page: index + 2,
-                    page_count: Some(index + 8),
-                    viewport_page: Some(index + 1),
-                    x: 0.35,
-                    y: 0.75,
-                    zoom: None,
-                    previous_zoom: Some(175),
-                    fit_page: true,
-                    auto_crop: true,
-                    view_mode: Some(ViewMode::Facing),
+                progress: ClosedProgress::Live(ReadingProgress {
+                    position: ReadingPosition {
+                        page: index + 2,
+                        page_count: Some(index + 8),
+                        viewport_page: Some(index + 1),
+                        x: 0.35,
+                        y: 0.75,
+                        zoom: None,
+                        previous_zoom: Some(175),
+                        fit_page: true,
+                        auto_crop: true,
+                        view_mode: Some(ViewMode::Facing),
+                    },
+                    reference: None,
                 }),
                 zen: true,
-                reference: None,
+                print_offset: Some(index as i32),
             },
         }
     }
@@ -139,10 +175,64 @@ mod tests {
         for i in (1..=LIMIT).rev() {
             let entry = closed.entries.pop_back().unwrap();
             assert_eq!(entry.index, i);
-            assert_eq!(entry.view.position, tab(i).view.position);
+            assert_eq!(entry.view, tab(i).view);
             assert!(entry.view.zen);
+            assert_eq!(entry.view.print_offset, Some(i as i32));
         }
         assert!(closed.entries.is_empty());
+    }
+
+    fn pinned(page: usize) -> ReadingProgress {
+        ReadingProgress {
+            position: ReadingPosition {
+                page: 1,
+                zoom: Some(100),
+                ..Default::default()
+            },
+            reference: Some(ReferenceSnapshot {
+                page,
+                zoom: Zoom::Percent(99),
+                fit_main: true,
+                ratio: 0.54,
+                anchor: ReferenceAnchor::Scroll { x: 0.24, y: 0.41 },
+            }),
+        }
+    }
+
+    #[test]
+    fn pending_reopen_uses_the_latest_progress_unless_history_is_disabled() {
+        let saved = pinned(2);
+        for cached in [None, Some(pinned(6))] {
+            let mut closed = RecentlyClosed::default();
+            let mut pending = tab(81);
+            pending.view.progress = ClosedProgress::Pending(cached);
+            closed.remember(std::iter::once(pending));
+            let view = Some(closed.pop_batch()[0].view);
+            assert_eq!(ClosedView::resolve(view, Some(saved), true), Some(saved));
+            // Outside the recent list, the close can have pruned the last record.
+            assert_eq!(ClosedView::resolve(view, None, true), cached);
+            assert_eq!(ClosedView::resolve(view, Some(saved), false), None);
+            assert_eq!(ClosedView::resolve(view, None, false), None);
+        }
+    }
+
+    #[test]
+    fn a_live_unpin_or_new_pin_wins_over_stale_progress_as_one_view() {
+        let stale = pinned(2);
+        let mut current = pinned(7);
+        current.position.page = 4;
+        for reference in [None, current.reference] {
+            let progress = ReadingProgress {
+                reference,
+                ..current
+            };
+            let view = Some(ClosedView {
+                progress: ClosedProgress::Live(progress),
+                ..tab(1).view
+            });
+            assert_eq!(ClosedView::resolve(view, Some(stale), true), Some(progress));
+            assert_eq!(ClosedView::resolve(view, None, false), Some(progress));
+        }
     }
 
     #[test]

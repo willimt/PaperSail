@@ -317,7 +317,7 @@ impl Workspace {
                             index,
                             path: tab.path.clone(),
                             identity: tab.identity.clone(),
-                            view: ClosedView::capture(reader),
+                            view: ClosedView::capture(reader, &tab.path),
                             group: tab.group.clone(),
                             batch: None,
                         })

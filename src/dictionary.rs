@@ -222,7 +222,7 @@ impl Dictionary {
         )
     }
 
-    pub(crate) fn load_bundled() -> Result<Entries, String> {
+    fn read_bundled_pack() -> Result<Vec<u8>, String> {
         let path = Self::bundled_pack_path()?;
         let file = File::open(&path).map_err(|e| {
             crate::tr_format!(
@@ -245,8 +245,14 @@ impl Dictionary {
                 "The text dictionaries exceed 96 MiB."
             ));
         }
+        Ok(bytes)
+    }
+
+    pub(crate) fn load_bundled() -> Result<Entries, String> {
+        let bytes = Self::read_bundled_pack()?;
         sumatra::Index::parse(&bytes, EntrySource::General).map(Entries::Sumatra)
     }
+
     pub fn replace_custom(&mut self, other: Dictionary) {
         self.custom = other.custom;
     }
@@ -397,13 +403,21 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires a local Sumatra PDF Plus dict folder"]
+    #[ignore = "imports and reloads the full English and Chinese dictionaries"]
     fn real_sumatra_english_and_chinese_dictionaries() {
-        let path = std::env::var_os("PAPERSAIL_TEST_SUMATRA_DIR").unwrap();
+        let source = tempfile::tempdir().unwrap();
+        let path = std::env::var_os("PAPERSAIL_TEST_SUMATRA_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                let bytes = Dictionary::read_bundled_pack().unwrap();
+                sumatra::unpack_test_pairs(&bytes, source.path());
+                source.path().to_path_buf()
+            });
         let profile = tempfile::tempdir().unwrap();
         let count = Dictionary::default()
-            .import_at(Path::new(&path), profile.path())
+            .import_at(&path, profile.path())
             .unwrap();
+        drop(source);
         let d = Dictionary::load_at(profile.path()).unwrap();
         assert_eq!(d.custom_len(), count);
         for (word, meaning) in [

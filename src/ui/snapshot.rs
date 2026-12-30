@@ -434,7 +434,7 @@ impl Reader {
             },
             translate,
             None,
-            popup_anchor,
+            Some(popup_anchor),
             note_anchor,
             cx,
         );

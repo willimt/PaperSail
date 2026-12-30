@@ -1,12 +1,12 @@
-use super::{Colors, SettingsCategory, button_style, settings_icon};
+use super::{Colors, SettingsCategory, button_style, icon_action};
 use crate::{
     i18n::{Language, tr},
     shortcuts::{KeyChord, ShortcutAction, ShortcutOverrides},
     ui::Reader,
 };
 use gpui::{
-    Context, Div, Entity, FocusHandle, FontWeight, SharedString, Window, div, prelude::*, px,
-    relative, rems, rgb,
+    Context, Div, Entity, FocusHandle, FontWeight, SharedString, div, prelude::*, px, relative,
+    rems, rgb,
 };
 
 mod catalog;
@@ -83,24 +83,6 @@ impl ShortcutEditor {
 
     pub fn has_conflict(&self) -> bool {
         self.conflict.is_some()
-    }
-}
-
-struct ShortcutTip(String, Colors);
-
-impl Render for ShortcutTip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .rounded(px(4.))
-            .bg(rgb(self.1.paper))
-            .border_1()
-            .border_color(rgb(self.1.line))
-            .px_2()
-            .py_1()
-            .shadow_sm()
-            .text_color(rgb(self.1.text))
-            .text_size(rems(12. / 16.))
-            .child(self.0.clone())
     }
 }
 
@@ -283,34 +265,6 @@ fn keycap(label: SharedString, customized: bool, colors: Colors) -> Div {
         }))
         .text_size(rems(12. / 16.))
         .child(label)
-}
-
-fn icon_action(
-    id: (&'static str, usize),
-    glyph: &'static str,
-    tip: &'static str,
-    colors: Colors,
-    on_click: impl Fn(&mut Reader, &mut Window, &mut Context<Reader>) + 'static,
-    cx: &Context<Reader>,
-) -> gpui::Stateful<Div> {
-    let tip = tr(tip).to_owned();
-    div()
-        .id(id)
-        .tab_index(0)
-        .flex_none()
-        .size(px(24.))
-        .rounded(px(4.))
-        .border_1()
-        .border_color(gpui::transparent_black())
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .hover(move |s| s.bg(rgb(colors.selected)).border_color(rgb(colors.line)))
-        .focus(move |s| s.border_color(rgb(colors.accent)))
-        .tooltip(move |_, cx| cx.new(|_| ShortcutTip(tip.clone(), colors)).into())
-        .on_click(cx.listener(move |reader, _, window, cx| on_click(reader, window, cx)))
-        .child(settings_icon(glyph, colors.muted))
 }
 
 fn render_static_bindings(keys: &str, language: Language, colors: Colors) -> Div {

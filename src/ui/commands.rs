@@ -1,3 +1,4 @@
+use super::practice::Practice;
 use super::*;
 use crate::find_input::{FindInput, QueryChanged};
 use crate::i18n::tr;
@@ -8,6 +9,7 @@ use viewport::ViewMode;
 pub(super) enum Command {
     Open,
     MarkdownToPdf,
+    OpenPractice(Practice),
     Recent,
     Chapters,
     Shortcuts,
@@ -51,7 +53,7 @@ use Command::*;
 
 mod picker;
 pub(super) use picker::Mode;
-pub(super) use picker::next_index;
+pub(super) use picker::{list_edge, next_index};
 
 pub(super) struct CommandPalette {
     pub(super) input: Entity<FindInput>,
@@ -284,6 +286,13 @@ impl Reader {
                 Some(ShortcutAction::TranslateSelection),
             ),
             (TranslationSidebar, "视图", "切换翻译侧栏", None),
+            (OpenPractice(Practice::Guide), "文档", "打开上手练习", None),
+            (
+                OpenPractice(Practice::Markdown),
+                "文档",
+                "打开练习源文件",
+                None,
+            ),
         ];
         for (cmd, group, label, action) in entries.into_iter().chain(ViewMode::ALL.map(|mode| {
             (
@@ -306,6 +315,7 @@ impl Reader {
                 && !matches!(
                     cmd,
                     Open | MarkdownToPdf
+                        | OpenPractice(_)
                         | Recent
                         | ReopenClosed
                         | MoveTab(_)
@@ -356,6 +366,8 @@ impl Reader {
                 Chapters => "搜索章节 outline chapters",
                 Shortcuts => "键盘 keyboard shortcuts",
                 MarkdownToPdf => "markdown md typst pdf 转换",
+                OpenPractice(Practice::Guide) => "示例 帮助 入门 教程 guide tutorial sample pdf",
+                OpenPractice(Practice::Markdown) => "示例 排版 入门 markdown md sample source",
                 Focus => "专注阅读 focus mode fullscreen",
                 Zen => "禅模式 zen mode",
                 Reference => "固定参考页 pin reference page",
@@ -380,6 +392,7 @@ impl Reader {
         match cmd {
             Open => self.pick(w, cx),
             MarkdownToPdf => self.open_markdown(Vec::new(), cx),
+            OpenPractice(sample) => self.open_practice(sample, cx),
             Recent => self.quick_open(w, cx),
             Chapters => self.chapter_picker(w, cx),
             Shortcuts => self.open_settings(Some(crate::settings_ui::SHORTCUTS_SECTION), cx),

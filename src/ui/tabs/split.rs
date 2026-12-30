@@ -109,14 +109,9 @@ fn reader_moved(
 impl Workspace {
     pub(super) fn can_split(&self, index: usize, cx: &App) -> bool {
         let ready = |i: usize| {
-            self.tabs.get(i).is_some_and(|t| {
-                let r = t.reader.read(cx);
-                r.count > 0
-                    && !r.opening
-                    && r.unlock.is_none()
-                    && !r.has_active_draft()
-                    && r.snapshot.is_none()
-            })
+            self.tabs
+                .get(i)
+                .is_some_and(|t| t.reader.read(cx).ready_for_split())
         };
         ready(index)
             && if index == self.active {
@@ -210,17 +205,18 @@ impl Workspace {
             return;
         }
 
-        // Normal tab activation ends a split. Set the panes aside so each
-        // document keeps its manual zoom, spread column and pinned reference.
+        // Keep both panes attached while flushing the outgoing tab. Detaching
+        // first would publish a transient unpin and lose its suspended pan.
         let ratio = 1. - left.read(cx).reference_ratio;
-        let old_left = left.update(cx, |r, _| r.detach_split().unwrap());
-        let old_right = right.update(cx, |r, _| r.detach_split().unwrap());
-        self.activate(index, w, cx);
-        self.standby.retain(|id| *id != left.entity_id());
+        left.update(cx, |r, cx| {
+            r.commit_text_box(cx);
+            r.leave_active_tab(w, cx);
+        });
         let shared = Rc::new(expected.swapped());
-        for (reader, mut pane) in [(left, old_left), (right, old_right)] {
+        for reader in [left, right] {
             reader.update(cx, |r, cx| {
                 r.prepare_split();
+                let pane = r.split.as_mut().unwrap();
                 pane.right = !pane.right;
                 if !pane.right {
                     r.reference_ratio = ratio;
@@ -228,10 +224,12 @@ impl Workspace {
                 pane.shared = shared.clone();
                 pane.last = None;
                 pane.receiving = false;
-                r.split = Some(pane);
                 cx.notify();
             });
         }
+        self.active = index;
+        self.focus_current(w, cx);
+        self.save_tabs(cx);
     }
 
     pub(in crate::ui) fn drop_target(
@@ -265,6 +263,14 @@ impl Workspace {
 }
 
 impl Reader {
+    pub(in crate::ui) fn ready_for_split(&self) -> bool {
+        self.count > 0
+            && !self.opening
+            && self.unlock.is_none()
+            && !self.has_active_draft()
+            && self.snapshot.is_none()
+    }
+
     fn prepare_split(&mut self) {
         self.pending_position = self.current_position();
         self.navigation_target = Some(self.pending_position.map_or(self.page, |p| p.page));

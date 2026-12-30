@@ -40,36 +40,40 @@ const TAB_LIST_WIDTH: f32 = 36.;
 const TAB_ARROW_WIDTH: f32 = 28.;
 
 fn tab_chrome(icon_width: f32, dirty: bool) -> f32 {
-    // Left/right padding, icon, two gaps, close control, divider and rounding.
-    12. + 4. + icon_width + 8. + TAB_CLOSE_WIDTH + 2. + if dirty { 10. } else { 0. }
+    // Padding, icon, two gaps, close control, both borders and pixel rounding.
+    12. + 4. + icon_width + 8. + TAB_CLOSE_WIDTH + 4. + if dirty { 10. } else { 0. }
 }
 
 // File names can contain line breaks on Unix. Only normalize the displayed
 // title, never the path used to open a document or identify a session tab.
-fn file_label(path: &Path) -> String {
+pub(super) fn file_label(path: &Path) -> String {
     path.file_name()
         .unwrap_or(path.as_os_str())
         .to_string_lossy()
         .replace(['\n', '\r', '\t'], " ")
 }
 
-fn text_width(w: &Window, font: &Font, size: Pixels, text: &str) -> f32 {
+pub(super) fn text_width(w: &Window, font: &Font, size: Pixels, text: &str) -> f32 {
     let mut run = w.text_style().to_run(text.len());
     run.font = font.clone();
     f32::from(w.text_system().layout_line(text, size, &[run], None).width)
 }
 
-fn tab_label(name: &str, available: f32, mut measure: impl FnMut(&str) -> f32) -> SharedString {
+pub(super) fn tab_label(
+    name: &str,
+    available: f32,
+    mut measure: impl FnMut(&str) -> f32,
+) -> SharedString {
     if measure(name) <= available {
         return name.to_owned().into();
     }
     let (label, tail) = middle_ellipsis(name, available, &mut measure);
-    // On very narrow tabs the extension can consume the entire suffix.
-    // Prefer the revision number when comparing similar PDF names.
-    if tail < 6
-        && let Some((stem, ext)) = name.rsplit_once('.')
+    // On narrow tabs and queue rows the extension can consume the entire
+    // suffix. Prefer the revision number when comparing similar files.
+    if let Some((stem, ext)) = name.rsplit_once('.')
         && !stem.is_empty()
-        && ext.eq_ignore_ascii_case("pdf")
+        && ((tail < 6 && ext.eq_ignore_ascii_case("pdf"))
+            || (tail < ext.len() + 5 && crate::md2typst::is_markdown_path(Path::new(name))))
     {
         return if measure(stem) <= available {
             stem.to_owned().into()
@@ -223,6 +227,7 @@ pub(super) enum TabRequest {
     ToggleTabList,
     FindInTabs,
     Activate(EntityId),
+    SplitRight(EntityId),
     ToggleFullscreen,
     Cycle(bool),
     MoveTab(bool),
@@ -235,8 +240,37 @@ pub(super) enum TabRequest {
 impl EventEmitter<TabRequest> for Reader {}
 
 impl Reader {
+    fn leave_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.flush_position();
+        self.pending_position = self.current_position();
+        self.palette.mode = None;
+        self.end_snapshot();
+        self.page_wheel = Default::default();
+        self.dismiss_doc_tools();
+        self.markup.close_panel();
+        self.stop_drawing();
+        self.notes.placing = false;
+        self.cancel_page_interaction();
+        self.cancel_renders(Some(window), cx);
+        self.page_sizes.task = None;
+        self.release_thumbnails(window, cx);
+    }
+
     pub(crate) fn request_history_clear(&self, cx: &mut Context<Self>) {
         cx.emit(TabRequest::ClearHistory);
+    }
+
+    pub(crate) fn remove_recent(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let open = self
+            .workspace
+            .upgrade()
+            .is_some_and(|ws| ws.read(cx).tab_paths().any(|(_, p, _)| same_path(p, path)));
+        self.message = self
+            .session
+            .remove_recent(path, open)
+            .err()
+            .unwrap_or_default();
+        cx.notify();
     }
 
     pub(crate) fn request_draft_cleanup(&self, cx: &mut Context<Self>) {
@@ -376,7 +410,7 @@ impl Workspace {
         let service = PdfService::start();
         let dictionary = cx.new(|_| LookupState::default());
         let sidebar = Rc::new(super::sidebar::WorkspaceSidebar::new(
-            window.viewport_size().width >= px(820.),
+            !super::sidebar::overlays_document(f32::from(window.viewport_size().width)),
         ));
         let welcome = Self::make_reader(
             &service,
@@ -409,6 +443,21 @@ impl Workspace {
             tab_bar_cache: Default::default(),
         };
         window.focus(&this.welcome.read(cx).focus);
+        // A virtualized row can disappear on a wheel scroll, a search jump
+        // or a resize. Restore focus only after GPUI loses the entire path,
+        // so a button that remains on screen keeps its keyboard focus.
+        cx.on_focus_lost(window, |ws, window, cx| {
+            if ws.global_search.is_some() || ws.tab_menu.is_some() {
+                return;
+            }
+            let reader = ws.current().read(cx);
+            if reader.search.results_open && reader.sidebar_visible(window) {
+                window.focus(&reader.sidebar_focus);
+            } else {
+                reader.restore_tab_focus(window, cx);
+            }
+        })
+        .detach();
         cx.observe_window_appearance(window, |_, window, _| window.refresh())
             .detach();
         cx.observe_window_bounds(window, |ws, window, cx| {
@@ -439,6 +488,7 @@ impl Workspace {
             if window.is_window_active() {
                 ws.current().update(cx, |r, cx| r.refresh_shared_data(cx));
             } else {
+                ws.current().update(cx, |r, cx| r.end_translation_drag(cx));
                 ws.dismiss_tab_menu(window, cx);
             }
         })
@@ -525,10 +575,10 @@ impl Workspace {
         Ok(())
     }
 
-    pub(super) fn tab_paths(&self) -> impl Iterator<Item = (EntityId, &Path, bool)> + Clone {
+    pub(super) fn tab_paths(&self) -> impl Iterator<Item = (&Entity<Reader>, &Path, bool)> + Clone {
         self.tabs
             .iter()
-            .map(|tab| (tab.reader.entity_id(), tab.path.as_path(), tab.dirty))
+            .map(|tab| (&tab.reader, tab.path.as_path(), tab.dirty))
     }
 
     pub(super) fn is_active_tab(&self, id: EntityId) -> bool {
@@ -818,19 +868,7 @@ impl Workspace {
     fn suspend(reader: &Entity<Reader>, window: &mut Window, cx: &mut Context<Self>) {
         reader.update(cx, |r, cx| {
             r.end_split(window, cx);
-            r.flush_position();
-            r.pending_position = r.current_position();
-            r.palette.mode = None;
-            r.end_snapshot();
-            r.page_wheel = Default::default();
-            r.dismiss_doc_tools();
-            r.markup.close_panel();
-            r.stop_drawing();
-            r.notes.placing = false;
-            r.cancel_page_interaction();
-            r.cancel_renders(Some(window), cx);
-            r.page_sizes.task = None;
-            r.release_thumbnails(window, cx);
+            r.leave_active_tab(window, cx);
         });
     }
 
@@ -945,6 +983,18 @@ impl Workspace {
     ) {
         match request {
             TabRequest::Activate(target) => self.activate_tab(*target, window, cx),
+            TabRequest::SplitRight(target) => {
+                // A queued picker action must never swap panes after a tab switch.
+                if self.current() == reader
+                    && let Some(index) = self
+                        .tabs
+                        .iter()
+                        .position(|t| t.reader.entity_id() == *target)
+                    && index != self.active
+                {
+                    self.split_right(index, window, cx);
+                }
+            }
             TabRequest::ToggleTabList => self.toggle_tab_list(window, cx),
             TabRequest::FindInTabs => self.open_global_search(window, cx),
             TabRequest::ToggleFullscreen => {
@@ -1252,7 +1302,18 @@ impl Workspace {
                 .collect();
             cache.entries.retain(|k, _| live.contains(k));
         }
-        let measure = |text: &str| text_width(window, &tab_font, font_size, text);
+        // The active label uses a heavier, sometimes wider face. Reserve the
+        // larger width for both states so activation never clips the suffix.
+        let mut active_font = tab_font.clone();
+        active_font.weight = FontWeight::MEDIUM;
+        let measure = |text: &str| {
+            text_width(window, &tab_font, font_size, text).max(text_width(
+                window,
+                &active_font,
+                font_size,
+                text,
+            ))
+        };
         let tab_widths: Vec<f32> = self
             .tabs
             .iter()
@@ -1322,7 +1383,7 @@ impl Workspace {
             .flex_none()
             .bg(c.panel)
             .when(sidebar_width > 0., |d| {
-                d.child(reader.sidebar_header(c, sidebar_width, cx))
+                d.child(reader.sidebar_header(c, sidebar_width, window, cx))
             });
         for slot in range {
             let tab_width = widths[slot].min(max_single);
@@ -1787,6 +1848,10 @@ mod tests {
         assert_eq!(super::tab_label("A.pdf", 5., measure).as_ref(), "A.pdf");
         assert_eq!(super::tab_label("ABC.PDF", 4., measure).as_ref(), "ABC");
         assert_eq!(super::tab_label("ABC.txt", 5., measure).as_ref(), "AB…xt");
+        for ext in ["md", "MARKDOWN"] {
+            let name = format!("2026 产品评审纪要 v5.7.{ext}");
+            assert!(super::tab_label(&name, 11., measure).ends_with("v5.7"));
+        }
     }
 
     #[test]
