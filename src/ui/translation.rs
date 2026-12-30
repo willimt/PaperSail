@@ -2428,6 +2428,11 @@ impl Reader {
             return None;
         }
         let docked = self.translation_sidebar_docked(window);
+        // An overlay would cover the capture controls. Keep the pinned session
+        // and its contents intact so cancelling the capture brings it back.
+        if !docked && self.snapshot.is_some() {
+            return None;
+        }
         let width = if docked {
             self.translation_sidebar_width(window)
         } else {
