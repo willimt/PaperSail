@@ -14,10 +14,7 @@ use std::sync::Arc;
 mod popup;
 
 const HISTORY_LIMIT: usize = 10;
-const SIDEBAR_MIN_WIDTH: f32 = 260.;
 const SIDEBAR_DEFAULT_WIDTH: f32 = 340.;
-const SIDEBAR_MAX_WIDTH: f32 = 560.;
-const NARROW_SIDEBAR_BREAKPOINT: f32 = 720.;
 
 #[derive(Clone, Copy, PartialEq, Default)]
 pub(super) enum DisplayMode {
@@ -132,6 +129,9 @@ pub(super) struct TranslationState {
     task: Option<Task<()>>,
     cancel: Option<Arc<CancelToken>>,
     pub(super) sidebar_drag: Option<SidebarResize>,
+    // A pinned translation can be folded away while comparing two pages.
+    // Preserve the entry, editor, scroll position and in-flight request.
+    pub(super) expanded_in_split: bool,
     popup: popup::PopupState,
     editor: Entity<FindInput>,
     scroll: ScrollHandle,
@@ -177,6 +177,7 @@ impl TranslationState {
             task: None,
             cancel: None,
             sidebar_drag: None,
+            expanded_in_split: false,
             popup: Default::default(),
             editor,
             scroll: ScrollHandle::new(),
@@ -203,12 +204,6 @@ impl TranslationState {
             self.history.pop_back();
         }
     }
-}
-
-fn bounded_sidebar_width(desired: f32, available_width: f32) -> f32 {
-    let max_width = (available_width - 260.).clamp(220., SIDEBAR_MAX_WIDTH);
-    let min_width = SIDEBAR_MIN_WIDTH.min(max_width);
-    desired.clamp(min_width, max_width)
 }
 
 impl Reader {
@@ -263,7 +258,7 @@ impl Reader {
     fn open_translation_surface(&mut self, popup_anchor: Point<Pixels>) {
         self.translation.popup.reset();
         if matches!(self.translation.mode, DisplayMode::Sidebar) || self.prefs.ai.open_in_sidebar {
-            self.translation.mode = DisplayMode::Sidebar;
+            self.reveal_translation_sidebar();
         } else {
             self.translation.mode = DisplayMode::Popup(popup_anchor);
         }
@@ -1185,10 +1180,15 @@ impl Reader {
         }
     }
 
+    fn reveal_translation_sidebar(&mut self) {
+        self.translation.mode = DisplayMode::Sidebar;
+        self.translation.expanded_in_split = self.reference.is_some() || self.split.is_some();
+    }
+
     fn pin_translation_sidebar(&mut self, cx: &mut Context<Self>) {
         self.translation.toolbar_at = None;
         self.end_translation_drag(cx);
-        self.translation.mode = DisplayMode::Sidebar;
+        self.reveal_translation_sidebar();
         cx.notify();
     }
 
@@ -1208,13 +1208,33 @@ impl Reader {
         cx.notify();
     }
 
-    pub(super) fn toggle_translation_sidebar(&mut self, cx: &mut Context<Self>) {
+    fn foldable_translation_sidebar(&self, window: &Window) -> bool {
+        self.translation_sidebar_open()
+            && (self.reference.is_some() || self.split.is_some())
+            && self.translation_sidebar_width(window) == 0.
+    }
+
+    pub(super) fn toggle_translation_sidebar(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.count == 0 {
             return;
         }
-        if matches!(self.translation.mode, DisplayMode::Sidebar) {
+        if self.foldable_translation_sidebar(window) {
+            // The command and the tab bar toggle the same view. Folding a
+            // live result must not cancel it like the panel's Close button.
+            self.translation.expanded_in_split = !self.translation.expanded_in_split;
+            if self.translation.expanded_in_split {
+                self.dismiss_search_overlay(window);
+            }
+            window.focus(&self.focus);
+            cx.notify();
+        } else if matches!(self.translation.mode, DisplayMode::Sidebar) {
             self.close_translation(cx);
         } else {
+            self.dismiss_search_overlay(window);
             self.sync_cancelled_translation_editor(cx);
             self.pin_translation_sidebar(cx);
         }
@@ -1371,15 +1391,12 @@ impl Reader {
         cx.notify();
     }
 
-    pub(super) fn translation_sidebar_docked(&self, window: &Window) -> bool {
-        matches!(self.translation.mode, DisplayMode::Sidebar)
-            && !self.focus_mode
-            && self.count > 0
-            && window.viewport_size().width >= px(NARROW_SIDEBAR_BREAKPOINT)
+    pub(super) fn translation_sidebar_open(&self) -> bool {
+        matches!(self.translation.mode, DisplayMode::Sidebar) && !self.focus_mode && self.count > 0
     }
 
     pub(super) fn translation_sidebar_width(&self, window: &Window) -> f32 {
-        if !self.translation_sidebar_docked(window) {
+        if !self.translation_sidebar_open() {
             return 0.;
         }
         let desired = self
@@ -1389,7 +1406,9 @@ impl Reader {
             .map(|d| d.width)
             .or(self.prefs.ai.sidebar_width.map(f32::from))
             .unwrap_or(SIDEBAR_DEFAULT_WIDTH);
-        bounded_sidebar_width(desired, self.document_area_width(window))
+        self.sidebar_space(window)
+            .translation_width(self.docked_sidebar_width(window), desired)
+            .unwrap_or_default()
     }
 
     pub(super) fn resize_translation_sidebar(
@@ -1399,15 +1418,19 @@ impl Reader {
         finished: bool,
         cx: &mut Context<Self>,
     ) {
-        let available = self.document_area_width(window);
+        let space = self.sidebar_space(window);
+        let navigation = self.docked_sidebar_width(window);
         let Some(drag) = self.translation.sidebar_drag.as_mut() else {
             return;
         };
-        let width = bounded_sidebar_width(
-            drag.initial_width + (drag.start_x - f32::from(pointer_x)),
-            available,
-        )
-        .round();
+        let desired = drag.initial_width + (drag.start_x - f32::from(pointer_x));
+        let Some(width) = space.translation_width(navigation, desired) else {
+            // A window resize turned the panel into an overlay during the drag.
+            self.translation.sidebar_drag = None;
+            cx.notify();
+            return;
+        };
+        let width = width.round();
         if finished {
             let changed = width != drag.initial_width.round();
             self.translation.sidebar_drag = None;
@@ -2415,26 +2438,62 @@ impl Reader {
         Some(self.translation.popup.place(anchor, view, title, popup))
     }
 
+    pub(super) fn split_translation_button(
+        &self,
+        window: &Window,
+        c: Colors,
+        cx: &Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        if self.snapshot.is_some() || !self.foldable_translation_sidebar(window) {
+            return None;
+        }
+        let expanded = self.translation.expanded_in_split;
+        let tip = if expanded {
+            tr("收起翻译侧栏")
+        } else {
+            tr("展开翻译侧栏")
+        };
+        Some(
+            self.header_button(
+                ("split-translation", "\u{e8c1}", tip),
+                None,
+                expanded,
+                c,
+                Self::toggle_translation_sidebar,
+                cx,
+            )
+            .size(px(26.)),
+        )
+    }
+
     pub(super) fn translation_sidebar(
         &self,
         c: Colors,
         window: &Window,
         cx: &Context<Self>,
     ) -> Option<Div> {
-        if !matches!(self.translation.mode, DisplayMode::Sidebar)
-            || self.focus_mode
-            || self.count == 0
-        {
+        if !self.translation_sidebar_open() {
             return None;
         }
-        let docked = self.translation_sidebar_docked(window);
+        let dock_width = self.translation_sidebar_width(window);
+        let docked = dock_width > 0.;
         // An overlay would cover the capture controls. Keep the pinned session
         // and its contents intact so cancelling the capture brings it back.
         if !docked && self.snapshot.is_some() {
             return None;
         }
+        // Keep the right pane readable when opening a comparison with a
+        // translation already pinned. A new request reveals the result directly.
+        let top = if docked {
+            0.
+        } else {
+            self.reference_toolbar_height(window) + self.companion_toolbar_height(window, cx)
+        };
+        if top > 0. && !self.translation.expanded_in_split {
+            return None;
+        }
         let width = if docked {
-            self.translation_sidebar_width(window)
+            dock_width
         } else {
             (f32::from(window.viewport_size().width) - 24.).clamp(240., 360.)
         };
@@ -2477,7 +2536,7 @@ impl Reader {
 
         let panel = div()
             .w(px(width))
-            .h_full()
+            .when(docked, |d| d.h_full())
             .flex_none()
             .flex()
             .flex_row()
@@ -2485,7 +2544,7 @@ impl Reader {
             .when(!docked, |d| {
                 d.absolute()
                     .right_0()
-                    .top_0()
+                    .top(px(top))
                     .bottom_0()
                     .shadow_md()
                     .occlude()

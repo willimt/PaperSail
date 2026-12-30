@@ -272,6 +272,7 @@ impl Reader {
     }
 
     fn prepare_split(&mut self) {
+        self.translation.expanded_in_split = false;
         self.pending_position = self.current_position();
         self.navigation_target = Some(self.pending_position.map_or(self.page, |p| p.page));
         self.wheel_anchor = None;
@@ -294,6 +295,12 @@ impl Reader {
             f32::from(w.rem_size()),
             self.count,
         )
+    }
+    pub(in crate::ui) fn companion_toolbar_height(&self, w: &Window, cx: &App) -> f32 {
+        self.split
+            .as_ref()
+            .and_then(|pair| pair.peer.upgrade())
+            .map_or(0., |peer| peer.read(cx).split_toolbar(w).layout.height())
     }
     pub(in crate::ui) fn split_height(&self, w: &Window) -> f32 {
         self.split.as_ref().filter(|p| p.right).map_or_else(

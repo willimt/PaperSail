@@ -474,6 +474,8 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "AI 翻译" => "AI Translate",
         "AI 翻译选中文本" => "Translate selection with AI",
         "切换翻译侧栏" => "Toggle translation sidebar",
+        "展开翻译侧栏" => "Expand translation sidebar",
+        "收起翻译侧栏" => "Collapse translation sidebar",
         "中文" => "ZH",
         "取消固定，切回浮窗" => "Unpin to floating popup",
         "固定到右侧栏" => "Pin to right sidebar",

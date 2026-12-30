@@ -426,7 +426,7 @@ impl Reader {
             Properties => self.show_properties(w, cx),
             Define => self.define_selection(cx),
             Translate => self.translate_selection(cx),
-            TranslationSidebar => self.toggle_translation_sidebar(cx),
+            TranslationSidebar => self.toggle_translation_sidebar(w, cx),
             Markup => self.toggle_markup(cx),
             Tools => self.open_doc_tools(w, cx),
             Snapshot => self.start_snapshot(w, cx),

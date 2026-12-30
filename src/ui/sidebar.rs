@@ -91,17 +91,46 @@ pub(super) struct Resize {
     width: f32,
 }
 
-fn bounded_width(desired: f32, window_width: f32, split: bool) -> f32 {
-    // Keep part of the document accessible even when the sidebar floats over it.
-    let document_space = if overlays_document(window_width) {
-        72.
-    } else if split {
-        560.
-    } else {
-        320.
-    };
-    let maximum = (window_width - document_space).max(1.);
-    desired.clamp(216_f32.min(maximum), maximum)
+const NAVIGATION_MIN: f32 = 216.;
+const TRANSLATION_MIN: f32 = 260.;
+const TRANSLATION_MAX: f32 = 560.;
+
+// Allocate both sidebars from the same space, leaving the document (or pair
+// of documents) usable. Only a divider drag changes the user's saved widths.
+#[derive(Clone, Copy)]
+pub(super) struct SidebarSpace {
+    window: f32,
+    available: f32,
+    translation: bool,
+}
+
+impl SidebarSpace {
+    fn new(window: f32, split: bool, translation: bool) -> Self {
+        Self {
+            window,
+            available: window - if split { 560. } else { 320. },
+            translation: translation && window >= 720.,
+        }
+    }
+
+    fn navigation_width(self, desired: f32) -> f32 {
+        let maximum = if overlays_document(self.window) {
+            self.window - 72.
+        } else if self.translation && self.available >= NAVIGATION_MIN + TRANSLATION_MIN {
+            // Even a fully extended divider must leave room for the other panel.
+            self.available - TRANSLATION_MIN
+        } else {
+            self.available
+        }
+        .max(1.);
+        desired.clamp(NAVIGATION_MIN.min(maximum), maximum)
+    }
+
+    pub(super) fn translation_width(self, docked_navigation: f32, desired: f32) -> Option<f32> {
+        let maximum = (self.available - docked_navigation).min(TRANSLATION_MAX);
+        (self.translation && maximum >= TRANSLATION_MIN)
+            .then(|| desired.clamp(TRANSLATION_MIN, maximum))
+    }
 }
 
 fn default_navigation_width(rem: f32) -> f32 {
@@ -122,6 +151,7 @@ fn manual_navigation_after_resize(manual: bool, results_open: bool) -> bool {
 #[derive(Clone, Copy)]
 struct SidebarView {
     focus_mode: bool,
+    capturing: bool,
     count: usize,
     results_open: bool,
     window_width: f32,
@@ -130,7 +160,12 @@ struct SidebarView {
 }
 
 fn sidebar_visible_for(state: SidebarState, view: SidebarView) -> bool {
-    if view.focus_mode || view.count == 0 {
+    // Resizing can turn a docked panel into an overlay mid-capture. Hide
+    // it without changing the workspace preference or the selected region.
+    if view.focus_mode
+        || view.count == 0
+        || (view.capturing && overlays_document(view.window_width))
+    {
         return false;
     }
     // Only collapse an automatically opened navigation sidebar. Leave manual navigation alone.
@@ -172,6 +207,7 @@ impl Reader {
             self.workspace_sidebar.state.get(),
             SidebarView {
                 focus_mode: self.focus_mode,
+                capturing: self.snapshot.is_some(),
                 count: self.count,
                 results_open: self.search.results_open,
                 window_width: f32::from(window.viewport_size().width),
@@ -191,6 +227,14 @@ impl Reader {
         }
     }
 
+    pub(super) fn sidebar_space(&self, window: &Window) -> SidebarSpace {
+        SidebarSpace::new(
+            f32::from(window.viewport_size().width),
+            self.reference.is_some() || self.split.is_some(),
+            self.translation_sidebar_open(),
+        )
+    }
+
     pub(super) fn sidebar_width(&self, window: &Window) -> f32 {
         let desired = self
             .sidebar_drag
@@ -206,11 +250,7 @@ impl Reader {
             } else {
                 default_navigation_width(f32::from(window.rem_size()))
             });
-        bounded_width(
-            desired,
-            f32::from(window.viewport_size().width),
-            self.reference.is_some() || self.split.is_some(),
-        )
+        self.sidebar_space(window).navigation_width(desired)
     }
 
     pub(super) fn sidebar_divider(
@@ -276,15 +316,13 @@ impl Reader {
         finished: bool,
         cx: &mut Context<Self>,
     ) {
+        let space = self.sidebar_space(window);
         let Some(drag) = self.sidebar_drag.as_mut() else {
             return;
         };
-        let width = bounded_width(
-            f32::from(pointer_x) - drag.pointer_offset,
-            f32::from(window.viewport_size().width),
-            self.reference.is_some() || self.split.is_some(),
-        )
-        .round();
+        let width = space
+            .navigation_width(f32::from(pointer_x) - drag.pointer_offset)
+            .round();
         if finished {
             let changed = width != drag.initial_width.round();
             self.sidebar_drag = None;
@@ -302,7 +340,70 @@ impl Reader {
 
 #[cfg(test)]
 mod tests {
-    use super::bounded_width;
+    use super::SidebarSpace;
+
+    fn bounded_width(desired: f32, window_width: f32, split: bool) -> f32 {
+        SidebarSpace::new(window_width, split, false).navigation_width(desired)
+    }
+
+    #[test]
+    fn navigation_and_translation_share_the_remaining_space_at_both_breakpoints() {
+        // Layout widths are temporary. Each resize starts with the saved values.
+        let fit = |window, split, translation| {
+            let space = SidebarSpace::new(window, split, translation);
+            let left = if super::overlays_document(window) {
+                0.
+            } else {
+                space.navigation_width(520.)
+            };
+            let right = space.translation_width(left, 340.).unwrap_or_default();
+            (left, right, window - left - right)
+        };
+        assert_eq!(fit(719., false, true), (0., 0., 719.));
+        assert_eq!(fit(720., false, true), (0., 340., 380.));
+        assert_eq!(fit(819., false, true), (0., 340., 479.));
+        assert_eq!(fit(820., false, true), (240., 260., 320.));
+        assert_eq!(fit(840., false, true), (260., 260., 320.));
+        assert_eq!(fit(840., false, false), (520., 0., 320.));
+        assert_eq!(fit(819., true, true), (0., 0., 819.));
+        assert_eq!(fit(820., true, true), (260., 0., 560.));
+        assert_eq!(fit(840., true, true), (280., 0., 560.));
+        assert_eq!(fit(1035., true, true), (475., 0., 560.));
+        assert_eq!(fit(1036., true, true), (216., 260., 560.));
+        assert_eq!(fit(1440., true, true), (520., 340., 580.));
+        // Collapsing navigation makes room for translation beside the pair.
+        let split = SidebarSpace::new(820., true, true);
+        assert_eq!(split.translation_width(0., 340.), Some(260.));
+    }
+
+    #[test]
+    fn divider_drags_leave_both_reading_panes_accessible() {
+        for window in (550..=1750).map(|width| width as f32) {
+            for split in [false, true] {
+                let space = SidebarSpace::new(window, split, true);
+                for desired in [0., super::default_navigation_width(26.26), 520., 2000.] {
+                    let width = space.navigation_width(desired);
+                    assert!(width >= super::NAVIGATION_MIN);
+                    let nav = if super::overlays_document(window) {
+                        0.
+                    } else {
+                        width
+                    };
+                    for requested in [0., 340., 2000.] {
+                        let right = space.translation_width(nav, requested);
+                        if let Some(px) = right {
+                            assert!(
+                                (super::TRANSLATION_MIN..=super::TRANSLATION_MAX).contains(&px)
+                            );
+                        }
+                        let available = window - nav - right.unwrap_or_default();
+                        let minimum: f32 = if split { 560. } else { 320. };
+                        assert!(available >= minimum.min(window));
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn default_navigation_width_follows_the_font_and_respects_split_limits() {
@@ -387,6 +488,7 @@ mod tests {
         let view =
             |focus_mode, count, results_open, window_width, sidebar_width, split| SidebarView {
                 focus_mode,
+                capturing: false,
                 count,
                 results_open,
                 window_width,
@@ -429,6 +531,16 @@ mod tests {
             state(true, true),
             view(false, 10, false, 840., 224., true)
         ));
+
+        // A narrow window must not cover the active capture after a resize.
+        let manual = state(true, true);
+        for width in [719., 720., 819., 820., 840.] {
+            let mut active = view(false, 10, false, width, 520., false);
+            active.capturing = true;
+            assert_eq!(sidebar_visible_for(manual, active), width >= 820.);
+            active.capturing = false;
+            assert!(sidebar_visible_for(manual, active));
+        }
 
         // Automatic open depends only on viewport fit (not outline presence).
         assert!(sidebar_visible_for(

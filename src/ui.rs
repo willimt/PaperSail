@@ -723,6 +723,17 @@ impl Reader {
         }
         self.cancel_page_interaction();
         let open = !self.sidebar_visible(window);
+        if open
+            && self.snapshot.is_some()
+            && sidebar::overlays_document(f32::from(window.viewport_size().width))
+        {
+            // Switching to overlay navigation leaves capture mode, but should
+            // never cancel a pending image copy or save.
+            if self.snapshot_output.is_some() {
+                return;
+            }
+            self.end_snapshot();
+        }
         self.workspace_sidebar.set_open_manual(open);
         if open && self.outline.empty_outline() {
             self.outline.tab = outline_panel::NavigationTab::Pages;

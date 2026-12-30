@@ -1332,7 +1332,14 @@ impl Workspace {
     ) -> Div {
         let handle = &reader.workspace;
         let sidebar_width = reader.docked_sidebar_width(window);
-        let bar_width = f32::from(window.viewport_size().width) - sidebar_width;
+        let translation = reader.split_translation_button(window, c, cx);
+        let bar_width = f32::from(window.viewport_size().width)
+            - sidebar_width
+            - if translation.is_some() {
+                TAB_LIST_WIDTH
+            } else {
+                0.
+            };
         let font_size = window.rem_size() * (12. / 16.);
         let tab_font = font(reader.prefs.ui_font.clone());
         let rem_bits = f32::from(window.rem_size()).to_bits();
@@ -1765,17 +1772,23 @@ impl Workspace {
                 );
             }
         }
+        let slot = || {
+            div()
+                .w(px(TAB_LIST_WIDTH))
+                .h_full()
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .border_b_1()
+                .border_color(c.hairline())
+        };
+        if let Some(toggle) = translation {
+            bar = bar.child(slot().child(toggle));
+        }
         // Tight layouts can leave no blank space after the last tab. Reuse
         // the list button's footprint during a drag so targets never shift.
-        let end = div()
-            .w(px(TAB_LIST_WIDTH))
-            .h_full()
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .border_b_1()
-            .border_color(c.hairline());
+        let end = slot();
         bar.child(if from.is_some() {
             reorder::drop_zone(
                 end.bg(c.selection_background(0.08))

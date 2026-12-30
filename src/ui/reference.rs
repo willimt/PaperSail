@@ -277,6 +277,7 @@ impl Reader {
     }
 
     fn start_reference(&mut self, page: usize, window: &Window) {
+        self.translation.expanded_in_split = false;
         let before = self.viewport(self.zoom, window);
         self.restore_reference(Some(ReferenceSnapshot::initial(page, self.reference_ratio)));
         let after = self.viewport(self.zoom, window);
