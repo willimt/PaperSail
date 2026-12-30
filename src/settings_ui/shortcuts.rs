@@ -259,12 +259,48 @@ fn binding_row(colors: Colors) -> Div {
         .text_size(crate::typography::BODY)
 }
 
-fn keycap(label: SharedString, customized: bool, colors: Colors) -> Div {
+fn keycap_group(compact: bool) -> Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(4.))
+        .when(!compact, |d| d.justify_end())
+}
+
+// Give the wrapping group a definite width during both measurement and
+// layout. With only a max-width, a second key can wrap after the parent
+// row has already been measured for a single line.
+fn binding_column(compact: bool) -> Div {
+    keycap_group(compact)
+        .w(relative(if compact { 1. } else { 0.5 }))
+        .flex_none()
+}
+
+fn keycap(
+    label: SharedString,
+    customized: bool,
+    colors: Colors,
+    font: &gpui::Font,
+    window: &gpui::Window,
+) -> Div {
+    // Size each cap to the full chord, allowing the label to wrap only
+    // when the whole chord is wider than the available space.
+    let mut run = window.text_style().to_run(label.len());
+    run.font = font.clone();
+    let size = crate::typography::LABEL.to_pixels(window.rem_size());
+    let width = window
+        .text_system()
+        .shape_line(label.clone(), size, &[run], None)
+        .width
+        .ceil();
+    let pad = px(6.);
     div()
         .flex_none()
+        .w(width + (pad + px(1.)) * 2.)
         .max_w(relative(1.))
         .line_height(relative(1.4))
-        .px(px(6.))
+        .px(pad)
         .py(px(1.))
         .border_1()
         .border_color(rgb(if customized {
@@ -279,24 +315,41 @@ fn keycap(label: SharedString, customized: bool, colors: Colors) -> Div {
         } else {
             colors.panel
         }))
-        .text_size(rems(12. / 16.))
+        .text_size(crate::typography::LABEL)
         .child(label)
 }
 
-fn render_static_bindings(keys: &str, language: Language, colors: Colors) -> Div {
-    let keys = fixed_keys(keys);
+fn keycap_labels(keys: &str, language: Language) -> impl Iterator<Item = SharedString> {
     let english = language.is_english();
-    div().flex().flex_wrap().justify_end().gap(px(4.)).children(
-        keys.split(" / ").filter(|k| !k.is_empty()).map(|key| {
-            let label = if !english && key == "Middle click" {
-                SharedString::new_static("鼠标中键")
-            } else if !english && key.contains("Wheel") {
-                SharedString::from(key.replace("Wheel", "滚轮"))
-            } else {
-                SharedString::from(key.to_owned())
-            };
-            keycap(label, false, colors)
-        }),
+    keys.split(" / ").filter(|k| !k.is_empty()).map(move |key| {
+        if !english && key == "Middle click" {
+            SharedString::new_static("鼠标中键")
+        } else if !english && key.contains("Wheel") {
+            SharedString::from(key.replace("Wheel", "滚轮"))
+        } else {
+            SharedString::from(key.to_owned())
+        }
+    })
+}
+
+fn render_static_bindings(
+    keys: &str,
+    language: Language,
+    colors: Colors,
+    font: &gpui::Font,
+    window: &gpui::Window,
+) -> Div {
+    let column = binding_column(colors.compact);
+    if keys.is_empty() {
+        return column.child(
+            div()
+                .text_size(rems(12. / 16.))
+                .text_color(rgb(colors.muted))
+                .child(tr("未设置")),
+        );
+    }
+    column.children(
+        keycap_labels(keys, language).map(|label| keycap(label, false, colors, font, window)),
     )
 }
 
@@ -306,20 +359,24 @@ pub(super) fn page(
     editor: &Entity<ShortcutEditor>,
     settings_focus: &FocusHandle,
     colors: Colors,
+    window: &gpui::Window,
     cx: &Context<Reader>,
 ) -> Div {
     let shortcuts = &reader.prefs.shortcuts;
     let language = reader.prefs.language;
+    let font = gpui::font(reader.prefs.ui_font.clone());
     let terms = effective_terms(query, shortcuts);
     let english = language.is_english();
     let editor_state = editor.read(cx);
 
     let mut header = div()
+        .w_full()
+        .flex_none()
         .pt(px(16.))
         .pb(px(4.))
-        .when(colors.compact, |d| d.flex_col().items_start())
         .flex()
         .items_center()
+        .when(colors.compact, |d| d.flex_col().items_start())
         .justify_between()
         .gap(px(10.))
         .child(
@@ -346,9 +403,9 @@ pub(super) fn page(
     }
 
     let mut page = div()
-        .max_w(px(760.))
+        .w(px(760.))
         .mx_auto()
-        .w_full()
+        .max_w(relative(1.))
         .flex_none()
         .flex()
         .flex_col()
@@ -380,34 +437,15 @@ pub(super) fn page(
                     .min_w_0()
                     .child(label);
                 match entry.binding {
-                    Binding::Fixed(keys) => binding_row(colors)
-                        .border_b_1()
-                        .border_color(rgb(colors.line))
-                        .child(actions)
-                        .child(
-                            div()
-                                .max_w(relative(if colors.compact { 1. } else { 0.54 }))
-                                .child(render_static_bindings(keys, language, colors)),
-                        )
-                        .into_any_element(),
-                    Binding::Follow(target) => {
-                        let keys = shortcuts.display_joined(target);
+                    Binding::Fixed(_) | Binding::Follow(_) => {
+                        let keys = entry_keys(entry, shortcuts);
                         binding_row(colors)
                             .border_b_1()
                             .border_color(rgb(colors.line))
                             .child(actions)
-                            .child(
-                                div()
-                                    .max_w(relative(if colors.compact { 1. } else { 0.54 }))
-                                    .child(if keys.is_empty() {
-                                        div()
-                                            .text_size(rems(12. / 16.))
-                                            .text_color(rgb(colors.muted))
-                                            .child(tr("未设置"))
-                                    } else {
-                                        render_static_bindings(&keys, language, colors)
-                                    }),
-                            )
+                            .child(render_static_bindings(
+                                &keys, language, colors, &font, window,
+                            ))
                             .into_any_element()
                     }
                     Binding::Custom(action) => {
@@ -417,9 +455,9 @@ pub(super) fn page(
                         let editor_bind = editor.clone();
                         let focus_bind = settings_focus.clone();
 
-                        let bind_button = div()
+                        let bind_button = keycap_group(colors.compact)
+                            .min_w_0()
                             .id(("shortcut-bind", action as usize))
-                            .max_w(relative(1.))
                             .tab_index(0)
                             .cursor_pointer()
                             .rounded(px(4.))
@@ -445,38 +483,40 @@ pub(super) fn page(
                                 editor_bind.update(cx, |e, cx| e.toggle_recording(action, cx));
                                 window.focus(&focus_bind);
                             }))
-                            .child(if is_recording {
-                                div()
-                                    .px(px(4.))
-                                    .text_size(rems(12. / 16.))
-                                    .text_color(rgb(colors.accent))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(tr("按下快捷键…"))
-                            } else if current_bindings.is_empty() {
-                                div()
-                                    .px(px(4.))
-                                    .text_size(rems(12. / 16.))
-                                    .text_color(rgb(colors.muted))
-                                    .child(tr("未设置"))
-                            } else {
-                                div().flex().flex_wrap().justify_end().gap(px(4.)).children(
-                                    current_bindings.iter().map(|chord| {
+                            .map(|button| {
+                                if is_recording || current_bindings.is_empty() {
+                                    button.child(
+                                        div()
+                                            .px(px(4.))
+                                            .text_size(rems(12. / 16.))
+                                            .text_color(rgb(colors.muted))
+                                            .when(is_recording, |d| {
+                                                d.text_color(rgb(colors.accent))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                            })
+                                            .child(if is_recording {
+                                                tr("按下快捷键…")
+                                            } else {
+                                                tr("未设置")
+                                            }),
+                                    )
+                                } else {
+                                    button.children(current_bindings.iter().map(|chord| {
                                         keycap(
                                             SharedString::from(chord.display()),
                                             is_customized,
                                             colors,
+                                            &font,
+                                            window,
                                         )
-                                    }),
-                                )
+                                    }))
+                                }
                             });
 
-                        let mut right = div()
-                            .max_w(relative(if colors.compact { 1. } else { 0.58 }))
-                            .flex_wrap()
-                            .flex()
-                            .items_center()
-                            .justify_end()
-                            .gap(px(4.))
+                        // Reserve the action icons first. Only the chords inside
+                        // the recording button should wrap, never the icons.
+                        let mut right = binding_column(colors.compact)
+                            .flex_nowrap()
                             .child(bind_button);
 
                         if !current_bindings.is_empty() && !is_recording {
@@ -527,6 +567,8 @@ pub(super) fn page(
                         let mut row = div()
                             .w_full()
                             .flex_none()
+                            .flex()
+                            .flex_col()
                             .border_b_1()
                             .border_color(rgb(colors.line))
                             .child(binding_row(colors).child(actions).child(right));
@@ -635,6 +677,70 @@ pub(super) fn page(
 mod tests {
     use super::{GROUPS, SearchTerm, has_match, matches, search_terms};
     use crate::shortcuts::{KeyChord, ShortcutAction, ShortcutOverrides};
+
+    #[test]
+    fn wrapping_keycaps_get_a_definite_width_and_natural_height_across_breakpoints() {
+        use super::super::compact_settings;
+        use gpui::{FlexWrap, Styled, relative};
+
+        for (width, rem, english, stacked) in [
+            (783., 13.13, true, true),
+            (784., 13.13, true, false),
+            (880., 16.41, true, false),
+            (520., 16.41, false, true),
+            (880., 26.26, false, true),
+            (1080., 26.26, false, false),
+            (1120., 26.26, true, true),
+        ] {
+            let compact = compact_settings(width, rem, english);
+            let mut column = super::binding_column(compact);
+            let style = column.style();
+            let share = if stacked { 1. } else { 0.5 };
+            assert_eq!(style.size.width, Some(relative(share).into()));
+            assert_eq!(style.flex_shrink, Some(0.));
+            assert_eq!(style.flex_wrap, Some(FlexWrap::Wrap));
+            assert!(style.size.height.is_none() && style.max_size.height.is_none());
+        }
+    }
+
+    #[test]
+    fn fixed_and_followed_shortcuts_keep_each_binding_in_its_own_keycap() {
+        use super::{Binding, Language, entry_keys, keycap_labels};
+
+        let mut shortcuts = ShortcutOverrides::default();
+        let action = ShortcutAction::GoToPage;
+        shortcuts.set_bindings(
+            action,
+            ["Ctrl+Shift+PageDown", "Alt+Left", "F6"]
+                .map(|key| KeyChord::parse(key).unwrap())
+                .to_vec(),
+        );
+        let entries = || GROUPS.iter().flat_map(|group| group.entries);
+        let follow = entries()
+            .find(|entry| matches!(entry.binding, Binding::Follow(target) if target == action))
+            .unwrap();
+        for language in [Language::ZhCn, Language::En] {
+            for entry in entries() {
+                if let Binding::Fixed(keys) = entry.binding
+                    && keys.contains(" / ")
+                {
+                    let text = entry_keys(entry, &shortcuts);
+                    let labels = keycap_labels(&text, language).collect::<Vec<_>>();
+                    assert_eq!(labels.len(), keys.split(" / ").count(), "{keys}");
+                    assert_eq!(labels.join(" / "), text);
+                }
+            }
+            let text = entry_keys(follow, &shortcuts);
+            let labels = keycap_labels(&text, language).collect::<Vec<_>>();
+            assert_eq!(labels.len(), 3);
+            assert_eq!(labels.join(" / "), shortcuts.display_joined(action));
+        }
+        shortcuts.clear(action);
+        assert_eq!(
+            keycap_labels(&entry_keys(follow, &shortcuts), Language::En).count(),
+            0
+        );
+    }
 
     #[test]
     fn settings_search_finds_actions_and_complete_key_chords() {

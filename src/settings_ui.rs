@@ -940,6 +940,7 @@ impl Reader {
                                     shortcut_editor,
                                     settings_focus,
                                     colors,
+                                    window,
                                     cx,
                                 )
                             } else {
